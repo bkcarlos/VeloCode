@@ -1,4 +1,8 @@
-import type { ExecutionBudgetConfig, SecurityPolicyConfig } from './types.js';
+import type {
+  ExecutionBudgetConfig,
+  SecurityPolicyConfig,
+  ThinkingPreferences,
+} from './types.js';
 
 export interface BuiltinRule {
   id: string;
@@ -95,4 +99,9 @@ export const DEFAULT_EXECUTION_BUDGET: ExecutionBudgetConfig = {
   maxTurns: 0,
   maxTokenBudget: 0,
   loopBreakerThreshold: 4,
+};
+
+export const DEFAULT_THINKING_PREFERENCES: ThinkingPreferences = {
+  reasoningEffort: 'medium',
+  displayMode: 'auto-collapse',
 };

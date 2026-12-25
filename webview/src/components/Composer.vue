@@ -1,9 +1,11 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue';
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 import {
   AlertTriangle,
   ArrowUp,
   AtSign,
+  Brain,
+  Check,
   Code2,
   FileText,
   Shield,
@@ -17,6 +19,7 @@ import type {
   AttachedContext,
   IdeContextState,
   ModelProfilePublic,
+  ReasoningEffort,
 } from '@shared/types';
 import { rpc } from '../bridge/vscodeApi';
 import { useI18n } from '../i18n';
@@ -29,6 +32,8 @@ const props = defineProps<{
   profiles: ModelProfilePublic[];
   activeProfileId: string | null;
   approvalMode: ApprovalMode;
+  reasoningEffort: ReasoningEffort;
+  activeModelSupportsReasoning: boolean;
   isRunning: boolean;
   hasActiveProfile: boolean;
 }>();
@@ -37,10 +42,51 @@ const emit = defineEmits<{
   send: [text: string, context: AttachedContext];
   abort: [];
   toggleApprovalMode: [];
+  changeReasoningEffort: [effort: ReasoningEffort];
   slashCommand: [cmd: string, arg?: string];
   profilesUpdated: [profiles: ModelProfilePublic[], activeProfileId: string | null];
   openSettings: [];
 }>();
+
+const showReasoningMenu = ref(false);
+const reasoningMenuRef = ref<HTMLElement | null>(null);
+
+const reasoningOptions = computed<Array<{ value: ReasoningEffort; label: string }>>(() => [
+  { value: 'off', label: t('reasoning.off') },
+  { value: 'low', label: t('reasoning.low') },
+  { value: 'medium', label: t('reasoning.medium') },
+  { value: 'high', label: t('reasoning.high') },
+]);
+
+const activeReasoningLabel = computed(() => {
+  const match = reasoningOptions.value.find((o) => o.value === props.reasoningEffort);
+  return match?.label ?? props.reasoningEffort;
+});
+
+function selectReasoningEffort(effort: ReasoningEffort): void {
+  showReasoningMenu.value = false;
+  if (effort !== props.reasoningEffort) {
+    emit('changeReasoningEffort', effort);
+  }
+}
+
+function handleDocumentClick(e: MouseEvent): void {
+  if (
+    showReasoningMenu.value &&
+    reasoningMenuRef.value &&
+    !reasoningMenuRef.value.contains(e.target as Node)
+  ) {
+    showReasoningMenu.value = false;
+  }
+}
+
+onMounted(() => {
+  document.addEventListener('click', handleDocumentClick);
+});
+
+onUnmounted(() => {
+  document.removeEventListener('click', handleDocumentClick);
+});
 
 interface SlashCommandItem {
   cmd: string;
@@ -547,6 +593,69 @@ function onKeydown(e: KeyboardEvent): void {
             @profiles-updated="(p, active) => emit('profilesUpdated', p, active)"
             @open-settings="emit('openSettings')"
           />
+
+          <span class="opacity-25 text-[10px] select-none">|</span>
+
+          <!-- Reasoning Effort Quick Selector -->
+          <div ref="reasoningMenuRef" class="relative shrink-0">
+            <button
+              type="button"
+              class="inline-flex items-center gap-1 px-1.5 py-1 rounded-md text-[11px] vc-hover cursor-pointer select-none"
+              :style="{
+                color:
+                  reasoningEffort !== 'off' && activeModelSupportsReasoning
+                    ? 'var(--vc-brand)'
+                    : 'var(--vc-fg-muted)',
+                opacity: !activeModelSupportsReasoning && reasoningEffort !== 'off' ? 0.65 : 1,
+              }"
+              :title="
+                activeModelSupportsReasoning
+                  ? t('reasoning.tooltip', { level: activeReasoningLabel })
+                  : t('reasoning.unsupportedHint')
+              "
+              :disabled="isRunning"
+              @click.stop="showReasoningMenu = !showReasoningMenu"
+            >
+              <Brain class="w-3.5 h-3.5 shrink-0" />
+              <span class="text-[10.5px] font-medium">{{ activeReasoningLabel }}</span>
+            </button>
+
+            <div
+              v-if="showReasoningMenu"
+              class="absolute left-0 bottom-full mb-1.5 w-44 rounded-lg border shadow-2xl p-1 z-30"
+              :style="{ backgroundColor: 'var(--vc-bg-elevated)', borderColor: 'var(--vc-border)' }"
+            >
+              <div class="px-2 py-1 text-[10px] font-medium" :style="{ color: 'var(--vc-fg-muted)' }">
+                {{ t('reasoning.menuTitle') }}
+              </div>
+              <button
+                v-for="opt in reasoningOptions"
+                :key="opt.value"
+                type="button"
+                class="w-full flex items-center justify-between px-2 py-1.5 rounded-md text-[11.5px] text-left cursor-pointer vc-hover"
+                :style="
+                  reasoningEffort === opt.value
+                    ? { backgroundColor: 'var(--vc-bg-selected)', color: 'var(--vc-fg)' }
+                    : { color: 'var(--vc-fg-muted)' }
+                "
+                @click="selectReasoningEffort(opt.value)"
+              >
+                <span>{{ opt.label }}</span>
+                <Check
+                  v-if="reasoningEffort === opt.value"
+                  class="w-3 h-3"
+                  :style="{ color: 'var(--vc-brand)' }"
+                />
+              </button>
+              <div
+                v-if="!activeModelSupportsReasoning"
+                class="px-2 py-1 text-[10px] leading-snug border-t mt-1"
+                :style="{ borderColor: 'var(--vc-border-subtle)', color: 'var(--vc-fg-faint)' }"
+              >
+                {{ t('reasoning.unsupportedHint') }}
+              </div>
+            </div>
+          </div>
         </div>
 
         <div class="flex items-center gap-1 shrink-0">

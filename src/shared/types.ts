@@ -47,6 +47,30 @@ export interface SaveProfileInput {
 
 export type ApprovalMode = 'silent-safe' | 'strict-confirm';
 
+export type ReasoningEffort = 'off' | 'low' | 'medium' | 'high';
+
+export type ThinkingDisplayMode = 'auto-collapse' | 'always-expand' | 'intent-only';
+
+export interface ThinkingPreferences {
+  reasoningEffort: ReasoningEffort;
+  displayMode: ThinkingDisplayMode;
+}
+
+export type TodoItemStatus = 'pending' | 'in_progress' | 'completed';
+
+export interface TodoItem {
+  id: string;
+  content: string;
+  status: TodoItemStatus;
+  activeForm?: string;
+}
+
+export interface TaskPlanState {
+  title?: string;
+  items: TodoItem[];
+  updatedAt: number;
+}
+
 export type BudgetMode = 'unlimited' | 'custom';
 
 export interface ExecutionBudgetConfig {
@@ -173,6 +197,7 @@ export type MessageSegment =
       text: string;
       startedAt?: number;
       endedAt?: number;
+      isComplete?: boolean;
     }
   | {
       type: 'text';
@@ -193,6 +218,7 @@ export interface ChatMessage {
   profileName?: string;
   toolCalls?: ToolCallState[];
   fileChanges?: FileChangeRecord[];
+  plan?: TaskPlanState;
   checkpointUuid?: string;
   createdAt: number;
   attachedContextLabel?: string[];
@@ -217,6 +243,8 @@ export interface SessionDetail extends SessionSummary {
   messages: ChatMessage[];
   /** Serialized Pi Agent message history for cross-provider resume and fork */
   agentMessages?: unknown[];
+  /** Latest task checklist state for this session */
+  activePlan?: TaskPlanState;
 }
 
 export interface BootstrapState {
@@ -225,6 +253,7 @@ export interface BootstrapState {
   activeProfileId: string | null;
   securityPolicy: SecurityPolicyConfig;
   executionBudget: ExecutionBudgetConfig;
+  thinkingPreferences: ThinkingPreferences;
   ideContext: IdeContextState;
   sessions: SessionSummary[];
   activeSession: SessionDetail;

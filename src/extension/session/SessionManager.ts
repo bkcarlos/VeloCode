@@ -2,7 +2,12 @@ import * as crypto from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
-import type { ChatMessage, SessionDetail, SessionSummary } from '../../shared/types.js';
+import type {
+  ChatMessage,
+  SessionDetail,
+  SessionSummary,
+  TaskPlanState,
+} from '../../shared/types.js';
 
 export function computeWorkspaceKey(workspaceRoot?: string): string {
   if (!workspaceRoot) {
@@ -194,6 +199,15 @@ export class SessionManager {
       return;
     }
     this.activeSession.agentMessages = agentMessages;
+    this.activeSession.updatedAt = Date.now();
+    await this.persistSession(this.activeSession);
+  }
+
+  async saveActivePlan(plan: TaskPlanState): Promise<void> {
+    if (!this.activeSession) {
+      return;
+    }
+    this.activeSession.activePlan = plan;
     this.activeSession.updatedAt = Date.now();
     await this.persistSession(this.activeSession);
   }

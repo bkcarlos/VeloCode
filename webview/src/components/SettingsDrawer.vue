@@ -19,8 +19,11 @@ import type {
   Locale,
   ModelProfilePublic,
   ProtocolType,
+  ReasoningEffort,
   SaveProfileInput,
   SecurityPolicyConfig,
+  ThinkingDisplayMode,
+  ThinkingPreferences,
 } from '@shared/types';
 import { rpc } from '../bridge/vscodeApi';
 import { useI18n } from '../i18n';
@@ -35,6 +38,7 @@ const props = defineProps<{
   activeProfileId: string | null;
   securityPolicy: SecurityPolicyConfig;
   executionBudget: ExecutionBudgetConfig;
+  thinkingPreferences: ThinkingPreferences;
 }>();
 
 const emit = defineEmits<{
@@ -43,6 +47,7 @@ const emit = defineEmits<{
   profilesUpdated: [profiles: ModelProfilePublic[], activeProfileId: string | null];
   policyUpdated: [policy: SecurityPolicyConfig];
   budgetUpdated: [budget: ExecutionBudgetConfig];
+  thinkingPrefsUpdated: [prefs: ThinkingPreferences];
 }>();
 
 const activeTab = ref<'profiles' | 'execution' | 'security'>('profiles');
@@ -273,6 +278,17 @@ const budgetForm = reactive<{
 const savingBudget = ref(false);
 const budgetSavedToast = ref(false);
 
+// Thinking & Display Preferences form state
+const thinkingForm = reactive<{
+  reasoningEffort: ReasoningEffort;
+  displayMode: ThinkingDisplayMode;
+}>({
+  reasoningEffort: 'medium',
+  displayMode: 'auto-collapse',
+});
+const savingThinking = ref(false);
+const thinkingSavedToast = ref(false);
+
 watch(
   () => props.open,
   (isOpen) => {
@@ -287,6 +303,8 @@ watch(
       budgetForm.maxTurns = props.executionBudget.maxTurns;
       budgetForm.maxTokenBudget = props.executionBudget.maxTokenBudget;
       budgetForm.loopBreakerThreshold = props.executionBudget.loopBreakerThreshold;
+      thinkingForm.reasoningEffort = props.thinkingPreferences.reasoningEffort;
+      thinkingForm.displayMode = props.thinkingPreferences.displayMode;
       if (props.profiles.length > 0 && !editingId.value) {
         const active =
           props.profiles.find((p) => p.id === props.activeProfileId) ?? props.profiles[0];
@@ -298,6 +316,25 @@ watch(
   },
   { immediate: true },
 );
+
+async function saveThinkingPreferences(): Promise<void> {
+  savingThinking.value = true;
+  try {
+    const updated = await rpc('thinking:update', {
+      reasoningEffort: thinkingForm.reasoningEffort,
+      displayMode: thinkingForm.displayMode,
+    });
+    thinkingForm.reasoningEffort = updated.reasoningEffort;
+    thinkingForm.displayMode = updated.displayMode;
+    emit('thinkingPrefsUpdated', updated);
+    thinkingSavedToast.value = true;
+    setTimeout(() => {
+      thinkingSavedToast.value = false;
+    }, 1500);
+  } finally {
+    savingThinking.value = false;
+  }
+}
 
 async function saveBudget(): Promise<void> {
   savingBudget.value = true;
@@ -806,6 +843,112 @@ onUnmounted(() => {
             <Check v-if="budgetSavedToast" class="w-3.5 h-3.5" />
             <span>{{ budgetSavedToast ? t('budget.btnSaved') : t('budget.btnSave') }}</span>
           </button>
+
+          <!-- Thinking Chain & Intent Display Preferences -->
+          <div
+            class="pt-3 mt-1 border-t space-y-3"
+            :style="{ borderColor: 'var(--vc-border)' }"
+          >
+            <div
+              class="rounded-md border p-2.5 space-y-1"
+              :style="{ borderColor: 'var(--vc-border)', backgroundColor: 'var(--vc-bg-elevated)' }"
+            >
+              <div class="font-medium">{{ t('thinkingPrefs.title') }}</div>
+              <p class="opacity-75 text-[11px] leading-relaxed">
+                {{ t('thinkingPrefs.desc') }}
+              </p>
+            </div>
+
+            <div class="space-y-1.5">
+              <div class="font-medium">{{ t('thinkingPrefs.effortLabel') }}</div>
+              <div class="grid grid-cols-4 gap-1">
+                <button
+                  v-for="lvl in (['off', 'low', 'medium', 'high'] as const)"
+                  :key="lvl"
+                  type="button"
+                  class="py-1.5 px-2 rounded-md border text-[11px] font-medium cursor-pointer vc-hover"
+                  :style="
+                    thinkingForm.reasoningEffort === lvl
+                      ? {
+                          borderColor: 'var(--vc-brand-border)',
+                          backgroundColor: 'var(--vc-brand-soft)',
+                          color: 'var(--vc-fg)',
+                        }
+                      : {
+                          borderColor: 'var(--vc-border)',
+                          backgroundColor: 'var(--vc-bg-elevated)',
+                          color: 'var(--vc-fg-muted)',
+                        }
+                  "
+                  @click="thinkingForm.reasoningEffort = lvl"
+                >
+                  {{
+                    lvl === 'off'
+                      ? t('thinkingPrefs.effortOff')
+                      : lvl === 'low'
+                        ? t('thinkingPrefs.effortLow')
+                        : lvl === 'medium'
+                          ? t('thinkingPrefs.effortMedium')
+                          : t('thinkingPrefs.effortHigh')
+                  }}
+                </button>
+              </div>
+            </div>
+
+            <div class="space-y-1.5">
+              <div class="font-medium">{{ t('thinkingPrefs.displayLabel') }}</div>
+              <button
+                v-for="mode in (['auto-collapse', 'always-expand', 'intent-only'] as const)"
+                :key="mode"
+                type="button"
+                class="w-full text-left rounded-lg border p-2.5 space-y-0.5 cursor-pointer vc-hover"
+                :style="{
+                  borderColor:
+                    thinkingForm.displayMode === mode ? 'var(--vc-brand-border)' : 'var(--vc-border)',
+                  backgroundColor:
+                    thinkingForm.displayMode === mode ? 'var(--vc-brand-soft)' : 'var(--vc-bg-elevated)',
+                }"
+                @click="thinkingForm.displayMode = mode"
+              >
+                <div class="flex items-center justify-between">
+                  <span class="font-medium">
+                    {{
+                      mode === 'auto-collapse'
+                        ? t('thinkingPrefs.modeAutoCollapse')
+                        : mode === 'always-expand'
+                          ? t('thinkingPrefs.modeAlwaysExpand')
+                          : t('thinkingPrefs.modeIntentOnly')
+                    }}
+                  </span>
+                  <span
+                    v-if="thinkingForm.displayMode === mode"
+                    class="w-2 h-2 rounded-full"
+                    :style="{ backgroundColor: 'var(--vc-brand)' }"
+                  />
+                </div>
+                <div class="text-[11px]" :style="{ color: 'var(--vc-fg-muted)' }">
+                  {{
+                    mode === 'auto-collapse'
+                      ? t('thinkingPrefs.modeAutoCollapseDesc')
+                      : mode === 'always-expand'
+                        ? t('thinkingPrefs.modeAlwaysExpandDesc')
+                        : t('thinkingPrefs.modeIntentOnlyDesc')
+                  }}
+                </div>
+              </button>
+            </div>
+
+            <button
+              type="button"
+              class="w-full py-1.5 rounded-md font-medium cursor-pointer flex items-center justify-center gap-1.5 transition-opacity hover:opacity-90"
+              :style="{ backgroundColor: 'var(--vc-brand)', color: '#ffffff' }"
+              :disabled="savingThinking"
+              @click="saveThinkingPreferences"
+            >
+              <Check v-if="thinkingSavedToast" class="w-3.5 h-3.5" />
+              <span>{{ thinkingSavedToast ? t('thinkingPrefs.btnSaved') : t('thinkingPrefs.btnSave') }}</span>
+            </button>
+          </div>
         </div>
       </template>
 

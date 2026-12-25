@@ -53,6 +53,40 @@ export const en = {
   'chat.thoughtProcess': 'Thought process',
   'chat.jumpToBottom': 'Jump to bottom',
 
+  // Thinking, Intent & Checklist (REQ-02)
+  'thinking.activeWithDuration': 'Thinking… {duration}',
+  'thinking.expandTitle': 'Expand full thinking trace',
+  'thinking.collapseTitle': 'Collapse thinking trace',
+  'plan.defaultTitle': 'Task Checklist',
+  'reasoning.label': 'Reasoning',
+  'reasoning.off': 'Off',
+  'reasoning.low': 'Low',
+  'reasoning.medium': 'Med',
+  'reasoning.high': 'High',
+  'reasoning.menuTitle': 'Reasoning Effort',
+  'reasoning.unsupportedHint': 'Current model does not expose native reasoning (auto-off)',
+  'reasoning.tooltip': 'Reasoning effort: {level} (click to change)',
+  'thinkingPrefs.title': 'Thinking Chain & Intent Display',
+  'thinkingPrefs.desc':
+    'Control reasoning effort for capable models (Claude / o3 / Gemini / DeepSeek-R1) and how thinking traces appear in chat.',
+  'thinkingPrefs.effortLabel': 'Reasoning Effort',
+  'thinkingPrefs.effortOff': 'Off',
+  'thinkingPrefs.effortLow': 'Low',
+  'thinkingPrefs.effortMedium': 'Medium',
+  'thinkingPrefs.effortHigh': 'High',
+  'thinkingPrefs.displayLabel': 'Thinking Display Preference',
+  'thinkingPrefs.modeAutoCollapse': 'Auto-collapse (Default)',
+  'thinkingPrefs.modeAutoCollapseDesc':
+    'Stream thinking live while reasoning, then auto-collapse to a single-line summary.',
+  'thinkingPrefs.modeAlwaysExpand': 'Always expand',
+  'thinkingPrefs.modeAlwaysExpandDesc':
+    'Keep reasoning traces expanded after completion for deep inspection.',
+  'thinkingPrefs.modeIntentOnly': 'Compact intent only',
+  'thinkingPrefs.modeIntentOnlyDesc':
+    'Hide raw thinking body by default and highlight concise pre-action intents.',
+  'thinkingPrefs.btnSave': 'Save Thinking Preferences',
+  'thinkingPrefs.btnSaved': 'Thinking Preferences Saved',
+
   // Live streaming status
   'status.waitingApproval': 'Waiting for approval on {tool}…',
   'status.runningBash': 'Running command…',

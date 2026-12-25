@@ -2,7 +2,8 @@ import * as crypto from 'node:crypto';
 import * as vscode from 'vscode';
 import type { Agent, AgentEvent, AgentMessage } from '@mariozechner/pi-agent-core';
 import type { Api, AssistantMessage, Model } from '@mariozechner/pi-ai';
-import { DEFAULT_EXECUTION_BUDGET } from '../../shared/defaults.js';
+import { DEFAULT_EXECUTION_BUDGET, DEFAULT_THINKING_PREFERENCES } from '../../shared/defaults.js';
+import { inferSupportsReasoning, resolveThinkingLevel } from '../../shared/thinkingIntent.js';
 import type {
   ApprovalDecision,
   AttachedContext,
@@ -15,6 +16,10 @@ import type {
   ModelProfile,
   PendingApproval,
   ProtocolType,
+  ReasoningEffort,
+  TaskPlanState,
+  ThinkingDisplayMode,
+  ThinkingPreferences,
   TokenUsageSummary,
   ToolCallState,
   TurnPauseNotice,
@@ -95,22 +100,24 @@ function getHostname(rawUrl: string): string {
   }
 }
 
-function inferSupportsReasoning(modelId: string): boolean {
-  const lower = modelId.toLowerCase();
-  return (
-    lower.includes('thinking') ||
-    lower.includes('reasoner') ||
-    lower.includes('deepseek-r1') ||
-    /\bo[134](-|$)/.test(lower) ||
-    lower.includes('claude-3-7') ||
-    lower.includes('claude-sonnet-4') ||
-    lower.includes('claude-opus-4') ||
-    lower.includes('claude-sonnet-5') ||
-    lower.includes('claude-opus-5') ||
-    lower.includes('gemini-2.5') ||
-    lower.includes('gemini-3') ||
-    lower.includes('gemini-4')
-  );
+export function readThinkingPreferencesConfig(): ThinkingPreferences {
+  const cfg = vscode.workspace?.getConfiguration?.('velocode');
+  if (!cfg) {
+    return { ...DEFAULT_THINKING_PREFERENCES };
+  }
+  const effortRaw = cfg.get<string>('reasoningEffort', DEFAULT_THINKING_PREFERENCES.reasoningEffort);
+  const reasoningEffort: ReasoningEffort =
+    effortRaw === 'off' || effortRaw === 'low' || effortRaw === 'medium' || effortRaw === 'high'
+      ? effortRaw
+      : DEFAULT_THINKING_PREFERENCES.reasoningEffort;
+
+  const displayRaw = cfg.get<string>('thinkingDisplayMode', DEFAULT_THINKING_PREFERENCES.displayMode);
+  const displayMode: ThinkingDisplayMode =
+    displayRaw === 'auto-collapse' || displayRaw === 'always-expand' || displayRaw === 'intent-only'
+      ? displayRaw
+      : DEFAULT_THINKING_PREFERENCES.displayMode;
+
+  return { reasoningEffort, displayMode };
 }
 
 export function readExecutionBudgetConfig(): ExecutionBudgetConfig {
@@ -172,7 +179,7 @@ export function buildPiModel(profile: ModelProfile): Model<Api> {
           : {
               supportsStore: false,
               supportsDeveloperRole: false,
-              supportsReasoningEffort: false,
+              supportsReasoningEffort: common.reasoning,
               supportsUsageInStreaming: true,
               maxTokensField: 'max_tokens',
               supportsStrictMode: false,
@@ -231,8 +238,10 @@ function buildSystemPrompt(cwd: string): string {
     `Workspace root: ${cwd}`,
     `Platform: ${process.platform} (${process.arch})`,
     '',
-    'Available tools: Read, Write, Edit, Glob, Grep, Bash.',
+    'Available tools: Read, Write, Edit, Glob, Grep, Bash, TodoWrite, UpdatePlan.',
     'Guidelines:',
+    '- Pre-Action Intent (MANDATORY): Before EVERY tool call or batch of tool calls, first output 1-2 concise sentences explaining what you are about to inspect, change, or run and why (in the same language as the user). Never emit bare tool calls without a preceding intent statement.',
+    '- Dynamic Task Checklist: For multi-step tasks (3+ steps, refactors, bug fixes, or multi-file changes), call `TodoWrite` (or `UpdatePlan`) early to publish a concise checklist (`pending` / `in_progress` / `completed`) and keep statuses updated in real time as each step progresses or finishes.',
     '- Inspect relevant files with Read/Glob/Grep before proposing or making changes.',
     '- Prefer Edit for targeted modifications to existing files; use Write for new files.',
     '- Keep explanations concise, accurate, and formatted cleanly in Markdown.',
@@ -287,6 +296,7 @@ export interface AgentRunnerTestHooks {
     options?: Parameters<PiAiModule['completeSimple']>[2],
   ) => ReturnType<PiAiModule['completeSimple']>;
   budgetOverride?: () => ExecutionBudgetConfig;
+  thinkingPrefsOverride?: () => ThinkingPreferences;
 }
 
 export class AgentRunner {
@@ -313,6 +323,12 @@ export class AgentRunner {
 
   private getExecutionBudget(): ExecutionBudgetConfig {
     return this.hooks?.budgetOverride ? this.hooks.budgetOverride() : readExecutionBudgetConfig();
+  }
+
+  private getThinkingPreferences(): ThinkingPreferences {
+    return this.hooks?.thinkingPrefsOverride
+      ? this.hooks.thinkingPrefsOverride()
+      : readThinkingPreferencesConfig();
   }
 
   isRunning(): boolean {
@@ -653,6 +669,7 @@ export class AgentRunner {
     const workspaceRoots = this.ideContextService.getWorkspaceRoots();
     const cwd = workspaceRoots[0] ?? process.cwd();
     const budget = this.getExecutionBudget();
+    const thinkingPrefs = this.getThinkingPreferences();
 
     const loopBreaker = new LoopBreaker({
       identicalCallThreshold: budget.loopBreakerThreshold,
@@ -666,6 +683,7 @@ export class AgentRunner {
     const toolSegmentIds = new Set<string>();
     const compactions: CompactionNotice[] = [];
 
+    let latestPlan: TaskPlanState | undefined;
     let accumulatedText = '';
     let accumulatedThinking = '';
     let streamedTextLen = 0;
@@ -688,8 +706,21 @@ export class AgentRunner {
       }
     };
 
+    const markThinkingComplete = () => {
+      const lastSeg = segments[segments.length - 1];
+      if (lastSeg && lastSeg.type === 'thinking' && !lastSeg.isComplete) {
+        lastSeg.endedAt = Date.now();
+        lastSeg.isComplete = true;
+        this.emitEvent({
+          kind: 'event:thinkingEnd',
+          payload: { messageId: assistantMsgId },
+        });
+      }
+    };
+
     const appendTextDelta = (delta: string) => {
       if (!delta) return;
+      markThinkingComplete();
       let prefix = '';
       if (needsTextBreak) {
         needsTextBreak = false;
@@ -720,11 +751,17 @@ export class AgentRunner {
       const now = Date.now();
       accumulatedThinking += delta;
       const lastSeg = segments[segments.length - 1];
-      if (lastSeg && lastSeg.type === 'thinking') {
+      if (lastSeg && lastSeg.type === 'thinking' && !lastSeg.isComplete) {
         lastSeg.text += delta;
         lastSeg.endedAt = now;
       } else {
-        segments.push({ type: 'thinking', text: delta, startedAt: now, endedAt: now });
+        segments.push({
+          type: 'thinking',
+          text: delta,
+          startedAt: now,
+          endedAt: now,
+          isComplete: false,
+        });
       }
       this.emitEvent({
         kind: 'event:thinkingDelta',
@@ -733,6 +770,7 @@ export class AgentRunner {
     };
 
     const upsertTool = (tool: ToolCallState) => {
+      markThinkingComplete();
       toolMap.set(tool.toolUseId, tool);
       if (!toolSegmentIds.has(tool.toolUseId)) {
         toolSegmentIds.add(tool.toolUseId);
@@ -747,7 +785,20 @@ export class AgentRunner {
     try {
       const { core, ai } = await loadPiModules();
       const model = buildPiModel(profile);
-      const tools = createCodingTools(cwd, ai.Type);
+      const effectiveThinkingLevel = resolveThinkingLevel(
+        model.id,
+        thinkingPrefs.reasoningEffort,
+        model.reasoning,
+      );
+      const tools = createCodingTools(cwd, ai.Type, {
+        onPlanUpdate: (plan) => {
+          latestPlan = plan;
+          this.emitEvent({
+            kind: 'event:planUpdate',
+            payload: { messageId: assistantMsgId, plan },
+          });
+        },
+      });
 
       const compactor = new ContextCompactor({
         modelMeta: {
@@ -780,7 +831,7 @@ export class AgentRunner {
         initialState: {
           systemPrompt: buildSystemPrompt(cwd),
           model,
-          thinkingLevel: 'off',
+          thinkingLevel: effectiveThinkingLevel,
           tools,
           messages: restoredMessages,
         },
@@ -1042,6 +1093,8 @@ export class AgentRunner {
             } else if (ae.type === 'thinking_delta' && ae.delta) {
               streamedThinkingLen += ae.delta.length;
               appendThinkingDelta(ae.delta);
+            } else if (ae.type === 'thinking_end') {
+              markThinkingComplete();
             } else if (ae.type === 'error' && ae.error?.errorMessage) {
               turnError = ae.error.errorMessage;
             }
@@ -1108,6 +1161,7 @@ export class AgentRunner {
                   appendThinkingDelta(fallbackThinking);
                 }
               }
+              markThinkingComplete();
             }
             break;
           }
@@ -1164,7 +1218,7 @@ export class AgentRunner {
       });
 
       this.logger.info(
-        `[agent] Starting Pi Agent turn (${profile.protocol} / ${profile.modelId}, history=${restoredMessages.length} msgs, budget=${budget.mode})`,
+        `[agent] Starting Pi Agent turn (${profile.protocol} / ${profile.modelId}, history=${restoredMessages.length} msgs, budget=${budget.mode}, thinking=${effectiveThinkingLevel})`,
       );
 
       try {
@@ -1229,6 +1283,9 @@ export class AgentRunner {
       if (effectiveHistory.length > 0) {
         await this.sessionManager.saveAgentMessages(effectiveHistory);
       }
+      if (latestPlan) {
+        await this.sessionManager.saveActivePlan(latestPlan);
+      }
 
       const finalUsage: TokenUsageSummary = {
         inputTokens: totalInputTokens || undefined,
@@ -1245,12 +1302,13 @@ export class AgentRunner {
         msg.thinking = accumulatedThinking || undefined;
         msg.segments =
           segments.length > 0
-            ? segments
+            ? segments.map((s) => (s.type === 'thinking' ? { ...s, isComplete: true } : s))
             : turnError
               ? [{ type: 'text', text: `_${turnError}_` }]
               : undefined;
         msg.toolCalls = Array.from(toolMap.values());
         msg.fileChanges = Array.from(changeMap.values());
+        msg.plan = latestPlan;
         msg.usage = finalUsage;
         msg.pauseNotice = pauseNotice;
         msg.compactions = compactions.length > 0 ? compactions : undefined;
@@ -1293,6 +1351,7 @@ export class AgentRunner {
               : undefined;
         msg.toolCalls = Array.from(toolMap.values());
         msg.fileChanges = Array.from(changeMap.values());
+        msg.plan = latestPlan;
         msg.usage = fallbackUsage;
         msg.pauseNotice = pauseNotice;
         msg.compactions = compactions.length > 0 ? compactions : undefined;

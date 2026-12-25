@@ -4,8 +4,8 @@ import {
   AlertTriangle,
   ArrowDown,
   Check,
-  ChevronDown,
   ChevronRight,
+  Compass,
   Copy,
   Layers,
   Loader2,
@@ -13,7 +13,17 @@ import {
   Settings2,
   Sparkles,
 } from 'lucide-vue-next';
-import { DEFAULT_EXECUTION_BUDGET, DEFAULT_SECURITY_POLICY } from '@shared/defaults';
+import {
+  DEFAULT_EXECUTION_BUDGET,
+  DEFAULT_SECURITY_POLICY,
+  DEFAULT_THINKING_PREFERENCES,
+} from '@shared/defaults';
+import {
+  inferSupportsReasoning,
+  PLAN_TOOL_NAMES,
+  summarizeThinkingActionHint,
+  synthesizePreToolIntent,
+} from '@shared/thinkingIntent';
 import type {
   ApprovalDecision,
   AttachedContext,
@@ -25,9 +35,11 @@ import type {
   Locale,
   MessageSegment,
   ModelProfilePublic,
+  ReasoningEffort,
   SecurityPolicyConfig,
   SessionDetail,
   SessionSummary,
+  ThinkingPreferences,
   ToolCallState,
 } from '@shared/types';
 import { onExtensionEvent, rpc } from './bridge/vscodeApi';
@@ -36,6 +48,8 @@ import ChangedFilesBar from './components/ChangedFilesBar.vue';
 import Composer from './components/Composer.vue';
 import MarkdownView from './components/MarkdownView.vue';
 import SettingsDrawer from './components/SettingsDrawer.vue';
+import TaskChecklist from './components/TaskChecklist.vue';
+import ThinkingBlock from './components/ThinkingBlock.vue';
 import ToolCallCard from './components/ToolCallCard.vue';
 import ToolGroupRow from './components/ToolGroupRow.vue';
 import TopBar from './components/TopBar.vue';
@@ -46,6 +60,7 @@ const profiles = ref<ModelProfilePublic[]>([]);
 const activeProfileId = ref<string | null>(null);
 const securityPolicy = ref<SecurityPolicyConfig>({ ...DEFAULT_SECURITY_POLICY });
 const executionBudget = ref<ExecutionBudgetConfig>({ ...DEFAULT_EXECUTION_BUDGET });
+const thinkingPreferences = ref<ThinkingPreferences>({ ...DEFAULT_THINKING_PREFERENCES });
 const ideContext = ref<IdeContextState>({ diagnostics: [] });
 const sessions = ref<SessionSummary[]>([]);
 const activeSession = ref<SessionDetail>({
@@ -62,7 +77,6 @@ const isCompacting = ref(false);
 const settingsOpen = ref(false);
 const settingsInitialTab = ref<'profiles' | 'execution' | 'security'>('profiles');
 const errorBanner = ref<string | null>(null);
-const expandedThinking = ref<Record<string, boolean>>({});
 const expandedCompactions = ref<Record<string, boolean>>({});
 const copiedMsgId = ref<string | null>(null);
 const showScrollToBottom = ref(false);
@@ -91,6 +105,11 @@ const composerRef = ref<InstanceType<typeof Composer> | null>(null);
 const hasActiveProfile = computed(() => {
   const p = profiles.value.find((item) => item.id === activeProfileId.value);
   return Boolean(p && p.hasApiKey);
+});
+
+const activeModelSupportsReasoning = computed(() => {
+  const p = profiles.value.find((item) => item.id === activeProfileId.value);
+  return p?.modelId ? inferSupportsReasoning(p.modelId) : true;
 });
 
 const starterPrompts = computed(() => {
@@ -135,6 +154,10 @@ function appendSegmentDelta(msg: ChatMessage, type: 'text' | 'thinking', delta: 
   }
   const last = msg.segments[msg.segments.length - 1];
   if (type === 'text') {
+    if (last && last.type === 'thinking' && !last.isComplete) {
+      last.isComplete = true;
+      last.endedAt = Date.now();
+    }
     if (last && last.type === 'text') {
       last.text += delta;
     } else {
@@ -142,11 +165,17 @@ function appendSegmentDelta(msg: ChatMessage, type: 'text' | 'thinking', delta: 
     }
   } else {
     const now = Date.now();
-    if (last && last.type === 'thinking') {
+    if (last && last.type === 'thinking' && !last.isComplete) {
       last.text += delta;
       last.endedAt = now;
     } else {
-      msg.segments.push({ type: 'thinking', text: delta, startedAt: now, endedAt: now });
+      msg.segments.push({
+        type: 'thinking',
+        text: delta,
+        startedAt: now,
+        endedAt: now,
+        isComplete: false,
+      });
     }
   }
 }
@@ -154,6 +183,11 @@ function appendSegmentDelta(msg: ChatMessage, type: 'text' | 'thinking', delta: 
 function ensureToolSegment(msg: ChatMessage, toolUseId: string): void {
   if (!msg.segments) {
     msg.segments = [];
+  }
+  const last = msg.segments[msg.segments.length - 1];
+  if (last && last.type === 'thinking' && !last.isComplete) {
+    last.isComplete = true;
+    last.endedAt = Date.now();
   }
   const exists = msg.segments.some((s) => s.type === 'tool' && s.toolUseId === toolUseId);
   if (!exists) {
@@ -233,7 +267,13 @@ type RenderBlock =
       key: string;
       text: string;
       durationLabel: string;
+      summaryHint?: string;
       isActive: boolean;
+    }
+  | {
+      kind: 'intent';
+      key: string;
+      text: string;
     }
   | {
       kind: 'text';
@@ -288,18 +328,39 @@ function buildRenderBlocks(msg: ChatMessage): RenderBlock[] {
     msg.segments && msg.segments.length > 0
       ? msg.segments
       : [
-          ...(msg.thinking ? [{ type: 'thinking' as const, text: msg.thinking }] : []),
+          ...(msg.thinking ? [{ type: 'thinking' as const, text: msg.thinking, isComplete: !msg.isStreaming }] : []),
           ...(msg.toolCalls ?? []).map((t) => ({ type: 'tool' as const, toolUseId: t.toolUseId })),
           ...(msg.content ? [{ type: 'text' as const, text: msg.content }] : []),
         ];
 
   const blocks: RenderBlock[] = [];
   let pendingGroup: ToolCallState[] = [];
+  let hasPrecedingTextIntent = false;
+  let precedingThinkingText: string | undefined;
+
+  const ensurePreActionIntent = (toolsForBlock: ToolCallState[], keySuffix: string) => {
+    if (hasPrecedingTextIntent || toolsForBlock.length === 0) {
+      return;
+    }
+    const intentText = synthesizePreToolIntent(
+      toolsForBlock,
+      precedingThinkingText,
+      locale.value,
+    );
+    if (intentText) {
+      blocks.push({
+        kind: 'intent',
+        key: `${msg.id}:intent:${keySuffix}`,
+        text: intentText,
+      });
+    }
+  };
 
   const flushGroup = () => {
     if (pendingGroup.length === 0) return;
     if (pendingGroup.length === 1) {
       const only = pendingGroup[0];
+      ensurePreActionIntent([only], only.toolUseId);
       blocks.push({
         kind: 'tool',
         key: `${msg.id}:tool:${only.toolUseId}`,
@@ -307,6 +368,7 @@ function buildRenderBlocks(msg: ChatMessage): RenderBlock[] {
         fileChange: findMatchingFileChange(msg, only),
       });
     } else {
+      ensurePreActionIntent(pendingGroup, pendingGroup[0].toolUseId);
       blocks.push({
         kind: 'toolGroup',
         key: `${msg.id}:grp:${pendingGroup[0].toolUseId}`,
@@ -314,22 +376,47 @@ function buildRenderBlocks(msg: ChatMessage): RenderBlock[] {
       });
     }
     pendingGroup = [];
+    hasPrecedingTextIntent = false;
+    precedingThinkingText = undefined;
+  };
+
+  // Look ahead from a thinking segment to find tools immediately driven by it (for single-line summary hint)
+  const collectFollowingTools = (startIdx: number): ToolCallState[] => {
+    const out: ToolCallState[] = [];
+    for (let j = startIdx + 1; j < rawSegments.length; j++) {
+      const s = rawSegments[j];
+      if (s.type === 'thinking') break;
+      if (s.type === 'tool') {
+        const t = toolById.get(s.toolUseId);
+        if (t && !PLAN_TOOL_NAMES.has(t.toolName)) {
+          out.push(t);
+        }
+      }
+    }
+    return out;
   };
 
   rawSegments.forEach((seg, idx) => {
     if (seg.type === 'tool') {
       const tool = toolById.get(seg.toolUseId);
       if (!tool) return;
+      // TodoWrite / UpdatePlan render cleanly via dedicated TaskChecklist component (unless they errored)
+      if (PLAN_TOOL_NAMES.has(tool.toolName) && msg.plan && tool.status !== 'error') {
+        return;
+      }
       if (isGroupableTrajectoryTool(tool)) {
         pendingGroup.push(tool);
       } else {
         flushGroup();
+        ensurePreActionIntent([tool], tool.toolUseId);
         blocks.push({
           kind: 'tool',
           key: `${msg.id}:tool:${tool.toolUseId}`,
           tool,
           fileChange: findMatchingFileChange(msg, tool),
         });
+        hasPrecedingTextIntent = false;
+        precedingThinkingText = undefined;
       }
       return;
     }
@@ -339,24 +426,31 @@ function buildRenderBlocks(msg: ChatMessage): RenderBlock[] {
     if (seg.type === 'thinking') {
       if (!seg.text.trim()) return;
       const isLast = idx === rawSegments.length - 1;
-      const isActive = Boolean(msg.isStreaming && isLast);
+      const isActive = Boolean(msg.isStreaming && isLast && !seg.isComplete);
       let durationLabel = '';
       if (seg.startedAt) {
         const end = isActive ? nowTick.value : seg.endedAt ?? seg.startedAt;
         const sec = Math.max(0.1, (end - seg.startedAt) / 1000);
-        if (sec >= 0.4) {
+        if (sec >= 0.3) {
           durationLabel = `${sec.toFixed(1)}s`;
         }
       }
+      const followingTools = collectFollowingTools(idx);
+      const summaryHint = isActive
+        ? undefined
+        : summarizeThinkingActionHint(seg.text, followingTools, locale.value) || undefined;
+      precedingThinkingText = seg.text;
       blocks.push({
         kind: 'thinking',
         key: `${msg.id}:think:${idx}`,
         text: seg.text,
         durationLabel,
+        summaryHint,
         isActive,
       });
     } else if (seg.type === 'text') {
       if (!seg.text.trim()) return;
+      hasPrecedingTextIntent = true;
       blocks.push({
         kind: 'text',
         key: `${msg.id}:text:${idx}`,
@@ -485,6 +579,27 @@ onMounted(async () => {
         scheduleFlush();
         break;
       }
+      case 'event:thinkingEnd': {
+        flushStreamBuffers();
+        const msg = activeSession.value.messages.find((m) => m.id === evt.payload.messageId);
+        if (msg?.segments) {
+          const last = msg.segments[msg.segments.length - 1];
+          if (last && last.type === 'thinking') {
+            last.isComplete = true;
+            last.endedAt = Date.now();
+          }
+        }
+        break;
+      }
+      case 'event:planUpdate': {
+        const msg = activeSession.value.messages.find((m) => m.id === evt.payload.messageId);
+        if (msg) {
+          msg.plan = evt.payload.plan;
+        }
+        activeSession.value.activePlan = evt.payload.plan;
+        scrollToBottomIfNear();
+        break;
+      }
       case 'event:toolUpdate': {
         // Flush any buffered text/thinking first to preserve exact chronological order
         flushStreamBuffers();
@@ -591,6 +706,9 @@ onMounted(async () => {
       case 'event:budgetUpdated':
         executionBudget.value = evt.payload;
         break;
+      case 'event:thinkingPrefsUpdated':
+        thinkingPreferences.value = evt.payload;
+        break;
       case 'event:sessionsUpdated':
         sessions.value = evt.payload.sessions;
         break;
@@ -617,6 +735,7 @@ onMounted(async () => {
     activeProfileId.value = state.activeProfileId;
     securityPolicy.value = state.securityPolicy;
     executionBudget.value = state.executionBudget ?? { ...DEFAULT_EXECUTION_BUDGET };
+    thinkingPreferences.value = state.thinkingPreferences ?? { ...DEFAULT_THINKING_PREFERENCES };
     ideContext.value = state.ideContext;
     sessions.value = state.sessions;
     activeSession.value = state.activeSession;
@@ -723,6 +842,15 @@ async function handleToggleApprovalMode(): Promise<void> {
   const next =
     securityPolicy.value.approvalMode === 'silent-safe' ? 'strict-confirm' : 'silent-safe';
   securityPolicy.value = await rpc('policy:update', { approvalMode: next });
+}
+
+async function handleChangeReasoningEffort(effort: ReasoningEffort): Promise<void> {
+  thinkingPreferences.value = { ...thinkingPreferences.value, reasoningEffort: effort };
+  try {
+    thinkingPreferences.value = await rpc('thinking:update', { reasoningEffort: effort });
+  } catch (err) {
+    showError(err instanceof Error ? err.message : String(err));
+  }
 }
 
 async function handleUpdateLocale(nextLocale: Locale): Promise<void> {
@@ -1000,39 +1128,35 @@ async function handleSlashCommand(cmd: string, arg?: string): Promise<void> {
 
         <!-- Assistant Turn (Interleaved Chronological Timeline) -->
         <div v-else class="group/assistant space-y-2.5">
+          <!-- Dynamic Task Checklist (TodoWrite / UpdatePlan) -->
+          <TaskChecklist
+            v-if="msg.plan && msg.plan.items.length > 0"
+            :plan="msg.plan"
+            :is-streaming="msg.isStreaming"
+          />
+
           <template v-for="block in buildRenderBlocks(msg)" :key="block.key">
-            <!-- Minimal Collapsible Thinking Row -->
-            <div v-if="block.kind === 'thinking'" class="text-xs">
-              <button
-                type="button"
-                class="inline-flex items-center gap-1.5 px-1.5 py-0.5 rounded-md vc-hover cursor-pointer select-none"
-                :style="{ color: 'var(--vc-fg-muted)' }"
-                @click="expandedThinking[block.key] = !expandedThinking[block.key]"
-              >
-                <component
-                  :is="expandedThinking[block.key] ? ChevronDown : ChevronRight"
-                  class="w-3.5 h-3.5 opacity-60"
-                />
-                <span :class="{ 'vc-shimmer': block.isActive }">
-                  {{
-                    block.isActive
-                      ? t('chat.thinkingActive')
-                      : block.durationLabel
-                        ? t('chat.thoughtFor', { duration: block.durationLabel })
-                        : t('chat.thoughtProcess')
-                  }}
-                </span>
-              </button>
-              <div
-                v-if="expandedThinking[block.key]"
-                class="ml-[9px] pl-3 mt-1 mb-1 border-l text-[11.5px] whitespace-pre-wrap leading-relaxed max-h-60 overflow-y-auto"
-                :style="{
-                  borderColor: 'var(--vc-border)',
-                  color: 'var(--vc-fg-muted)',
-                }"
-              >
-                {{ block.text }}
-              </div>
+            <!-- Streaming & Auto-Collapsing Thinking Chain -->
+            <ThinkingBlock
+              v-if="block.kind === 'thinking'"
+              :text="block.text"
+              :duration-label="block.durationLabel"
+              :summary-hint="block.summaryHint"
+              :is-active="block.isActive"
+              :display-mode="thinkingPreferences.displayMode"
+            />
+
+            <!-- Guaranteed Pre-Action Intent Banner above Tool Calls -->
+            <div
+              v-else-if="block.kind === 'intent'"
+              class="flex items-start gap-1.5 px-1.5 pt-0.5 text-[12px] leading-snug"
+              :style="{ color: 'var(--vc-fg-muted)' }"
+            >
+              <Compass
+                class="w-3.5 h-3.5 shrink-0 mt-0.5 opacity-70"
+                :style="{ color: 'var(--vc-brand)' }"
+              />
+              <span class="break-words">{{ block.text }}</span>
             </div>
 
             <!-- Compact Multi-Step Execution Trajectory (Read/Glob/Grep/Bash/Edit mixed) -->
@@ -1267,11 +1391,14 @@ async function handleSlashCommand(cmd: string, arg?: string): Promise<void> {
       :profiles="profiles"
       :active-profile-id="activeProfileId"
       :approval-mode="securityPolicy.approvalMode"
+      :reasoning-effort="thinkingPreferences.reasoningEffort"
+      :active-model-supports-reasoning="activeModelSupportsReasoning"
       :is-running="isRunning"
       :has-active-profile="hasActiveProfile"
       @send="handleSend"
       @abort="handleAbort"
       @toggle-approval-mode="handleToggleApprovalMode"
+      @change-reasoning-effort="handleChangeReasoningEffort"
       @slash-command="handleSlashCommand"
       @profiles-updated="
         (p, active) => {
@@ -1279,7 +1406,7 @@ async function handleSlashCommand(cmd: string, arg?: string): Promise<void> {
           activeProfileId = active;
         }
       "
-      @open-settings="settingsOpen = true"
+      @open-settings="openSettingsTab('profiles')"
     />
 
     <SettingsDrawer
@@ -1290,6 +1417,7 @@ async function handleSlashCommand(cmd: string, arg?: string): Promise<void> {
       :active-profile-id="activeProfileId"
       :security-policy="securityPolicy"
       :execution-budget="executionBudget"
+      :thinking-preferences="thinkingPreferences"
       @close="settingsOpen = false"
       @locale-change="handleUpdateLocale"
       @profiles-updated="
@@ -1300,6 +1428,7 @@ async function handleSlashCommand(cmd: string, arg?: string): Promise<void> {
       "
       @policy-updated="(pol) => (securityPolicy = pol)"
       @budget-updated="(b) => (executionBudget = b)"
+      @thinking-prefs-updated="(tp) => (thinkingPreferences = tp)"
     />
   </div>
 </template>

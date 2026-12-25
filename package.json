@@ -163,6 +163,38 @@
           "maximum": 10,
           "description": "Consecutive identical tool calls or repeated identical errors before the circuit breaker pauses execution (3–5 recommended)."
         },
+        "velocode.reasoningEffort": {
+          "type": "string",
+          "enum": [
+            "off",
+            "low",
+            "medium",
+            "high"
+          ],
+          "enumDescriptions": [
+            "Off: Disable extended reasoning/thinking.",
+            "Low: Fast, lightweight reasoning budget.",
+            "Medium (Default): Balanced reasoning depth for capable models.",
+            "High: Deep reasoning for complex refactors and debugging."
+          ],
+          "default": "medium",
+          "description": "Reasoning effort level for reasoning-capable models (automatically maps to 'off' for non-reasoning models)."
+        },
+        "velocode.thinkingDisplayMode": {
+          "type": "string",
+          "enum": [
+            "auto-collapse",
+            "always-expand",
+            "intent-only"
+          ],
+          "enumDescriptions": [
+            "Auto-collapse (Default): Stream thinking live, then auto-collapse to a single-line summary.",
+            "Always expand: Keep thinking blocks expanded after completion.",
+            "Intent only: Hide raw thinking body and show concise pre-action intent summaries."
+          ],
+          "default": "auto-collapse",
+          "description": "Controls how model thinking chains and pre-action intents are displayed in chat."
+        },
         "velocode.enableDebugLogs": {
           "type": "boolean",
           "default": false,

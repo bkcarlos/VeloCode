@@ -15,6 +15,8 @@ import type {
   SecurityPolicyConfig,
   SessionDetail,
   SessionSummary,
+  TaskPlanState,
+  ThinkingPreferences,
   TokenUsageSummary,
   ToolCallState,
   TurnPauseNotice,
@@ -95,6 +97,10 @@ export interface RpcMethodMap {
     params: Partial<ExecutionBudgetConfig>;
     result: ExecutionBudgetConfig;
   };
+  'thinking:update': {
+    params: Partial<ThinkingPreferences>;
+    result: ThinkingPreferences;
+  };
   'locale:update': {
     params: { locale: Locale };
     result: { locale: Locale };
@@ -148,7 +154,9 @@ export type ExtensionEventMessage =
     }
   | { kind: 'event:textDelta'; payload: { messageId: string; delta: string } }
   | { kind: 'event:thinkingDelta'; payload: { messageId: string; delta: string } }
+  | { kind: 'event:thinkingEnd'; payload: { messageId: string } }
   | { kind: 'event:toolUpdate'; payload: { messageId: string; toolCall: ToolCallState } }
+  | { kind: 'event:planUpdate'; payload: { messageId: string; plan: TaskPlanState } }
   | { kind: 'event:approvalRequest'; payload: { messageId: string; approval: PendingApproval } }
   | { kind: 'event:fileChange'; payload: { messageId: string; change: FileChangeRecord } }
   | { kind: 'event:checkpointReady'; payload: { messageId: string; checkpointUuid: string } }
@@ -170,6 +178,7 @@ export type ExtensionEventMessage =
       };
     }
   | { kind: 'event:budgetUpdated'; payload: ExecutionBudgetConfig }
+  | { kind: 'event:thinkingPrefsUpdated'; payload: ThinkingPreferences }
   | { kind: 'event:sessionsUpdated'; payload: { sessions: SessionSummary[]; activeSessionId: string } }
   | { kind: 'event:profilesUpdated'; payload: { profiles: ModelProfilePublic[]; activeProfileId: string | null } }
   | { kind: 'event:localeUpdated'; payload: { locale: Locale } }

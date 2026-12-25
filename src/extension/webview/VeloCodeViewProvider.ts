@@ -7,8 +7,17 @@ import type {
   RpcRequestMessage,
   RpcResponseMessage,
 } from '../../shared/protocol.js';
-import type { ExecutionBudgetConfig, Locale, SecurityPolicyConfig } from '../../shared/types.js';
-import { readExecutionBudgetConfig, type AgentRunner } from '../agent/AgentRunner.js';
+import type {
+  ExecutionBudgetConfig,
+  Locale,
+  SecurityPolicyConfig,
+  ThinkingPreferences,
+} from '../../shared/types.js';
+import {
+  readExecutionBudgetConfig,
+  readThinkingPreferencesConfig,
+  type AgentRunner,
+} from '../agent/AgentRunner.js';
 import type { PolicyEngine } from '../agent/PolicyEngine.js';
 import type { SnapshotManager } from '../agent/SnapshotManager.js';
 import type { ProfileManager } from '../auth/ProfileManager.js';
@@ -138,6 +147,7 @@ export class VeloCodeViewProvider implements vscode.WebviewViewProvider, vscode.
           activeProfileId: this.profileManager.getActiveProfileId(),
           securityPolicy: this.policyEngine.getConfig(),
           executionBudget: readExecutionBudgetConfig(),
+          thinkingPreferences: readThinkingPreferencesConfig(),
           ideContext: this.ideContextService.getState(),
           sessions,
           activeSession,
@@ -290,6 +300,20 @@ export class VeloCodeViewProvider implements vscode.WebviewViewProvider, vscode.
         }
         const updated = readExecutionBudgetConfig();
         this.postEvent({ kind: 'event:budgetUpdated', payload: updated });
+        return updated as RpcMethodMap[M]['result'];
+      }
+
+      case 'thinking:update': {
+        const p = params as Partial<ThinkingPreferences>;
+        const cfg = vscode.workspace.getConfiguration('velocode');
+        if (p.reasoningEffort !== undefined) {
+          await cfg.update('reasoningEffort', p.reasoningEffort, vscode.ConfigurationTarget.Global);
+        }
+        if (p.displayMode !== undefined) {
+          await cfg.update('thinkingDisplayMode', p.displayMode, vscode.ConfigurationTarget.Global);
+        }
+        const updated = readThinkingPreferencesConfig();
+        this.postEvent({ kind: 'event:thinkingPrefsUpdated', payload: updated });
         return updated as RpcMethodMap[M]['result'];
       }
 

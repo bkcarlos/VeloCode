@@ -3,8 +3,13 @@ import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import type { AgentTool, AgentToolResult } from '@mariozechner/pi-agent-core';
 import type { TSchema } from '@mariozechner/pi-ai';
+import type { TaskPlanState, TodoItem, TodoItemStatus } from '../../shared/types.js';
 
 export type TypeBoxFactory = typeof import('@mariozechner/pi-ai').Type;
+
+export interface CodingToolsHooks {
+  onPlanUpdate?: (plan: TaskPlanState) => void;
+}
 
 const MAX_READ_CHARS = 30_000;
 const MAX_BASH_OUTPUT_CHARS = 30_000;
@@ -148,11 +153,15 @@ function textResult<T = Record<string, unknown>>(
 
 /**
  * Creates VeloCode's in-process coding toolset for Pi Agent SDK.
- * Tool names (`Read`, `Write`, `Edit`, `Glob`, `Grep`, `Bash`) and argument keys
- * (`file_path`, `command`, `path`, `pattern`) align directly with PolicyEngine,
- * SnapshotManager, and ToolCallCard.
+ * Tool names (`Read`, `Write`, `Edit`, `Glob`, `Grep`, `Bash`, `TodoWrite`, `UpdatePlan`)
+ * and argument keys (`file_path`, `command`, `path`, `pattern`) align directly with
+ * PolicyEngine, SnapshotManager, ToolCallCard, and TaskChecklist.
  */
-export function createCodingTools(cwd: string, Type: TypeBoxFactory): AgentTool<TSchema>[] {
+export function createCodingTools(
+  cwd: string,
+  Type: TypeBoxFactory,
+  hooks?: CodingToolsHooks,
+): AgentTool<TSchema>[] {
   const readTool: AgentTool<TSchema> = {
     name: 'Read',
     label: 'Read File',
@@ -545,5 +554,112 @@ export function createCodingTools(cwd: string, Type: TypeBoxFactory): AgentTool<
     },
   };
 
-  return [readTool, writeTool, editTool, globTool, grepTool, bashTool];
+  const normalizeTodoStatus = (raw: unknown): TodoItemStatus => {
+    if (raw === 'completed' || raw === 'in_progress' || raw === 'pending') {
+      return raw;
+    }
+    return 'pending';
+  };
+
+  const publishPlan = (title: string | undefined, items: TodoItem[]) => {
+    const plan: TaskPlanState = {
+      title: title?.trim() || undefined,
+      items,
+      updatedAt: Date.now(),
+    };
+    hooks?.onPlanUpdate?.(plan);
+    const doneCount = items.filter((i) => i.status === 'completed').length;
+    const inProgress = items.find((i) => i.status === 'in_progress');
+    const summary = inProgress
+      ? `Updated checklist (${doneCount}/${items.length} completed · in progress: ${inProgress.content})`
+      : `Updated checklist (${doneCount}/${items.length} completed)`;
+    return textResult(summary, { plan });
+  };
+
+  const todoWriteTool: AgentTool<TSchema> = {
+    name: 'TodoWrite',
+    label: 'Update Checklist',
+    description:
+      'Create or update the live task checklist shown to the user for multi-step work. Pass the full ordered list of items with statuses (pending | in_progress | completed).',
+    parameters: Type.Object({
+      title: Type.Optional(
+        Type.String({ description: 'Optional short checklist heading (e.g. "Refactor Auth Flow").' }),
+      ),
+      todos: Type.Array(
+        Type.Object({
+          id: Type.Optional(Type.String({ description: 'Optional stable identifier for the task.' })),
+          content: Type.String({ description: 'Concise description of the step.' }),
+          status: Type.Union([
+            Type.Literal('pending'),
+            Type.Literal('in_progress'),
+            Type.Literal('completed'),
+          ]),
+          activeForm: Type.Optional(
+            Type.String({ description: 'Optional present-continuous text while in_progress.' }),
+          ),
+        }),
+        { description: 'Full ordered list of checklist items.' },
+      ),
+    }),
+    async execute(_toolCallId, rawParams) {
+      const params = rawParams as {
+        title?: string;
+        todos: Array<{
+          id?: string;
+          content: string;
+          status: TodoItemStatus;
+          activeForm?: string;
+        }>;
+      };
+      const items: TodoItem[] = (params.todos ?? [])
+        .map((t, idx) => ({
+          id: (t.id && t.id.trim()) || `todo_${idx + 1}`,
+          content: String(t.content ?? '').trim(),
+          status: normalizeTodoStatus(t.status),
+          activeForm: t.activeForm?.trim() || undefined,
+        }))
+        .filter((t) => t.content.length > 0);
+      return publishPlan(params.title, items);
+    },
+  };
+
+  const updatePlanTool: AgentTool<TSchema> = {
+    name: 'UpdatePlan',
+    label: 'Update Plan',
+    description:
+      'Publish or update a structured multi-step execution plan checklist (pending | in_progress | completed) displayed live in the UI.',
+    parameters: Type.Object({
+      title: Type.Optional(Type.String({ description: 'Optional plan title.' })),
+      explanation: Type.Optional(Type.String({ description: 'Optional brief note on plan changes.' })),
+      steps: Type.Array(
+        Type.Object({
+          id: Type.Optional(Type.String()),
+          step: Type.String({ description: 'Concise description of the step.' }),
+          status: Type.Union([
+            Type.Literal('pending'),
+            Type.Literal('in_progress'),
+            Type.Literal('completed'),
+          ]),
+        }),
+        { description: 'Ordered list of plan steps.' },
+      ),
+    }),
+    async execute(_toolCallId, rawParams) {
+      const params = rawParams as {
+        title?: string;
+        explanation?: string;
+        steps: Array<{ id?: string; step: string; status: TodoItemStatus }>;
+      };
+      const items: TodoItem[] = (params.steps ?? [])
+        .map((s, idx) => ({
+          id: (s.id && s.id.trim()) || `step_${idx + 1}`,
+          content: String(s.step ?? '').trim(),
+          status: normalizeTodoStatus(s.status),
+        }))
+        .filter((s) => s.content.length > 0);
+      return publishPlan(params.title || params.explanation, items);
+    },
+  };
+
+  return [readTool, writeTool, editTool, globTool, grepTool, bashTool, todoWriteTool, updatePlanTool];
 }

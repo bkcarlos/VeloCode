@@ -51,9 +51,43 @@ export const zhCN: Record<MessageKey, string> = {
   'chat.copyPrompt': '复制提问',
   'chat.copyResponse': '复制回答',
   'chat.thinkingActive': '思考中…',
-  'chat.thoughtFor': '思考了 {duration}',
+  'chat.thoughtFor': '已思考 {duration}',
   'chat.thoughtProcess': '思考过程',
   'chat.jumpToBottom': '回到底部',
+
+  // Thinking, Intent & Checklist (REQ-02)
+  'thinking.activeWithDuration': '思考中… {duration}',
+  'thinking.expandTitle': '展开完整思考过程',
+  'thinking.collapseTitle': '收起思考过程',
+  'plan.defaultTitle': '任务进度清单',
+  'reasoning.label': '推理强度',
+  'reasoning.off': '关闭',
+  'reasoning.low': '低',
+  'reasoning.medium': '中',
+  'reasoning.high': '高',
+  'reasoning.menuTitle': '思考推理强度 (Reasoning Effort)',
+  'reasoning.unsupportedHint': '当前模型不支持原生思考链（已自动关闭）',
+  'reasoning.tooltip': '当前推理强度：{level}（点击切换）',
+  'thinkingPrefs.title': '思考链与前置意图展示',
+  'thinkingPrefs.desc':
+    '调节推理模型（Claude / o3 / Gemini / DeepSeek-R1 等）的思考深度，并自定义思考链在对话流中的默认展示方式。',
+  'thinkingPrefs.effortLabel': '默认推理强度（Reasoning Effort）',
+  'thinkingPrefs.effortOff': '关闭',
+  'thinkingPrefs.effortLow': '低',
+  'thinkingPrefs.effortMedium': '中',
+  'thinkingPrefs.effortHigh': '高',
+  'thinkingPrefs.displayLabel': '思考链展示偏好',
+  'thinkingPrefs.modeAutoCollapse': '自动折叠（默认）',
+  'thinkingPrefs.modeAutoCollapseDesc':
+    '思考中实时流式展示推理内容，完成后自动折叠为单行摘要，点击可无损展开。',
+  'thinkingPrefs.modeAlwaysExpand': '默认展开',
+  'thinkingPrefs.modeAlwaysExpandDesc':
+    '思考完成后依然保持展开，便于持续审阅完整推导过程。',
+  'thinkingPrefs.modeIntentOnly': '仅展示精简意图',
+  'thinkingPrefs.modeIntentOnlyDesc':
+    '默认隐藏冗长思考正文，聚焦展示精简的单行摘要与行动前意图说明。',
+  'thinkingPrefs.btnSave': '保存思考链设置',
+  'thinkingPrefs.btnSaved': '已保存思考链设置',
 
   // Live streaming status
   'status.waitingApproval': '等待确认 {tool}…',
