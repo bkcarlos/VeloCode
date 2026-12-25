@@ -1,0 +1,65 @@
+<script setup lang="ts">
+import { computed, ref } from 'vue';
+import MarkdownIt from 'markdown-it';
+import hljs from 'highlight.js/lib/common';
+
+const props = defineProps<{
+  content: string;
+}>();
+
+function escapeHtml(str: string): string {
+  return str
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+const md = new MarkdownIt({
+  html: false,
+  linkify: true,
+  breaks: true,
+  highlight(str: string, lang: string): string {
+    const cleanLang = (lang || '').trim().toLowerCase();
+    let highlighted = escapeHtml(str);
+    if (cleanLang && hljs.getLanguage(cleanLang)) {
+      try {
+        highlighted = hljs.highlight(str, { language: cleanLang, ignoreIllegals: true }).value;
+      } catch {
+        highlighted = escapeHtml(str);
+      }
+    }
+    const label = cleanLang || 'text';
+    const encodedRaw = encodeURIComponent(str);
+    return `<div class="vc-code-block"><div class="vc-code-header"><span>${escapeHtml(label)}</span><button type="button" class="vc-code-copy" data-code="${encodedRaw}">Copy</button></div><pre><code class="hljs language-${escapeHtml(label)}">${highlighted}</code></pre></div>`;
+  },
+});
+
+const renderedHtml = computed(() => md.render(props.content || ''));
+const containerRef = ref<HTMLElement | null>(null);
+
+async function handleClick(event: MouseEvent): Promise<void> {
+  const target = event.target as HTMLElement | null;
+  if (!target || !target.classList.contains('vc-code-copy')) {
+    return;
+  }
+  const encoded = target.getAttribute('data-code');
+  if (!encoded) {
+    return;
+  }
+  try {
+    await navigator.clipboard.writeText(decodeURIComponent(encoded));
+    const original = target.textContent;
+    target.textContent = 'Copied';
+    setTimeout(() => {
+      target.textContent = original || 'Copy';
+    }, 1200);
+  } catch {
+    // Clipboard unavailable in some restricted contexts
+  }
+}
+</script>
+
+<template>
+  <div ref="containerRef" class="vc-md" v-html="renderedHtml" @click="handleClick" />
+</template>

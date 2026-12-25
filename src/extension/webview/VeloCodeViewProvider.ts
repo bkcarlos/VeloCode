@@ -1,0 +1,331 @@
+import * as crypto from 'node:crypto';
+import * as vscode from 'vscode';
+import type {
+  ExtensionEventMessage,
+  RpcMethod,
+  RpcMethodMap,
+  RpcRequestMessage,
+  RpcResponseMessage,
+} from '../../shared/protocol.js';
+import type { SecurityPolicyConfig } from '../../shared/types.js';
+import type { AgentRunner } from '../agent/AgentRunner.js';
+import type { PolicyEngine } from '../agent/PolicyEngine.js';
+import type { SnapshotManager } from '../agent/SnapshotManager.js';
+import type { ProfileManager } from '../auth/ProfileManager.js';
+import type { IdeContextService } from '../ide/IdeContextService.js';
+import type { SessionManager } from '../session/SessionManager.js';
+import type { Logger } from '../utils/Logger.js';
+
+export const VIEW_ID = 'velocode.chatView';
+
+export class VeloCodeViewProvider implements vscode.WebviewViewProvider, vscode.Disposable {
+  private view: vscode.WebviewView | null = null;
+  private readonly disposables: vscode.Disposable[] = [];
+
+  constructor(
+    private readonly extensionUri: vscode.Uri,
+    private readonly profileManager: ProfileManager,
+    private readonly policyEngine: PolicyEngine,
+    private readonly snapshotManager: SnapshotManager,
+    private readonly sessionManager: SessionManager,
+    private readonly ideContextService: IdeContextService,
+    private readonly agentRunner: AgentRunner,
+    private readonly logger: Logger,
+  ) {
+    this.disposables.push(
+      this.ideContextService.onDidChange((state) => {
+        this.postEvent({ kind: 'event:ideContext', payload: state });
+      }),
+    );
+  }
+
+  postEvent(event: ExtensionEventMessage): void {
+    if (!this.view) {
+      return;
+    }
+    void this.view.webview.postMessage(event);
+  }
+
+  async reveal(): Promise<void> {
+    if (this.view) {
+      this.view.show(true);
+    } else {
+      await vscode.commands.executeCommand(`${VIEW_ID}.focus`);
+    }
+  }
+
+  resolveWebviewView(webviewView: vscode.WebviewView): void {
+    this.view = webviewView;
+    webviewView.webview.options = {
+      enableScripts: true,
+      localResourceRoots: [
+        vscode.Uri.joinPath(this.extensionUri, 'dist', 'webview'),
+        vscode.Uri.joinPath(this.extensionUri, 'media'),
+      ],
+    };
+
+    webviewView.webview.html = this.getHtmlForWebview(webviewView.webview);
+
+    webviewView.webview.onDidReceiveMessage(
+      async (message: RpcRequestMessage) => {
+        if (!message || message.kind !== 'rpc:request') {
+          return;
+        }
+        await this.handleRpcRequest(message);
+      },
+      undefined,
+      this.disposables,
+    );
+
+    webviewView.onDidDispose(() => {
+      this.view = null;
+    });
+  }
+
+  private async handleRpcRequest(req: RpcRequestMessage): Promise<void> {
+    const reply = (res: RpcResponseMessage) => {
+      void this.view?.webview.postMessage(res);
+    };
+
+    try {
+      const data = await this.dispatchRpc(req.method, req.params);
+      reply({ kind: 'rpc:response', id: req.id, ok: true, data });
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      this.logger.error(`RPC ${req.method} failed`, error);
+      reply({ kind: 'rpc:response', id: req.id, ok: false, error: msg });
+    }
+  }
+
+  private async dispatchRpc<M extends RpcMethod>(
+    method: M,
+    params: RpcMethodMap[M]['params'],
+  ): Promise<RpcMethodMap[M]['result']> {
+    switch (method) {
+      case 'bootstrap': {
+        const [{ sessions, activeSession }, profiles] = await Promise.all([
+          this.sessionManager.loadOrCreateActiveSession(),
+          this.profileManager.listPublicProfiles(),
+        ]);
+
+        // Background auto-fetch for any authenticated profile that doesn't have cached models yet
+        const profilesNeedingModels = profiles.filter(
+          (p) => p.hasApiKey && (!p.availableModels || p.availableModels.length === 0),
+        );
+        if (profilesNeedingModels.length > 0) {
+          void Promise.all(
+            profilesNeedingModels.map((p) => this.profileManager.fetchModels(p.id)),
+          ).then(async () => {
+            const refreshed = await this.profileManager.listPublicProfiles();
+            this.postEvent({
+              kind: 'event:profilesUpdated',
+              payload: {
+                profiles: refreshed,
+                activeProfileId: this.profileManager.getActiveProfileId(),
+              },
+            });
+          });
+        }
+
+        return {
+          profiles,
+          activeProfileId: this.profileManager.getActiveProfileId(),
+          securityPolicy: this.policyEngine.getConfig(),
+          ideContext: this.ideContextService.getState(),
+          sessions,
+          activeSession,
+          isRunning: this.agentRunner.isRunning(),
+        } as RpcMethodMap[M]['result'];
+      }
+
+      case 'chat:send': {
+        const p = params as RpcMethodMap['chat:send']['params'];
+        const result = await this.agentRunner.sendMessage(p.text, p.context);
+        return result as RpcMethodMap[M]['result'];
+      }
+
+      case 'chat:abort': {
+        const aborted = await this.agentRunner.abort();
+        return { aborted } as RpcMethodMap[M]['result'];
+      }
+
+      case 'approval:respond': {
+        const p = params as RpcMethodMap['approval:respond']['params'];
+        const accepted = this.agentRunner.respondApproval(p.requestId, p.decision);
+        return { accepted } as RpcMethodMap[M]['result'];
+      }
+
+      case 'diff:open': {
+        const p = params as RpcMethodMap['diff:open']['params'];
+        const opened = await this.snapshotManager.openDiff(p.changeId);
+        return { opened } as RpcMethodMap[M]['result'];
+      }
+
+      case 'diff:revertFile': {
+        const p = params as RpcMethodMap['diff:revertFile']['params'];
+        const res = await this.snapshotManager.revertFile(p.changeId);
+        if (res.reverted) {
+          vscode.window.showInformationMessage(res.message);
+        }
+        return res as RpcMethodMap[M]['result'];
+      }
+
+      case 'diff:rewindTurn': {
+        const p = params as RpcMethodMap['diff:rewindTurn']['params'];
+        const res = await this.agentRunner.rewindTurn(p.turnId, p.checkpointUuid);
+        if (res.rewound) {
+          vscode.window.showInformationMessage(res.message);
+        }
+        return res as RpcMethodMap[M]['result'];
+      }
+
+      case 'profile:save': {
+        const p = params as RpcMethodMap['profile:save']['params'];
+        const res = await this.profileManager.saveProfile(p);
+        this.postEvent({
+          kind: 'event:profilesUpdated',
+          payload: { profiles: res.profiles, activeProfileId: res.activeProfileId },
+        });
+        return res as RpcMethodMap[M]['result'];
+      }
+
+      case 'profile:delete': {
+        const p = params as RpcMethodMap['profile:delete']['params'];
+        const res = await this.profileManager.deleteProfile(p.id);
+        this.postEvent({ kind: 'event:profilesUpdated', payload: res });
+        return res as RpcMethodMap[M]['result'];
+      }
+
+      case 'profile:setActive': {
+        const p = params as RpcMethodMap['profile:setActive']['params'];
+        const activeProfileId = await this.profileManager.setActiveProfileId(p.id);
+        const profiles = await this.profileManager.listPublicProfiles();
+        this.postEvent({
+          kind: 'event:profilesUpdated',
+          payload: { profiles, activeProfileId },
+        });
+        return { activeProfileId } as RpcMethodMap[M]['result'];
+      }
+
+      case 'profile:selectModel': {
+        const p = params as RpcMethodMap['profile:selectModel']['params'];
+        const res = await this.profileManager.selectModel(p.profileId, p.modelId);
+        this.postEvent({
+          kind: 'event:profilesUpdated',
+          payload: { profiles: res.profiles, activeProfileId: res.activeProfileId },
+        });
+        return res as RpcMethodMap[M]['result'];
+      }
+
+      case 'profile:fetchModels': {
+        const p = params as RpcMethodMap['profile:fetchModels']['params'];
+        const res = await this.profileManager.fetchModels(p.id);
+        this.postEvent({
+          kind: 'event:profilesUpdated',
+          payload: { profiles: res.profiles, activeProfileId: res.activeProfileId },
+        });
+        return res as RpcMethodMap[M]['result'];
+      }
+
+      case 'profile:test': {
+        const p = params as RpcMethodMap['profile:test']['params'];
+        const res = await this.profileManager.testConnection(p.id);
+        return res as RpcMethodMap[M]['result'];
+      }
+
+      case 'policy:update': {
+        const p = params as Partial<SecurityPolicyConfig>;
+        const updated = this.policyEngine.updateConfig(p);
+        const cfg = vscode.workspace.getConfiguration('velocode');
+        if (p.approvalMode !== undefined) {
+          await cfg.update('approvalMode', p.approvalMode, vscode.ConfigurationTarget.Global);
+        }
+        if (p.customDenyPatterns !== undefined) {
+          await cfg.update('customDenyPatterns', p.customDenyPatterns, vscode.ConfigurationTarget.Global);
+        }
+        if (p.customAskPatterns !== undefined) {
+          await cfg.update('customAskPatterns', p.customAskPatterns, vscode.ConfigurationTarget.Global);
+        }
+        if (p.sensitiveFilePatterns !== undefined) {
+          await cfg.update('sensitiveFilePatterns', p.sensitiveFilePatterns, vscode.ConfigurationTarget.Global);
+        }
+        return updated as RpcMethodMap[M]['result'];
+      }
+
+      case 'session:new': {
+        this.policyEngine.clearSessionApprovals();
+        const activeSession = await this.sessionManager.createSession();
+        const sessions = await this.sessionManager.listSessions();
+        return { sessions, activeSession } as RpcMethodMap[M]['result'];
+      }
+
+      case 'session:select': {
+        const p = params as RpcMethodMap['session:select']['params'];
+        this.policyEngine.clearSessionApprovals();
+        const activeSession = await this.sessionManager.selectSession(p.id);
+        return { activeSession } as RpcMethodMap[M]['result'];
+      }
+
+      case 'session:fork': {
+        const p = params as RpcMethodMap['session:fork']['params'];
+        this.policyEngine.clearSessionApprovals();
+        const res = await this.sessionManager.forkSession(p?.id);
+        return res as RpcMethodMap[M]['result'];
+      }
+
+      case 'session:delete': {
+        const p = params as RpcMethodMap['session:delete']['params'];
+        const res = await this.sessionManager.deleteSession(p.id);
+        return res as RpcMethodMap[M]['result'];
+      }
+
+      case 'ide:searchFiles': {
+        const p = params as RpcMethodMap['ide:searchFiles']['params'];
+        const files = await this.ideContextService.searchWorkspaceFiles(p.query);
+        return { files } as RpcMethodMap[M]['result'];
+      }
+
+      default:
+        throw new Error(`Unknown RPC method: ${String(method)}`);
+    }
+  }
+
+  private getHtmlForWebview(webview: vscode.Webview): string {
+    const nonce = crypto.randomBytes(16).toString('hex');
+    const scriptUri = webview.asWebviewUri(
+      vscode.Uri.joinPath(this.extensionUri, 'dist', 'webview', 'assets', 'index.js'),
+    );
+    const styleUri = webview.asWebviewUri(
+      vscode.Uri.joinPath(this.extensionUri, 'dist', 'webview', 'assets', 'index.css'),
+    );
+
+    const csp = [
+      `default-src 'none'`,
+      `img-src ${webview.cspSource} data: https:`,
+      `style-src ${webview.cspSource} 'unsafe-inline'`,
+      `font-src ${webview.cspSource} data:`,
+      `script-src 'nonce-${nonce}' ${webview.cspSource}`,
+    ].join('; ');
+
+    return `<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta http-equiv="Content-Security-Policy" content="${csp}" />
+    <link rel="stylesheet" href="${styleUri}" />
+    <title>VeloCode</title>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script type="module" nonce="${nonce}" src="${scriptUri}"></script>
+  </body>
+</html>`;
+  }
+
+  dispose(): void {
+    for (const d of this.disposables) {
+      d.dispose();
+    }
+  }
+}

@@ -1,0 +1,112 @@
+import * as vscode from 'vscode';
+import { DEFAULT_SECURITY_POLICY } from '../shared/defaults.js';
+import type { ApprovalMode, SecurityPolicyConfig } from '../shared/types.js';
+import { AgentRunner } from './agent/AgentRunner.js';
+import { PolicyEngine } from './agent/PolicyEngine.js';
+import { SnapshotManager } from './agent/SnapshotManager.js';
+import { ProfileManager } from './auth/ProfileManager.js';
+import { IdeContextService } from './ide/IdeContextService.js';
+import { SessionManager } from './session/SessionManager.js';
+import { installScopedDirectFetch, uninstallScopedDirectFetch } from './utils/httpClient.js';
+import { Logger } from './utils/Logger.js';
+import { VeloCodeViewProvider, VIEW_ID } from './webview/VeloCodeViewProvider.js';
+
+function readPolicyFromSettings(): SecurityPolicyConfig {
+  const cfg = vscode.workspace.getConfiguration('velocode');
+  return {
+    approvalMode: cfg.get<ApprovalMode>('approvalMode', DEFAULT_SECURITY_POLICY.approvalMode),
+    customDenyPatterns: cfg.get<string[]>('customDenyPatterns', DEFAULT_SECURITY_POLICY.customDenyPatterns),
+    customAskPatterns: cfg.get<string[]>('customAskPatterns', DEFAULT_SECURITY_POLICY.customAskPatterns),
+    sensitiveFilePatterns: cfg.get<string[]>(
+      'sensitiveFilePatterns',
+      DEFAULT_SECURITY_POLICY.sensitiveFilePatterns,
+    ),
+  };
+}
+
+export async function activate(context: vscode.ExtensionContext): Promise<void> {
+  const logger = new Logger('VeloCode');
+  logger.info('Activating VeloCode extension...');
+  const httpCfg = vscode.workspace.getConfiguration('http');
+  logger.info(
+    `Network env: http.proxy=${JSON.stringify(httpCfg.get<string>('proxy') || '')}, http.proxySupport=${JSON.stringify(httpCfg.get<string>('proxySupport') || '')}, HTTPS_PROXY=${JSON.stringify(process.env.HTTPS_PROXY || process.env.https_proxy || '')}`,
+  );
+
+  installScopedDirectFetch();
+
+  const ideContextService = new IdeContextService();
+  const profileManager = new ProfileManager(context, logger);
+  const policyEngine = new PolicyEngine(readPolicyFromSettings());
+  const snapshotManager = new SnapshotManager();
+  const sessionManager = new SessionManager(context, ideContextService.getWorkspaceRoot());
+
+  let viewProvider: VeloCodeViewProvider | null = null;
+
+  const agentRunner = new AgentRunner(
+    profileManager,
+    policyEngine,
+    snapshotManager,
+    sessionManager,
+    ideContextService,
+    logger,
+    (event) => viewProvider?.postEvent(event),
+  );
+
+  viewProvider = new VeloCodeViewProvider(
+    context.extensionUri,
+    profileManager,
+    policyEngine,
+    snapshotManager,
+    sessionManager,
+    ideContextService,
+    agentRunner,
+    logger,
+  );
+
+  context.subscriptions.push(
+    logger,
+    ideContextService,
+    snapshotManager,
+    snapshotManager.registerProvider(),
+    viewProvider,
+    vscode.window.registerWebviewViewProvider(VIEW_ID, viewProvider, {
+      webviewOptions: { retainContextWhenHidden: true },
+    }),
+    vscode.workspace.onDidChangeConfiguration((e) => {
+      if (e.affectsConfiguration('velocode')) {
+        policyEngine.updateConfig(readPolicyFromSettings());
+      }
+    }),
+    vscode.workspace.onDidChangeWorkspaceFolders(() => {
+      sessionManager.setWorkspaceRoot(ideContextService.getWorkspaceRoot());
+    }),
+    vscode.commands.registerCommand('velocode.openChat', async () => {
+      await viewProvider?.reveal();
+    }),
+    vscode.commands.registerCommand('velocode.newSession', async () => {
+      await viewProvider?.reveal();
+      policyEngine.clearSessionApprovals();
+      const activeSession = await sessionManager.createSession();
+      const sessions = await sessionManager.listSessions();
+      viewProvider?.postEvent({
+        kind: 'event:sessionsUpdated',
+        payload: { sessions, activeSessionId: activeSession.id },
+      });
+    }),
+    vscode.commands.registerCommand('velocode.addSelectionToChat', async () => {
+      await viewProvider?.reveal();
+      viewProvider?.postEvent({ kind: 'event:ideContext', payload: ideContextService.getState() });
+      viewProvider?.postEvent({ kind: 'event:attachSelection', payload: undefined });
+    }),
+    vscode.commands.registerCommand('velocode.openSettings', async () => {
+      await viewProvider?.reveal();
+      viewProvider?.postEvent({ kind: 'event:openSettings', payload: undefined });
+    }),
+  );
+
+  logger.info('VeloCode extension activated.');
+}
+
+export async function deactivate(): Promise<void> {
+  uninstallScopedDirectFetch();
+}

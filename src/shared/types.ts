@@ -1,0 +1,175 @@
+export type ProtocolType =
+  | 'anthropic'
+  | 'openai-chat'
+  | 'openai-responses'
+  | 'google-gemini'
+  | 'oauth-gemini'
+  | 'oauth-chatgpt';
+
+export interface ModelOption {
+  id: string;
+  label?: string;
+  ownedBy?: string;
+}
+
+export interface ModelProfile {
+  id: string;
+  name: string;
+  protocol: ProtocolType;
+  baseUrl: string;
+  modelId: string;
+  smallFastModelId?: string;
+  customHeaders?: Record<string, string>;
+  timeoutMs?: number;
+  availableModels?: ModelOption[];
+  modelsFetchedAt?: number;
+}
+
+export interface ModelProfilePublic extends ModelProfile {
+  hasApiKey: boolean;
+  maskedApiKey?: string;
+}
+
+export interface SaveProfileInput {
+  id?: string;
+  name: string;
+  protocol: ProtocolType;
+  baseUrl: string;
+  modelId: string;
+  smallFastModelId?: string;
+  apiKey?: string;
+  clearApiKey?: boolean;
+  customHeaders?: Record<string, string>;
+  timeoutMs?: number;
+}
+
+export type ApprovalMode = 'silent-safe' | 'strict-confirm';
+
+export interface SecurityPolicyConfig {
+  approvalMode: ApprovalMode;
+  customDenyPatterns: string[];
+  customAskPatterns: string[];
+  sensitiveFilePatterns: string[];
+}
+
+export type ApprovalDecision = 'allow' | 'allow-session' | 'deny';
+
+export interface PendingApproval {
+  requestId: string;
+  toolUseId: string;
+  toolName: string;
+  input: Record<string, unknown>;
+  reason: string;
+  riskLevel: 'high' | 'medium';
+  matchedRule?: string;
+}
+
+export interface ToolCallState {
+  toolUseId: string;
+  toolName: string;
+  input: Record<string, unknown>;
+  status: 'running' | 'awaiting-approval' | 'completed' | 'denied' | 'error';
+  resultPreview?: string;
+  isError?: boolean;
+  startedAt: number;
+  endedAt?: number;
+  approval?: PendingApproval;
+}
+
+export interface FileChangeRecord {
+  id: string;
+  turnId: string;
+  checkpointUuid?: string;
+  filePath: string;
+  relativePath: string;
+  status: 'created' | 'modified' | 'deleted';
+  addedLines: number;
+  removedLines: number;
+  reverted?: boolean;
+}
+
+export interface IdeDiagnosticItem {
+  filePath: string;
+  relativePath: string;
+  line: number;
+  column: number;
+  severity: 'error' | 'warning';
+  message: string;
+  source?: string;
+  code?: string;
+}
+
+export interface IdeContextState {
+  workspaceName?: string;
+  workspaceRoot?: string;
+  activeFile?: {
+    filePath: string;
+    relativePath: string;
+    languageId: string;
+  };
+  selection?: {
+    filePath: string;
+    relativePath: string;
+    startLine: number;
+    endLine: number;
+    text: string;
+  };
+  diagnostics: IdeDiagnosticItem[];
+}
+
+export interface AttachedContext {
+  includeActiveFile?: boolean;
+  includeSelection?: boolean;
+  includeDiagnostics?: boolean;
+  extraFiles?: string[];
+}
+
+export interface TokenUsageSummary {
+  inputTokens?: number;
+  outputTokens?: number;
+  totalCostUsd?: number;
+  durationMs?: number;
+}
+
+export interface ChatMessage {
+  id: string;
+  role: 'user' | 'assistant' | 'system';
+  content: string;
+  thinking?: string;
+  modelId?: string;
+  profileName?: string;
+  toolCalls?: ToolCallState[];
+  fileChanges?: FileChangeRecord[];
+  checkpointUuid?: string;
+  createdAt: number;
+  attachedContextLabel?: string[];
+  usage?: TokenUsageSummary;
+  isStreaming?: boolean;
+}
+
+export interface SessionSummary {
+  id: string;
+  sdkSessionId?: string;
+  title: string;
+  workspaceKey: string;
+  createdAt: number;
+  updatedAt: number;
+  messageCount: number;
+  parentSessionId?: string;
+}
+
+export interface SessionDetail extends SessionSummary {
+  messages: ChatMessage[];
+  /** Serialized Pi Agent message history for cross-provider resume and fork */
+  agentMessages?: unknown[];
+}
+
+export interface BootstrapState {
+  profiles: ModelProfilePublic[];
+  activeProfileId: string | null;
+  securityPolicy: SecurityPolicyConfig;
+  ideContext: IdeContextState;
+  sessions: SessionSummary[];
+  activeSession: SessionDetail;
+  isRunning: boolean;
+}

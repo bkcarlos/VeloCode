@@ -1,0 +1,141 @@
+import type {
+  ApprovalDecision,
+  AttachedContext,
+  BootstrapState,
+  ChatMessage,
+  FileChangeRecord,
+  IdeContextState,
+  ModelOption,
+  ModelProfilePublic,
+  PendingApproval,
+  SaveProfileInput,
+  SecurityPolicyConfig,
+  SessionDetail,
+  SessionSummary,
+  TokenUsageSummary,
+  ToolCallState,
+} from './types.js';
+
+export interface RpcMethodMap {
+  'bootstrap': { params: undefined; result: BootstrapState };
+  'chat:send': {
+    params: { text: string; context?: AttachedContext };
+    result: { started: boolean; turnId: string };
+  };
+  'chat:abort': { params: undefined; result: { aborted: boolean } };
+  'approval:respond': {
+    params: { requestId: string; decision: ApprovalDecision };
+    result: { accepted: boolean };
+  };
+  'diff:open': {
+    params: { changeId: string };
+    result: { opened: boolean };
+  };
+  'diff:revertFile': {
+    params: { changeId: string };
+    result: { reverted: boolean; message?: string };
+  };
+  'diff:rewindTurn': {
+    params: { turnId: string; checkpointUuid?: string };
+    result: { rewound: boolean; message?: string };
+  };
+  'profile:save': {
+    params: SaveProfileInput;
+    result: {
+      profiles: ModelProfilePublic[];
+      activeProfileId: string | null;
+      modelsFetchedCount?: number;
+      modelsFetchError?: string;
+    };
+  };
+  'profile:delete': {
+    params: { id: string };
+    result: { profiles: ModelProfilePublic[]; activeProfileId: string | null };
+  };
+  'profile:setActive': {
+    params: { id: string };
+    result: { activeProfileId: string | null };
+  };
+  'profile:selectModel': {
+    params: { profileId: string; modelId: string };
+    result: { profiles: ModelProfilePublic[]; activeProfileId: string | null; modelId: string };
+  };
+  'profile:fetchModels': {
+    params: { id: string };
+    result: {
+      ok: boolean;
+      models: ModelOption[];
+      message: string;
+      profiles: ModelProfilePublic[];
+      activeProfileId: string | null;
+    };
+  };
+  'profile:test': {
+    params: { id: string };
+    result: { ok: boolean; latencyMs: number; message: string };
+  };
+  'policy:update': {
+    params: Partial<SecurityPolicyConfig>;
+    result: SecurityPolicyConfig;
+  };
+  'session:new': {
+    params: undefined;
+    result: { sessions: SessionSummary[]; activeSession: SessionDetail };
+  };
+  'session:fork': {
+    params: { id?: string };
+    result: { sessions: SessionSummary[]; activeSession: SessionDetail };
+  };
+  'session:select': {
+    params: { id: string };
+    result: { activeSession: SessionDetail };
+  };
+  'session:delete': {
+    params: { id: string };
+    result: { sessions: SessionSummary[]; activeSession: SessionDetail };
+  };
+  'ide:searchFiles': {
+    params: { query: string };
+    result: { files: string[] };
+  };
+}
+
+export type RpcMethod = keyof RpcMethodMap;
+
+export interface RpcRequestMessage<M extends RpcMethod = RpcMethod> {
+  kind: 'rpc:request';
+  id: string;
+  method: M;
+  params: RpcMethodMap[M]['params'];
+}
+
+export interface RpcResponseMessage {
+  kind: 'rpc:response';
+  id: string;
+  ok: boolean;
+  data?: unknown;
+  error?: string;
+}
+
+export type ExtensionEventMessage =
+  | { kind: 'event:ideContext'; payload: IdeContextState }
+  | { kind: 'event:runningState'; payload: { isRunning: boolean } }
+  | { kind: 'event:userMessage'; payload: ChatMessage }
+  | {
+      kind: 'event:assistantStart';
+      payload: { messageId: string; turnId: string; modelId?: string; profileName?: string };
+    }
+  | { kind: 'event:textDelta'; payload: { messageId: string; delta: string } }
+  | { kind: 'event:thinkingDelta'; payload: { messageId: string; delta: string } }
+  | { kind: 'event:toolUpdate'; payload: { messageId: string; toolCall: ToolCallState } }
+  | { kind: 'event:approvalRequest'; payload: { messageId: string; approval: PendingApproval } }
+  | { kind: 'event:fileChange'; payload: { messageId: string; change: FileChangeRecord } }
+  | { kind: 'event:checkpointReady'; payload: { messageId: string; checkpointUuid: string } }
+  | { kind: 'event:assistantDone'; payload: { messageId: string; usage?: TokenUsageSummary; error?: string } }
+  | { kind: 'event:sessionsUpdated'; payload: { sessions: SessionSummary[]; activeSessionId: string } }
+  | { kind: 'event:profilesUpdated'; payload: { profiles: ModelProfilePublic[]; activeProfileId: string | null } }
+  | { kind: 'event:openSettings'; payload: undefined }
+  | { kind: 'event:attachSelection'; payload: undefined };
+
+export type WebviewToExtensionMessage = RpcRequestMessage;
+export type ExtensionToWebviewMessage = RpcResponseMessage | ExtensionEventMessage;

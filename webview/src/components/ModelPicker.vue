@@ -1,0 +1,283 @@
+<script setup lang="ts">
+import { computed, onMounted, onUnmounted, ref } from 'vue';
+import {
+  Check,
+  ChevronDown,
+  Cpu,
+  RefreshCw,
+  Search,
+  Settings2,
+} from 'lucide-vue-next';
+import type { ModelOption, ModelProfilePublic } from '@shared/types';
+import { rpc } from '../bridge/vscodeApi';
+
+const props = defineProps<{
+  profiles: ModelProfilePublic[];
+  activeProfileId: string | null;
+  disabled?: boolean;
+}>();
+
+const emit = defineEmits<{
+  profilesUpdated: [profiles: ModelProfilePublic[], activeProfileId: string | null];
+  openSettings: [];
+}>();
+
+const open = ref(false);
+const searchQuery = ref('');
+const customModelInput = ref('');
+const refreshingProfileId = ref<string | null>(null);
+const fetchStatusMsg = ref<{ profileId: string; ok: boolean; text: string } | null>(null);
+const rootRef = ref<HTMLElement | null>(null);
+
+const activeProfile = computed(
+  () => props.profiles.find((p) => p.id === props.activeProfileId) ?? props.profiles[0] ?? null,
+);
+
+function getModelsForProfile(profile: ModelProfilePublic): ModelOption[] {
+  const list = [...(profile.availableModels ?? [])];
+  if (profile.modelId && !list.some((m) => m.id === profile.modelId)) {
+    list.unshift({ id: profile.modelId });
+  }
+  const q = searchQuery.value.trim().toLowerCase();
+  if (!q) {
+    return list;
+  }
+  return list.filter(
+    (m) =>
+      m.id.toLowerCase().includes(q) ||
+      (m.label && m.label.toLowerCase().includes(q)) ||
+      profile.name.toLowerCase().includes(q),
+  );
+}
+
+const filteredGroups = computed(() =>
+  props.profiles
+    .map((profile) => ({
+      profile,
+      models: getModelsForProfile(profile),
+    }))
+    .filter((group) => group.models.length > 0 || !searchQuery.value.trim()),
+);
+
+async function selectModel(profileId: string, modelId: string): Promise<void> {
+  const clean = modelId.trim();
+  if (!clean) return;
+  try {
+    const res = await rpc('profile:selectModel', { profileId, modelId: clean });
+    emit('profilesUpdated', res.profiles, res.activeProfileId);
+    open.value = false;
+    searchQuery.value = '';
+    customModelInput.value = '';
+  } catch {
+    // Error will be surfaced if needed
+  }
+}
+
+async function applyCustomModel(): Promise<void> {
+  if (!activeProfile.value || !customModelInput.value.trim()) {
+    return;
+  }
+  await selectModel(activeProfile.value.id, customModelInput.value.trim());
+}
+
+async function refreshModels(profileId: string): Promise<void> {
+  refreshingProfileId.value = profileId;
+  fetchStatusMsg.value = null;
+  try {
+    const res = await rpc('profile:fetchModels', { id: profileId });
+    emit('profilesUpdated', res.profiles, res.activeProfileId);
+    fetchStatusMsg.value = {
+      profileId,
+      ok: res.ok,
+      text: res.ok ? `已同步 ${res.models.length} 个模型` : res.message,
+    };
+  } finally {
+    refreshingProfileId.value = null;
+  }
+}
+
+function toggleOpen(): void {
+  if (props.disabled) return;
+  if (props.profiles.length === 0) {
+    emit('openSettings');
+    return;
+  }
+  open.value = !open.value;
+  if (open.value && activeProfile.value && !activeProfile.value.availableModels?.length && activeProfile.value.hasApiKey) {
+    void refreshModels(activeProfile.value.id);
+  }
+}
+
+function onDocumentClick(e: MouseEvent): void {
+  if (!open.value) return;
+  if (rootRef.value && !rootRef.value.contains(e.target as Node)) {
+    open.value = false;
+  }
+}
+
+function onKeydown(e: KeyboardEvent): void {
+  if (e.key === 'Escape' && open.value) {
+    open.value = false;
+  }
+}
+
+onMounted(() => {
+  document.addEventListener('click', onDocumentClick);
+  document.addEventListener('keydown', onKeydown);
+});
+
+onUnmounted(() => {
+  document.removeEventListener('click', onDocumentClick);
+  document.removeEventListener('keydown', onKeydown);
+});
+</script>
+
+<template>
+  <div ref="rootRef" class="relative inline-flex items-center min-w-0">
+    <!-- Trigger Pill inside Chat Composer -->
+    <button
+      type="button"
+      class="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] hover:bg-white/10 cursor-pointer max-w-[200px] disabled:opacity-50"
+      :style="
+        activeProfile
+          ? { color: 'var(--vc-fg)' }
+          : { color: 'var(--vc-warn)' }
+      "
+      :disabled="disabled"
+      :title="
+        activeProfile
+          ? `当前配置: ${activeProfile.name}\n当前模型: ${activeProfile.modelId}\n点击在会话中切换模型`
+          : '点击配置 API Key 与模型'
+      "
+      @click.stop="toggleOpen"
+    >
+      <Cpu class="w-3.5 h-3.5 shrink-0 opacity-75" />
+      <span class="truncate font-mono">
+        {{ activeProfile ? activeProfile.modelId : '配置模型 API' }}
+      </span>
+      <ChevronDown class="w-3 h-3 shrink-0 opacity-60" />
+    </button>
+
+    <!-- Upward Multi-Model Switcher Popover -->
+    <div
+      v-if="open"
+      class="absolute left-0 bottom-full mb-2 z-30 w-72 max-w-[calc(100vw-24px)] rounded-lg border shadow-2xl overflow-hidden flex flex-col"
+      :style="{ backgroundColor: 'var(--vc-bg-elevated)', borderColor: 'var(--vc-border)' }"
+      @click.stop
+    >
+      <!-- Search Bar -->
+      <div
+        class="flex items-center gap-1.5 px-2.5 py-1.5 border-b"
+        :style="{ borderColor: 'var(--vc-border)' }"
+      >
+        <Search class="w-3.5 h-3.5 opacity-60 shrink-0" />
+        <input
+          v-model="searchQuery"
+          type="text"
+          class="flex-1 bg-transparent text-xs outline-none"
+          placeholder="搜索模型或配置源..."
+        />
+      </div>
+
+      <!-- Profile Groups & Models -->
+      <div class="max-h-64 overflow-y-auto p-1 space-y-1.5">
+        <div v-for="group in filteredGroups" :key="group.profile.id" class="space-y-0.5">
+          <div class="flex items-center justify-between px-2 py-1 text-[10px] opacity-70">
+            <div class="flex items-center gap-1 min-w-0">
+              <span class="font-semibold truncate">{{ group.profile.name }}</span>
+              <span class="opacity-60 font-mono shrink-0">({{ group.profile.protocol }})</span>
+            </div>
+            <button
+              type="button"
+              class="inline-flex items-center gap-0.5 px-1 py-0.5 rounded hover:bg-white/10 cursor-pointer shrink-0"
+              title="从上游接口重新拉取模型列表"
+              :disabled="refreshingProfileId === group.profile.id"
+              @click="refreshModels(group.profile.id)"
+            >
+              <RefreshCw
+                class="w-3 h-3"
+                :class="{ 'animate-spin': refreshingProfileId === group.profile.id }"
+              />
+              <span>刷新</span>
+            </button>
+          </div>
+
+          <div
+            v-if="fetchStatusMsg && fetchStatusMsg.profileId === group.profile.id"
+            class="mx-2 px-1.5 py-0.5 rounded text-[10px]"
+            :style="{
+              color: fetchStatusMsg.ok ? 'var(--vc-success)' : 'var(--vc-danger)',
+              backgroundColor: fetchStatusMsg.ok
+                ? 'rgba(74,222,128,0.1)'
+                : 'rgba(248,113,113,0.1)',
+            }"
+          >
+            {{ fetchStatusMsg.text }}
+          </div>
+
+          <button
+            v-for="model in group.models"
+            :key="`${group.profile.id}:${model.id}`"
+            type="button"
+            class="w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded text-left text-[11px] hover:bg-white/10 cursor-pointer"
+            :style="
+              group.profile.id === activeProfileId && model.id === group.profile.modelId
+                ? { backgroundColor: 'rgba(37, 99, 235, 0.2)' }
+                : {}
+            "
+            @click="selectModel(group.profile.id, model.id)"
+          >
+            <div class="min-w-0 flex-1">
+              <div class="font-mono truncate">{{ model.id }}</div>
+              <div v-if="model.label" class="text-[10px] opacity-60 truncate">{{ model.label }}</div>
+            </div>
+            <Check
+              v-if="group.profile.id === activeProfileId && model.id === group.profile.modelId"
+              class="w-3.5 h-3.5 shrink-0"
+              :style="{ color: 'var(--vc-accent)' }"
+            />
+          </button>
+        </div>
+
+        <div v-if="filteredGroups.length === 0" class="px-2 py-4 text-center text-xs opacity-60">
+          未匹配到模型
+        </div>
+      </div>
+
+      <!-- Custom Model Quick Override + Manage Profiles -->
+      <div
+        class="border-t p-2 space-y-1.5"
+        :style="{ borderColor: 'var(--vc-border)', backgroundColor: 'rgba(128,128,128,0.05)' }"
+      >
+        <form v-if="activeProfile" class="flex items-center gap-1" @submit.prevent="applyCustomModel">
+          <input
+            v-model="customModelInput"
+            type="text"
+            class="flex-1 px-2 py-1 rounded border text-[11px] font-mono outline-none"
+            :style="{ backgroundColor: 'var(--vc-bg-input)', borderColor: 'var(--vc-border)' }"
+            placeholder="手动输入模型 ID 回车切换..."
+          />
+          <button
+            type="submit"
+            class="px-2 py-1 rounded text-[11px] cursor-pointer disabled:opacity-40"
+            :style="{ backgroundColor: 'var(--vc-accent)', color: 'var(--vc-accent-fg)' }"
+            :disabled="!customModelInput.trim()"
+          >
+            切换
+          </button>
+        </form>
+        <button
+          type="button"
+          class="w-full flex items-center justify-center gap-1 py-1 rounded text-[11px] opacity-75 hover:opacity-100 hover:bg-white/5 cursor-pointer"
+          @click="
+            open = false;
+            emit('openSettings');
+          "
+        >
+          <Settings2 class="w-3.5 h-3.5" />
+          <span>管理账号与 API 配置</span>
+        </button>
+      </div>
+    </div>
+  </div>
+</template>

@@ -1,0 +1,153 @@
+{
+  "name": "velocode",
+  "displayName": "VeloCode",
+  "description": "Lightweight VS Code AI coding assistant powered by Pi Agent SDK with multi-protocol APIs, zero-popup programmatic approval, and split-friendly diff workflow.",
+  "version": "0.1.0",
+  "publisher": "velocode",
+  "engines": {
+    "vscode": "^1.93.0"
+  },
+  "categories": [
+    "AI",
+    "Programming Languages",
+    "Other"
+  ],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "main": "./dist/extension.js",
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "velocode",
+          "title": "VeloCode",
+          "icon": "media/icon.svg"
+        }
+      ]
+    },
+    "views": {
+      "velocode": [
+        {
+          "type": "webview",
+          "id": "velocode.chatView",
+          "name": "VeloCode"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "velocode.openChat",
+        "title": "VeloCode: Open Chat"
+      },
+      {
+        "command": "velocode.newSession",
+        "title": "VeloCode: New Session"
+      },
+      {
+        "command": "velocode.addSelectionToChat",
+        "title": "VeloCode: Add Selection to Chat"
+      },
+      {
+        "command": "velocode.openSettings",
+        "title": "VeloCode: Open Model & Security Settings"
+      }
+    ],
+    "menus": {
+      "editor/context": [
+        {
+          "command": "velocode.addSelectionToChat",
+          "when": "editorHasSelection",
+          "group": "navigation@99"
+        }
+      ]
+    },
+    "keybindings": [
+      {
+        "command": "velocode.addSelectionToChat",
+        "key": "cmd+shift+l",
+        "mac": "cmd+shift+l",
+        "when": "editorTextFocus"
+      }
+    ],
+    "configuration": {
+      "title": "VeloCode",
+      "properties": {
+        "velocode.approvalMode": {
+          "type": "string",
+          "enum": [
+            "silent-safe",
+            "strict-confirm"
+          ],
+          "default": "silent-safe",
+          "description": "Tool approval mode: 'silent-safe' silently approves routine operations and only blocks/prompts dangerous ones; 'strict-confirm' prompts before file edits and shell commands."
+        },
+        "velocode.customDenyPatterns": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "description": "Additional regex patterns (case-insensitive) for shell commands that are hard-blocked by PreToolUse hook."
+        },
+        "velocode.customAskPatterns": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "description": "Additional regex patterns (case-insensitive) for shell commands that require inline confirmation."
+        },
+        "velocode.sensitiveFilePatterns": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [
+            "**/.env",
+            "**/.env.*",
+            "**/*.pem",
+            "**/*.key",
+            "**/*id_rsa*",
+            "**/*id_ed25519*",
+            "**/.git/config"
+          ],
+          "description": "Glob-like patterns for sensitive files that trigger inline confirmation before writing or editing."
+        },
+        "velocode.maxTurns": {
+          "type": "number",
+          "default": 50,
+          "description": "Maximum agent turns per prompt."
+        },
+        "velocode.enableDebugLogs": {
+          "type": "boolean",
+          "default": false,
+          "description": "Enable verbose sanitized debug logs in the VeloCode Output channel."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "build": "pnpm run build:ext && pnpm run build:webview",
+    "build:ext": "node esbuild.config.mjs",
+    "watch:ext": "node esbuild.config.mjs --watch",
+    "build:webview": "pnpm --dir webview run build",
+    "dev:webview": "pnpm --dir webview run dev",
+    "typecheck": "tsc --noEmit && pnpm --dir webview run typecheck",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "vscode:prepublish": "pnpm run build"
+  },
+  "dependencies": {
+    "@mariozechner/pi-agent-core": "latest",
+    "@mariozechner/pi-ai": "latest",
+    "@sinclair/typebox": "^0.34.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "@types/vscode": "^1.93.0",
+    "esbuild": "^0.25.0",
+    "typescript": "^5.7.3",
+    "vitest": "^3.0.5"
+  }
+}

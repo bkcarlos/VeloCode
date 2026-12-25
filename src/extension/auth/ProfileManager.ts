@@ -1,0 +1,542 @@
+import * as crypto from 'node:crypto';
+import * as vscode from 'vscode';
+import type {
+  ModelOption,
+  ModelProfile,
+  ModelProfilePublic,
+  SaveProfileInput,
+} from '../../shared/types.js';
+import {
+  normalizeAnthropicMessagesUrl,
+  normalizeGoogleGeminiEndpoint,
+  normalizeModelsListUrl,
+  normalizeOpenAiChatUrl,
+  normalizeOpenAiResponsesUrl,
+} from '../utils/urlNormalize.js';
+import { simpleHttpRequest } from '../utils/httpClient.js';
+
+export interface ProfileLogger {
+  info(msg: string): void;
+  warn(msg: string): void;
+  error(msg: string, err?: unknown): void;
+}
+
+const PROFILES_KEY = 'velocode.profiles.v1';
+const ACTIVE_PROFILE_KEY = 'velocode.activeProfileId.v1';
+const SECRET_PREFIX = 'velocode.secret.apikey.';
+
+function maskSecret(secret: string | undefined): string | undefined {
+  if (!secret) {
+    return undefined;
+  }
+  if (secret.length <= 8) {
+    return '••••••••';
+  }
+  return `${secret.slice(0, 5)}••••${secret.slice(-4)}`;
+}
+
+/**
+ * Parses model list responses across Anthropic (/v1/models), OpenAI-compatible gateways,
+ * and Gemini-style { models: [...] } payloads into a deduplicated ModelOption array.
+ */
+export function parseModelsResponse(payload: unknown): ModelOption[] {
+  let rawItems: unknown[] = [];
+  if (Array.isArray(payload)) {
+    rawItems = payload;
+  } else if (payload && typeof payload === 'object') {
+    const obj = payload as Record<string, unknown>;
+    if (Array.isArray(obj.data)) {
+      rawItems = obj.data;
+    } else if (Array.isArray(obj.models)) {
+      rawItems = obj.models;
+    }
+  }
+
+  const seen = new Map<string, ModelOption>();
+  for (const item of rawItems) {
+    if (typeof item === 'string' && item.trim()) {
+      const id = item.trim();
+      if (!seen.has(id)) {
+        seen.set(id, { id });
+      }
+      continue;
+    }
+    if (!item || typeof item !== 'object') {
+      continue;
+    }
+    const rec = item as Record<string, unknown>;
+    const rawId =
+      (typeof rec.id === 'string' && rec.id) ||
+      (typeof rec.name === 'string' && rec.name.replace(/^models\//, '')) ||
+      '';
+    const id = rawId.trim();
+    if (!id) {
+      continue;
+    }
+    const label =
+      (typeof rec.display_name === 'string' && rec.display_name.trim()) ||
+      (typeof rec.displayName === 'string' && rec.displayName.trim()) ||
+      (typeof rec.id === 'string' && typeof rec.name === 'string' && rec.name.trim()) ||
+      undefined;
+    const ownedBy =
+      (typeof rec.owned_by === 'string' && rec.owned_by.trim()) ||
+      (typeof rec.provider === 'string' && rec.provider.trim()) ||
+      undefined;
+
+    if (!seen.has(id)) {
+      seen.set(id, {
+        id,
+        label: label && label !== id ? label : undefined,
+        ownedBy,
+      });
+    }
+  }
+
+  return Array.from(seen.values()).sort((a, b) => a.id.localeCompare(b.id));
+}
+
+export interface ResolvedUpstreamProfile {
+  profile: ModelProfile;
+  apiKey: string;
+}
+
+export class ProfileManager {
+  constructor(
+    private readonly context: vscode.ExtensionContext,
+    private readonly logger?: ProfileLogger,
+  ) {}
+
+  private getStoredProfiles(): ModelProfile[] {
+    return this.context.globalState.get<ModelProfile[]>(PROFILES_KEY, []);
+  }
+
+  private async setStoredProfiles(profiles: ModelProfile[]): Promise<void> {
+    await this.context.globalState.update(PROFILES_KEY, profiles);
+  }
+
+  getActiveProfileId(): string | null {
+    const activeId = this.context.globalState.get<string | null>(ACTIVE_PROFILE_KEY, null);
+    const profiles = this.getStoredProfiles();
+    if (activeId && profiles.some((p) => p.id === activeId)) {
+      return activeId;
+    }
+    return profiles[0]?.id ?? null;
+  }
+
+  async setActiveProfileId(id: string | null): Promise<string | null> {
+    const profiles = this.getStoredProfiles();
+    const valid = id && profiles.some((p) => p.id === id) ? id : (profiles[0]?.id ?? null);
+    await this.context.globalState.update(ACTIVE_PROFILE_KEY, valid);
+    return valid;
+  }
+
+  async listPublicProfiles(): Promise<ModelProfilePublic[]> {
+    const profiles = this.getStoredProfiles();
+    return Promise.all(
+      profiles.map(async (profile) => {
+        const key = await this.context.secrets.get(`${SECRET_PREFIX}${profile.id}`);
+        return {
+          ...profile,
+          hasApiKey: Boolean(key && key.trim().length > 0),
+          maskedApiKey: maskSecret(key),
+        };
+      }),
+    );
+  }
+
+  async saveProfile(input: SaveProfileInput): Promise<{
+    profiles: ModelProfilePublic[];
+    activeProfileId: string | null;
+    modelsFetchedCount?: number;
+    modelsFetchError?: string;
+  }> {
+    const profiles = this.getStoredProfiles();
+    const id = input.id?.trim() || `prof_${crypto.randomUUID().slice(0, 8)}`;
+    const existingIndex = profiles.findIndex((p) => p.id === id);
+    const existing = existingIndex >= 0 ? profiles[existingIndex] : undefined;
+
+    const defaultBaseUrl =
+      input.protocol === 'openai-chat' || input.protocol === 'openai-responses'
+        ? 'https://api.openai.com/v1'
+        : input.protocol === 'google-gemini'
+          ? 'https://generativelanguage.googleapis.com/v1beta'
+          : 'https://api.anthropic.com';
+    const defaultModelId =
+      input.protocol === 'openai-chat' || input.protocol === 'openai-responses'
+        ? 'gpt-4o'
+        : input.protocol === 'google-gemini'
+          ? 'gemini-2.5-pro'
+          : 'claude-sonnet-4-5';
+
+    const sanitized: ModelProfile = {
+      id,
+      name: input.name.trim() || 'Untitled Profile',
+      protocol: input.protocol,
+      baseUrl: input.baseUrl.trim() || defaultBaseUrl,
+      modelId: input.modelId.trim() || existing?.modelId || defaultModelId,
+      smallFastModelId: input.smallFastModelId?.trim() || undefined,
+      customHeaders: input.customHeaders,
+      timeoutMs: input.timeoutMs,
+      availableModels: existing?.availableModels,
+      modelsFetchedAt: existing?.modelsFetchedAt,
+    };
+
+    if (existingIndex >= 0) {
+      profiles[existingIndex] = sanitized;
+    } else {
+      profiles.push(sanitized);
+    }
+
+    await this.setStoredProfiles(profiles);
+
+    if (input.clearApiKey) {
+      await this.context.secrets.delete(`${SECRET_PREFIX}${id}`);
+    } else if (typeof input.apiKey === 'string' && input.apiKey.trim().length > 0) {
+      await this.context.secrets.store(`${SECRET_PREFIX}${id}`, input.apiKey.trim());
+    }
+
+    const activeProfileId = this.getActiveProfileId() ?? id;
+    await this.setActiveProfileId(activeProfileId);
+
+    this.logger?.info(`Saved profile "${sanitized.name}" (${sanitized.protocol}, ${sanitized.baseUrl})`);
+
+    return {
+      profiles: await this.listPublicProfiles(),
+      activeProfileId: this.getActiveProfileId(),
+    };
+  }
+
+  async selectModel(
+    profileId: string,
+    modelId: string,
+  ): Promise<{
+    profiles: ModelProfilePublic[];
+    activeProfileId: string | null;
+    modelId: string;
+  }> {
+    const cleanModel = modelId.trim();
+    if (!cleanModel) {
+      throw new Error('Model ID cannot be empty.');
+    }
+
+    const profiles = this.getStoredProfiles();
+    const target = profiles.find((p) => p.id === profileId);
+    if (!target) {
+      throw new Error('Selected profile not found.');
+    }
+
+    target.modelId = cleanModel;
+    if (target.availableModels && !target.availableModels.some((m) => m.id === cleanModel)) {
+      target.availableModels = [{ id: cleanModel }, ...target.availableModels];
+    }
+
+    await this.setStoredProfiles(profiles);
+    const activeProfileId = await this.setActiveProfileId(profileId);
+
+    return {
+      profiles: await this.listPublicProfiles(),
+      activeProfileId,
+      modelId: cleanModel,
+    };
+  }
+
+  async fetchModels(
+    id: string,
+    opts?: { autoSelectFirstIfEmpty?: boolean },
+  ): Promise<{
+    ok: boolean;
+    models: ModelOption[];
+    message: string;
+    profiles: ModelProfilePublic[];
+    activeProfileId: string | null;
+  }> {
+    const resolved = await this.resolveProfileById(id);
+    if (!resolved) {
+      return {
+        ok: false,
+        models: [],
+        message: 'Profile not found.',
+        profiles: await this.listPublicProfiles(),
+        activeProfileId: this.getActiveProfileId(),
+      };
+    }
+
+    if (!resolved.apiKey) {
+      return {
+        ok: false,
+        models: resolved.profile.availableModels ?? [],
+        message: 'API Key is empty. Configure credentials before fetching models.',
+        profiles: await this.listPublicProfiles(),
+        activeProfileId: this.getActiveProfileId(),
+      };
+    }
+
+    const url = normalizeModelsListUrl(resolved.profile.baseUrl, resolved.profile.protocol);
+    const timeoutMs = Math.min(resolved.profile.timeoutMs ?? 12000, 15000);
+    this.logger?.info(`Fetching models from ${url} (protocol=${resolved.profile.protocol})`);
+
+    const requestWithHeaders = (authHeaders: Record<string, string>) =>
+      simpleHttpRequest(url, {
+        method: 'GET',
+        timeoutMs,
+        logger: this.logger,
+        headers: {
+          accept: 'application/json',
+          ...(resolved.profile.protocol === 'anthropic' ? { 'anthropic-version': '2023-06-01' } : {}),
+          ...authHeaders,
+          ...(resolved.profile.customHeaders ?? {}),
+        },
+      });
+
+    try {
+      const protocol = resolved.profile.protocol;
+      const primaryAuth: Record<string, string> =
+        protocol === 'google-gemini'
+          ? { 'x-goog-api-key': resolved.apiKey }
+          : protocol === 'anthropic'
+            ? { 'x-api-key': resolved.apiKey }
+            : { authorization: `Bearer ${resolved.apiKey}` };
+
+      const fallbackAuth: Record<string, string> =
+        protocol === 'anthropic'
+          ? { authorization: `Bearer ${resolved.apiKey}` }
+          : { 'x-api-key': resolved.apiKey };
+
+      let response = await requestWithHeaders(primaryAuth);
+
+      // Fallback for third-party gateways that require the alternate auth header
+      if (response.status === 401 || response.status === 403) {
+        this.logger?.info(`fetchModels got HTTP ${response.status}, retrying with alternate auth header`);
+        response = await requestWithHeaders(fallbackAuth);
+      }
+
+      if (response.status < 200 || response.status >= 300) {
+        const errBody = response.bodyText.slice(0, 200);
+        this.logger?.warn(`fetchModels failed: HTTP ${response.status} from ${url}`);
+        return {
+          ok: false,
+          models: resolved.profile.availableModels ?? [],
+          message: `HTTP ${response.status} (${url}): ${errBody || response.statusText}`,
+          profiles: await this.listPublicProfiles(),
+          activeProfileId: this.getActiveProfileId(),
+        };
+      }
+
+      const json: unknown = JSON.parse(response.bodyText);
+      const models = parseModelsResponse(json);
+      this.logger?.info(`Fetched ${models.length} model(s) from ${url}`);
+
+      const profiles = this.getStoredProfiles();
+      const target = profiles.find((p) => p.id === id);
+      if (target) {
+        target.availableModels = models;
+        target.modelsFetchedAt = Date.now();
+        if (opts?.autoSelectFirstIfEmpty && models.length > 0) {
+          const preferred =
+            models.find((m) => m.id.toLowerCase().includes('sonnet')) ?? models[0];
+          target.modelId = preferred.id;
+        }
+        await this.setStoredProfiles(profiles);
+      }
+
+      return {
+        ok: true,
+        models,
+        message: `Fetched ${models.length} model(s).`,
+        profiles: await this.listPublicProfiles(),
+        activeProfileId: this.getActiveProfileId(),
+      };
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      const proxySupport = vscode.workspace?.getConfiguration?.('http')?.get<string>('proxySupport');
+      const hint =
+        msg.includes('while connecting to ') && proxySupport === 'override'
+          ? '（检测到 VS Code 当前 http.proxySupport="override" 在创建 Socket 前阻塞，请在 VS Code 设置中将 http.proxySupport 改为 "off" 并重载窗口）'
+          : '';
+      this.logger?.error(`fetchModels error for ${url}`, error);
+      return {
+        ok: false,
+        models: resolved.profile.availableModels ?? [],
+        message: `Failed to fetch models: ${msg}${hint}`,
+        profiles: await this.listPublicProfiles(),
+        activeProfileId: this.getActiveProfileId(),
+      };
+    }
+  }
+
+  async deleteProfile(id: string): Promise<{
+    profiles: ModelProfilePublic[];
+    activeProfileId: string | null;
+  }> {
+    const profiles = this.getStoredProfiles().filter((p) => p.id !== id);
+    await this.setStoredProfiles(profiles);
+    await this.context.secrets.delete(`${SECRET_PREFIX}${id}`);
+
+    const currentActive = this.context.globalState.get<string | null>(ACTIVE_PROFILE_KEY, null);
+    if (currentActive === id) {
+      await this.setActiveProfileId(profiles[0]?.id ?? null);
+    }
+
+    return {
+      profiles: await this.listPublicProfiles(),
+      activeProfileId: this.getActiveProfileId(),
+    };
+  }
+
+  async resolveActiveProfile(): Promise<ResolvedUpstreamProfile | null> {
+    const activeId = this.getActiveProfileId();
+    if (!activeId) {
+      return null;
+    }
+    return this.resolveProfileById(activeId);
+  }
+
+  async resolveProfileById(id: string): Promise<ResolvedUpstreamProfile | null> {
+    const profile = this.getStoredProfiles().find((p) => p.id === id);
+    if (!profile) {
+      return null;
+    }
+    const apiKey = (await this.context.secrets.get(`${SECRET_PREFIX}${profile.id}`)) ?? '';
+    return { profile, apiKey };
+  }
+
+  async testConnection(id: string): Promise<{ ok: boolean; latencyMs: number; message: string }> {
+    const resolved = await this.resolveProfileById(id);
+    if (!resolved) {
+      return { ok: false, latencyMs: 0, message: 'Profile not found.' };
+    }
+    if (!resolved.apiKey) {
+      return { ok: false, latencyMs: 0, message: 'API Key is empty. Please configure a key first.' };
+    }
+    const protocol = resolved.profile.protocol;
+    if (
+      protocol !== 'anthropic' &&
+      protocol !== 'openai-chat' &&
+      protocol !== 'openai-responses' &&
+      protocol !== 'google-gemini'
+    ) {
+      return {
+        ok: false,
+        latencyMs: 0,
+        message: `Protocol "${protocol}" is scheduled for Phase 3 (OAuth). Supported now: anthropic, openai-chat, openai-responses, google-gemini.`,
+      };
+    }
+
+    let url: string;
+    let requestBody: string;
+    if (protocol === 'openai-chat') {
+      url = normalizeOpenAiChatUrl(resolved.profile.baseUrl);
+      requestBody = JSON.stringify({
+        model: resolved.profile.modelId,
+        max_tokens: 64,
+        stream: false,
+        messages: [{ role: 'user', content: 'Hi' }],
+      });
+    } else if (protocol === 'openai-responses') {
+      url = normalizeOpenAiResponsesUrl(resolved.profile.baseUrl);
+      requestBody = JSON.stringify({
+        model: resolved.profile.modelId,
+        max_output_tokens: 64,
+        stream: false,
+        input: 'Hi',
+      });
+    } else if (protocol === 'google-gemini') {
+      url = normalizeGoogleGeminiEndpoint(
+        resolved.profile.baseUrl,
+        `/models/${encodeURIComponent(resolved.profile.modelId)}:generateContent`,
+      );
+      requestBody = JSON.stringify({
+        contents: [{ role: 'user', parts: [{ text: 'Hi' }] }],
+        generationConfig: { maxOutputTokens: 64 },
+      });
+    } else {
+      url = normalizeAnthropicMessagesUrl(resolved.profile.baseUrl);
+      requestBody = JSON.stringify({
+        model: resolved.profile.modelId,
+        max_tokens: 64,
+        stream: false,
+        messages: [{ role: 'user', content: 'Hi' }],
+      });
+    }
+
+    const buildHeaders = (authMode: 'primary' | 'fallback'): Record<string, string> => {
+      const base: Record<string, string> = {
+        'content-type': 'application/json',
+        ...(protocol === 'anthropic' ? { 'anthropic-version': '2023-06-01' } : {}),
+      };
+      if (protocol === 'google-gemini') {
+        base[authMode === 'primary' ? 'x-goog-api-key' : 'authorization'] =
+          authMode === 'primary' ? resolved.apiKey : `Bearer ${resolved.apiKey}`;
+      } else if (protocol === 'anthropic') {
+        if (authMode === 'primary') {
+          base['x-api-key'] = resolved.apiKey;
+        } else {
+          base['authorization'] = `Bearer ${resolved.apiKey}`;
+        }
+      } else {
+        if (authMode === 'primary') {
+          base['authorization'] = `Bearer ${resolved.apiKey}`;
+        } else {
+          base['x-api-key'] = resolved.apiKey;
+        }
+      }
+      return { ...base, ...(resolved.profile.customHeaders ?? {}) };
+    };
+
+    const startedAt = Date.now();
+    const timeoutMs = resolved.profile.timeoutMs ?? 25000;
+    this.logger?.info(`Testing connection to ${url} (protocol=${protocol}, model=${resolved.profile.modelId})`);
+
+    try {
+      let response = await simpleHttpRequest(url, {
+        method: 'POST',
+        headers: buildHeaders('primary'),
+        body: requestBody,
+        timeoutMs,
+        logger: this.logger,
+      });
+
+      // Fallback auth header for third-party gateways expecting Bearer on /v1/messages or x-api-key
+      if (response.status === 401 || response.status === 403) {
+        response = await simpleHttpRequest(url, {
+          method: 'POST',
+          headers: buildHeaders('fallback'),
+          body: requestBody,
+          timeoutMs,
+          logger: this.logger,
+        });
+      }
+
+      const latencyMs = Date.now() - startedAt;
+      if (response.status >= 200 && response.status < 300) {
+        this.logger?.info(`Connection test OK (${response.status}) in ${latencyMs}ms`);
+        return {
+          ok: true,
+          latencyMs,
+          message: `Connected (${response.status}) in ${latencyMs}ms · ${url}`,
+        };
+      }
+      const errText = response.bodyText.slice(0, 260);
+      const hint =
+        protocol === 'anthropic' && (response.status === 404 || response.status === 405)
+          ? '（提示：该网关可能仅支持 OpenAI 协议，请尝试将协议类型切换为 OpenAI Chat Completions）'
+          : '';
+      this.logger?.warn(`Connection test failed: HTTP ${response.status} (${url})`);
+      return {
+        ok: false,
+        latencyMs,
+        message: `HTTP ${response.status} (${url}): ${errText || response.statusText}${hint}`,
+      };
+    } catch (error) {
+      const latencyMs = Date.now() - startedAt;
+      const msg = error instanceof Error ? error.message : String(error);
+      const proxySupport = vscode.workspace?.getConfiguration?.('http')?.get<string>('proxySupport');
+      const hint =
+        msg.includes('while connecting to ') && proxySupport === 'override'
+          ? '（检测到 VS Code 当前 http.proxySupport="override" 在创建 Socket 前阻塞，请在 VS Code 设置中将 http.proxySupport 改为 "off" 并重载窗口）'
+          : '';
+      this.logger?.error(`Connection test error for ${url}`, error);
+      return { ok: false, latencyMs, message: `Connection failed: ${msg}${hint}` };
+    }
+  }
+}

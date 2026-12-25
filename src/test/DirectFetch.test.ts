@@ -1,0 +1,120 @@
+import * as http from 'node:http';
+import { afterEach, describe, expect, it } from 'vitest';
+import {
+  directFetch,
+  runWithDirectFetch,
+  uninstallScopedDirectFetch,
+} from '../extension/utils/httpClient.js';
+import {
+  normalizeAnthropicBaseUrl,
+  normalizeAnthropicEndpoint,
+  normalizeGoogleGeminiBaseUrl,
+  normalizeGoogleGeminiEndpoint,
+  normalizeModelsListUrl,
+  normalizeOpenAiBaseUrl,
+  normalizeOpenAiChatUrl,
+  normalizeOpenAiResponsesUrl,
+} from '../extension/utils/urlNormalize.js';
+
+describe('URL normalization helpers', () => {
+  it('normalizes Anthropic, OpenAI, and Google Gemini base URLs and endpoints consistently', () => {
+    expect(normalizeAnthropicBaseUrl('https://agy.wecan.wang')).toBe('https://agy.wecan.wang');
+    expect(normalizeAnthropicBaseUrl('https://agy.wecan.wang/v1/')).toBe('https://agy.wecan.wang');
+    expect(normalizeAnthropicBaseUrl('https://agy.wecan.wang/v1/messages')).toBe('https://agy.wecan.wang');
+    expect(normalizeAnthropicEndpoint('https://api.anthropic.com', '/v1/messages')).toBe(
+      'https://api.anthropic.com/v1/messages',
+    );
+
+    expect(normalizeOpenAiBaseUrl('https://agy.wecan.wang')).toBe('https://agy.wecan.wang/v1');
+    expect(normalizeOpenAiBaseUrl('https://openrouter.ai/api/v1/')).toBe('https://openrouter.ai/api/v1');
+    expect(normalizeOpenAiBaseUrl('https://agy.wecan.wang/v1/chat/completions')).toBe(
+      'https://agy.wecan.wang/v1',
+    );
+    expect(normalizeOpenAiChatUrl('https://agy.wecan.wang')).toBe(
+      'https://agy.wecan.wang/v1/chat/completions',
+    );
+    expect(normalizeOpenAiResponsesUrl('https://api.openai.com/v1')).toBe(
+      'https://api.openai.com/v1/responses',
+    );
+
+    expect(normalizeGoogleGeminiBaseUrl('https://generativelanguage.googleapis.com')).toBe(
+      'https://generativelanguage.googleapis.com/v1beta',
+    );
+    expect(
+      normalizeGoogleGeminiEndpoint(
+        'https://generativelanguage.googleapis.com',
+        '/models/gemini-2.5-pro:streamGenerateContent',
+      ),
+    ).toBe('https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:streamGenerateContent');
+    expect(normalizeModelsListUrl('https://generativelanguage.googleapis.com', 'google-gemini')).toBe(
+      'https://generativelanguage.googleapis.com/v1beta/models',
+    );
+  });
+});
+
+describe('directFetch & AsyncLocalStorage-scoped fetch', () => {
+  const cleanups: Array<() => Promise<void>> = [];
+
+  afterEach(async () => {
+    uninstallScopedDirectFetch();
+    while (cleanups.length > 0) {
+      await cleanups.pop()!();
+    }
+  });
+
+  it('streams SSE directly and performs automatic x-api-key -> Bearer fallback on 401', async () => {
+    let seenAuth = '';
+
+    const mockUpstream = http.createServer((req, res) => {
+      if (req.url === '/v1/messages') {
+        if (req.headers['authorization'] !== 'Bearer sk-real-secret') {
+          res.writeHead(401, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ error: 'bearer required' }));
+          return;
+        }
+        seenAuth = String(req.headers['authorization']);
+        res.writeHead(200, { 'content-type': 'text/event-stream' });
+        res.write('event: message_start\ndata: {"type":"message_start"}\n\n');
+        res.end('event: message_stop\ndata: {"type":"message_stop"}\n\n');
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+
+    await new Promise<void>((resolve) => mockUpstream.listen(0, '127.0.0.1', resolve));
+    cleanups.push(() => new Promise<void>((resolve) => mockUpstream.close(() => resolve())));
+    const port = (mockUpstream.address() as { port: number }).port;
+
+    const res = await directFetch(
+      `http://127.0.0.1:${port}/v1/messages`,
+      {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-api-key': 'sk-real-secret',
+        },
+        body: JSON.stringify({ model: 'test-model', messages: [] }),
+      },
+      { allowAnthropicBearerFallback: true },
+    );
+
+    expect(res.status).toBe(200);
+    expect(await res.text()).toContain('message_start');
+    expect(seenAuth).toBe('Bearer sk-real-secret');
+
+    // Also verify runWithDirectFetch routes globalThis.fetch inside its async scope
+    const scopedText = await runWithDirectFetch(
+      { allowAnthropicBearerFallback: true },
+      async () => {
+        const scopedRes = await globalThis.fetch(`http://127.0.0.1:${port}/v1/messages`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'x-api-key': 'sk-real-secret' },
+          body: JSON.stringify({ model: 'test-model', messages: [] }),
+        });
+        return scopedRes.text();
+      },
+    );
+    expect(scopedText).toContain('message_stop');
+  });
+});
