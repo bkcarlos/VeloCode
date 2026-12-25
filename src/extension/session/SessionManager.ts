@@ -4,6 +4,7 @@ import * as path from 'node:path';
 import * as vscode from 'vscode';
 import type {
   ChatMessage,
+  FileChangeRecord,
   SessionDetail,
   SessionSummary,
   TaskPlanState,
@@ -180,6 +181,29 @@ export class SessionManager {
     updater(target);
     this.activeSession.updatedAt = Date.now();
     await this.persistSession(this.activeSession);
+  }
+
+  /**
+   * Replaces a persisted FileChangeRecord (matched by id) in the active session, e.g. after
+   * an in-chat Accept/Reject or when the file turns `Outdated`. Returns true when updated.
+   */
+  async patchFileChangeRecord(record: FileChangeRecord): Promise<boolean> {
+    if (!this.activeSession) {
+      return false;
+    }
+    let found = false;
+    for (const msg of this.activeSession.messages) {
+      if (!msg.fileChanges) continue;
+      const idx = msg.fileChanges.findIndex((c) => c.id === record.id);
+      if (idx >= 0) {
+        msg.fileChanges[idx] = { ...record };
+        found = true;
+      }
+    }
+    if (found) {
+      await this.persistSession(this.activeSession);
+    }
+    return found;
   }
 
   async bindSdkSessionId(sdkSessionId: string): Promise<void> {

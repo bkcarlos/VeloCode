@@ -4,8 +4,10 @@ import type {
   BootstrapState,
   ChatMessage,
   CompactionNotice,
+  DiffReviewAction,
   ExecutionBudgetConfig,
   FileChangeRecord,
+  FileDiffDetail,
   IdeContextState,
   Locale,
   MessageQueueState,
@@ -69,6 +71,18 @@ export interface RpcMethodMap {
   'diff:open': {
     params: { changeId: string };
     result: { opened: boolean };
+  };
+  'diff:get': {
+    params: { changeId: string };
+    result: { available: boolean; detail?: FileDiffDetail };
+  };
+  'diff:review': {
+    params: { changeId: string; action: DiffReviewAction; hunkIds?: number[] };
+    result: { ok: boolean; message: string; record?: FileChangeRecord; detail?: FileDiffDetail };
+  };
+  'diff:reviewTurn': {
+    params: { turnId: string; action: DiffReviewAction };
+    result: { records: FileChangeRecord[]; errors: string[]; count: number };
   };
   'diff:revertFile': {
     params: { changeId: string };
@@ -188,6 +202,7 @@ export type ExtensionEventMessage =
     }
   | { kind: 'event:approvalRequest'; payload: { messageId: string; approval: PendingApproval } }
   | { kind: 'event:fileChange'; payload: { messageId: string; change: FileChangeRecord } }
+  | { kind: 'event:fileChangeReview'; payload: { change: FileChangeRecord } }
   | { kind: 'event:checkpointReady'; payload: { messageId: string; checkpointUuid: string } }
   | {
       kind: 'event:assistantDone';

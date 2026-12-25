@@ -48,8 +48,8 @@ import type {
 } from '@shared/types';
 import { onExtensionEvent, rpc } from './bridge/vscodeApi';
 import { useI18n } from './i18n';
-import ChangedFilesBar from './components/ChangedFilesBar.vue';
 import Composer from './components/Composer.vue';
+import DiffReviewCard from './components/DiffReviewCard.vue';
 import MarkdownView from './components/MarkdownView.vue';
 import MessageQueuePanel from './components/MessageQueuePanel.vue';
 import SettingsDrawer from './components/SettingsDrawer.vue';
@@ -683,6 +683,17 @@ onMounted(async () => {
         scrollToBottomIfNear();
         break;
       }
+      case 'event:fileChangeReview': {
+        const updated = evt.payload.change;
+        for (const m of activeSession.value.messages) {
+          if (!m.fileChanges) continue;
+          const idx = m.fileChanges.findIndex((c) => c.id === updated.id);
+          if (idx >= 0) {
+            m.fileChanges[idx] = { ...m.fileChanges[idx], ...updated };
+          }
+        }
+        break;
+      }
       case 'event:checkpointReady': {
         const msg = activeSession.value.messages.find((m) => m.id === evt.payload.messageId);
         if (msg) {
@@ -889,29 +900,8 @@ async function handleOpenDiff(changeId: string): Promise<void> {
   await rpc('diff:open', { changeId });
 }
 
-async function handleRevertFile(msg: ChatMessage, changeId: string): Promise<void> {
-  const res = await rpc('diff:revertFile', { changeId });
-  if (res.reverted && msg.fileChanges) {
-    const item = msg.fileChanges.find((c) => c.id === changeId);
-    if (item) item.reverted = true;
-  } else if (res.message) {
-    showError(res.message);
-  }
-}
-
-async function handleRewindTurn(
-  msg: ChatMessage,
-  turnId: string,
-  checkpointUuid?: string,
-): Promise<void> {
-  const res = await rpc('diff:rewindTurn', { turnId, checkpointUuid });
-  if (res.rewound && msg.fileChanges) {
-    for (const c of msg.fileChanges) {
-      c.reverted = true;
-    }
-  } else if (res.message) {
-    showError(res.message);
-  }
+function handleAskAboutDiff(prompt: string): void {
+  composerRef.value?.setDraft(prompt);
 }
 
 async function handleNewSession(): Promise<void> {
@@ -1441,14 +1431,14 @@ async function handleSlashCommand(cmd: string, arg?: string): Promise<void> {
             </span>
           </div>
 
-          <!-- Changed Files Summary & Native Diff / Revert Bar -->
-          <ChangedFilesBar
+          <!-- Multi-file Inline Diff Review Card (Hunk-level Accept / Reject, REQ-06) -->
+          <DiffReviewCard
             v-if="msg.fileChanges && msg.fileChanges.length > 0"
             :changes="msg.fileChanges"
             :checkpoint-uuid="msg.checkpointUuid"
             @open-diff="handleOpenDiff"
-            @revert-file="(changeId) => handleRevertFile(msg, changeId)"
-            @rewind-turn="(turnId, cp) => handleRewindTurn(msg, turnId, cp)"
+            @ask="handleAskAboutDiff"
+            @error="showError"
           />
 
           <!-- Subtle Completed Turn Footer & Copy Action -->

@@ -1,3 +1,5 @@
+import type { DiffOp, HunkReviewState } from './diff.js';
+
 export type Locale = 'en' | 'zh-CN';
 
 export type ProtocolType =
@@ -143,7 +145,41 @@ export interface FileChangeRecord {
   addedLines: number;
   removedLines: number;
   reverted?: boolean;
+  /** REQ-06 in-chat review state (Pending / Applied / Partial / Reverted / Outdated) */
+  reviewStatus?: FileReviewStatus;
+  /** Monotonic version bumped on every content/review change (drives webview Diff refetch) */
+  version?: number;
 }
+
+export type FileReviewStatus = 'pending' | 'applied' | 'partial' | 'reverted' | 'outdated';
+
+export interface DiffHunkView {
+  id: number;
+  oldStart: number;
+  oldLines: number;
+  newStart: number;
+  newLines: number;
+  added: number;
+  removed: number;
+  state: HunkReviewState;
+  lines: DiffOp[];
+}
+
+export interface FileDiffDetail {
+  changeId: string;
+  turnId: string;
+  filePath: string;
+  relativePath: string;
+  status: FileChangeRecord['status'];
+  reviewStatus: FileReviewStatus;
+  version: number;
+  hunks: DiffHunkView[];
+  /** Full old/new line arrays for on-demand context expansion (omitted for very large files) */
+  oldContentLines?: string[];
+  newContentLines?: string[];
+}
+
+export type DiffReviewAction = 'accept' | 'reject';
 
 export interface IdeDiagnosticItem {
   filePath: string;

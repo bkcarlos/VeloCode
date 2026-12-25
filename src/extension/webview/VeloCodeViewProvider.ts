@@ -45,6 +45,14 @@ export class VeloCodeViewProvider implements vscode.WebviewViewProvider, vscode.
       this.ideContextService.onDidChange((state) => {
         this.postEvent({ kind: 'event:ideContext', payload: state });
       }),
+      // REQ-06: push review status updates (Accept/Reject/Outdated) to the webview and persist them
+      this.snapshotManager.onDidChangeRecord((change) => {
+        this.postEvent({ kind: 'event:fileChangeReview', payload: { change } });
+        void this.sessionManager.patchFileChangeRecord(change).catch((err) => {
+          this.logger.warn(`Failed to persist file review state: ${String(err)}`);
+        });
+      }),
+      this.snapshotManager.startWatching(),
     );
   }
 
@@ -226,6 +234,25 @@ export class VeloCodeViewProvider implements vscode.WebviewViewProvider, vscode.
         const p = params as RpcMethodMap['diff:open']['params'];
         const opened = await this.snapshotManager.openDiff(p.changeId);
         return { opened } as RpcMethodMap[M]['result'];
+      }
+
+      case 'diff:get': {
+        const p = params as RpcMethodMap['diff:get']['params'];
+        const detail = await this.snapshotManager.getDiffDetail(p.changeId);
+        return (detail ? { available: true, detail } : { available: false }) as RpcMethodMap[M]['result'];
+      }
+
+      case 'diff:review': {
+        const p = params as RpcMethodMap['diff:review']['params'];
+        const res = await this.snapshotManager.reviewChange(p.changeId, p.action, p.hunkIds);
+        const detail = (await this.snapshotManager.getDiffDetail(p.changeId)) ?? undefined;
+        return { ...res, detail } as RpcMethodMap[M]['result'];
+      }
+
+      case 'diff:reviewTurn': {
+        const p = params as RpcMethodMap['diff:reviewTurn']['params'];
+        const res = await this.snapshotManager.reviewTurn(p.turnId, p.action);
+        return res as RpcMethodMap[M]['result'];
       }
 
       case 'diff:revertFile': {

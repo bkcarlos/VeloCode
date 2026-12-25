@@ -1557,7 +1557,9 @@ export class AgentRunner {
               ? [{ type: 'text', text: `_${turnError}_` }]
               : undefined;
         msg.toolCalls = Array.from(toolMap.values());
-        msg.fileChanges = Array.from(changeMap.values());
+        msg.fileChanges = Array.from(changeMap.values()).map(
+          (c) => this.snapshotManager.getSnapshot?.(c.id)?.record ?? c,
+        );
         msg.plan = latestPlan;
         msg.usage = finalUsage;
         msg.pauseNotice = pauseNotice;
@@ -1600,7 +1602,9 @@ export class AgentRunner {
               ? [{ type: 'text', text: `_${turnError}_` }]
               : undefined;
         msg.toolCalls = Array.from(toolMap.values());
-        msg.fileChanges = Array.from(changeMap.values());
+        msg.fileChanges = Array.from(changeMap.values()).map(
+          (c) => this.snapshotManager.getSnapshot?.(c.id)?.record ?? c,
+        );
         msg.plan = latestPlan;
         msg.usage = fallbackUsage;
         msg.pauseNotice = pauseNotice;
