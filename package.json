@@ -4,6 +4,10 @@
   "description": "Lightweight VS Code AI coding assistant powered by Pi Agent SDK with multi-protocol APIs, zero-popup programmatic approval, and split-friendly diff workflow.",
   "version": "0.1.0",
   "publisher": "velocode",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/bkcarlos/VeloCode.git"
+  },
   "engines": {
     "vscode": "^1.93.0"
   },
@@ -136,6 +140,7 @@
     "typecheck": "tsc --noEmit && pnpm --dir webview run typecheck",
     "test": "vitest run",
     "test:watch": "vitest",
+    "package": "pnpm run build && node scripts/package-vsix.mjs",
     "vscode:prepublish": "pnpm run build"
   },
   "dependencies": {

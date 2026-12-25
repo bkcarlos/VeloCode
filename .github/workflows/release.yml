@@ -1,0 +1,187 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: "Version bump type"
+        type: choice
+        required: true
+        default: patch
+        options:
+          - current
+          - patch
+          - minor
+          - major
+          - custom
+      custom_version:
+        description: "Custom semver version (only used when bump=custom, e.g. 0.2.0 or 0.2.0-beta.1)"
+        type: string
+        required: false
+        default: ""
+      prerelease:
+        description: "Mark GitHub Release as pre-release"
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Build, Package & Release VSIX
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Resolve release version
+        id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          BUMP_TYPE: ${{ inputs.bump }}
+          CUSTOM_VERSION: ${{ inputs.custom_version }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
+        run: |
+          node - <<'EOF'
+          const fs = require('node:fs');
+          const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+          const semverRe = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$/;
+
+          let version;
+          let shouldCommitTag = false;
+
+          if (process.env.EVENT_NAME === 'push') {
+            version = process.env.REF_NAME.replace(/^v/, '');
+          } else {
+            const bump = process.env.BUMP_TYPE;
+            const currentMatch = pkg.version.match(semverRe);
+            if (!currentMatch) {
+              throw new Error(`Invalid package.json version: ${pkg.version}`);
+            }
+            const [, maj, min, pat] = currentMatch.map((v, i) => (i >= 1 && i <= 3 ? Number(v) : v));
+
+            if (bump === 'current') {
+              version = pkg.version;
+            } else if (bump === 'patch') {
+              version = `${maj}.${min}.${pat + 1}`;
+            } else if (bump === 'minor') {
+              version = `${maj}.${min + 1}.0`;
+            } else if (bump === 'major') {
+              version = `${maj + 1}.0.0`;
+            } else if (bump === 'custom') {
+              version = (process.env.CUSTOM_VERSION || '').trim().replace(/^v/, '');
+            } else {
+              throw new Error(`Unsupported bump type: ${bump}`);
+            }
+            shouldCommitTag = true;
+          }
+
+          if (!semverRe.test(version)) {
+            throw new Error(`Invalid semver version: "${version}"`);
+          }
+
+          const tag = `v${version}`;
+          const isPrerelease = process.env.INPUT_PRERELEASE === 'true' || version.includes('-');
+          const out = [
+            `version=${version}`,
+            `tag=${tag}`,
+            `prerelease=${isPrerelease}`,
+            `should_commit_tag=${shouldCommitTag}`,
+            `pkg_version=${pkg.version}`,
+          ].join('\n') + '\n';
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, out);
+          console.log(out.trim());
+          EOF
+
+      - name: Verify tag does not already exist (manual trigger)
+        if: steps.meta.outputs.should_commit_tag == 'true'
+        run: |
+          if git rev-parse "refs/tags/${{ steps.meta.outputs.tag }}" >/dev/null 2>&1; then
+            echo "Error: Tag ${{ steps.meta.outputs.tag }} already exists." >&2
+            exit 1
+          fi
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck
+        run: pnpm run typecheck
+
+      - name: Run tests
+        run: pnpm test
+
+      - name: Bump version, commit & push tag (manual trigger)
+        if: steps.meta.outputs.should_commit_tag == 'true'
+        run: |
+          VERSION="${{ steps.meta.outputs.version }}"
+          TAG="${{ steps.meta.outputs.tag }}"
+
+          node -e "
+            const fs = require('node:fs');
+            for (const file of ['package.json', 'webview/package.json']) {
+              const data = JSON.parse(fs.readFileSync(file, 'utf8'));
+              data.version = process.argv[1];
+              fs.writeFileSync(file, JSON.stringify(data, null, 2) + '\n');
+            }
+          " "$VERSION"
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          if ! git diff --quiet package.json webview/package.json; then
+            git add package.json webview/package.json
+            git commit -m "chore(release): ${TAG}"
+            git push origin "HEAD:${GITHUB_REF_NAME}"
+          fi
+
+          git tag -a "${TAG}" -m "Release ${TAG}"
+          git push origin "${TAG}"
+
+      - name: Build extension & webview
+        run: pnpm run build
+
+      - name: Package VSIX
+        run: |
+          VERSION="${{ steps.meta.outputs.version }}"
+          node scripts/package-vsix.mjs --version "${VERSION}" --out "velocode-${VERSION}.vsix"
+          sha256sum "velocode-${VERSION}.vsix" > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION="${{ steps.meta.outputs.version }}"
+          TAG="${{ steps.meta.outputs.tag }}"
+          VSIX="velocode-${VERSION}.vsix"
+
+          FLAGS=(--generate-notes --title "VeloCode ${TAG}")
+          if [ "${{ steps.meta.outputs.prerelease }}" = "true" ]; then
+            FLAGS+=(--prerelease)
+          fi
+
+          gh release create "${TAG}" "${VSIX}" SHA256SUMS.txt "${FLAGS[@]}"
