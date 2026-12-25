@@ -1,6 +1,7 @@
 import type { AgentMessage } from '@mariozechner/pi-agent-core';
 import type { AssistantMessage, ToolResultMessage, UserMessage } from '@mariozechner/pi-ai';
 import { describe, expect, it, vi } from 'vitest';
+import { appendCompactionNotice } from '../shared/compaction.js';
 import type { CompactionNotice } from '../shared/types.js';
 import {
   ContextCompactor,
@@ -237,5 +238,107 @@ describe('ContextCompactor tiered L1 -> L2 & manual /compact', () => {
     expect(res!.notice.afterTokens).toBeLessThan(res!.notice.beforeTokens);
     expect(res!.notice.summaryPreview).toContain('router TypeError');
     expect(res!.notice.summaryPreview).toContain('src/router.ts');
+  });
+
+  it('persists L1 pruning across subsequent turns without re-triggering spam notices or inflating beforeTokens', async () => {
+    const notices: CompactionNotice[] = [];
+    const compactor = new ContextCompactor({
+      modelMeta: {
+        id: 'gemini-2.5-pro',
+        api: 'google-generative-ai',
+        provider: 'google',
+        contextWindow: 100_000,
+      },
+      l1ThresholdRatio: 0.65,
+      l2ThresholdRatio: 0.85,
+      l1PreserveRecentCount: 4,
+      fixedOverheadTokens: 500,
+      onCompacted: (n) => notices.push(n),
+    });
+
+    // Build raw history exceeding 65k tokens via large older Read outputs
+    const rawMessages: AgentMessage[] = [makeUser('Audit entire repo')];
+    const bigFile = Array.from({ length: 400 }, (_, i) => `${i + 1} | const v${i} = "${'x'.repeat(70)}";`).join('\n');
+    for (let i = 0; i < 10; i++) {
+      rawMessages.push(
+        makeAssistantWithTool(
+          `tc_${i}`,
+          'Read',
+          { file_path: `src/file_${i}.ts` },
+          i === 9 ? 66_000 : 0,
+          i === 9 ? 200 : 0,
+        ),
+      );
+      rawMessages.push(makeToolResult(`tc_${i}`, 'Read', bigFile));
+    }
+
+    // Turn 1: crosses 65k threshold -> triggers L1 pruning once
+    const afterTurn1 = await compactor.transformContext(rawMessages);
+    expect(notices).toHaveLength(1);
+    expect(notices[0].level).toBe('L1');
+    expect(notices[0].beforeTokens).toBeGreaterThanOrEqual(65_000);
+    expect(notices[0].afterTokens).toBeLessThan(35_000);
+
+    // Subsequent turns append new tool calls (including a turn where provider usage is reported AND a turn where usage=0)
+    const nextRaw1: AgentMessage[] = [
+      ...rawMessages,
+      makeAssistantWithTool('tc_10', 'Read', { file_path: 'src/next_1.ts' }, 20_000, 150),
+      makeToolResult('tc_10', 'Read', 'small file content 1'),
+    ];
+    const afterTurn2 = await compactor.transformContext(nextRaw1);
+    expect(notices).toHaveLength(1); // Must NOT emit duplicate L1 notice!
+    // Earlier pruned toolResult must remain pruned in subsequent transformContext & getEffectiveMessages
+    const firstReadAfterTurn2 = ((afterTurn2[2] as ToolResultMessage).content[0] as { text: string }).text;
+    expect(firstReadAfterTurn2).toContain('L1 compacted earlier Read output');
+
+    const nextRaw2: AgentMessage[] = [
+      ...nextRaw1,
+      makeAssistantWithTool('tc_11', 'Read', { file_path: 'src/next_2.ts' }, 0, 0),
+      makeToolResult('tc_11', 'Read', 'small file content 2'),
+    ];
+    await compactor.transformContext(nextRaw2);
+    expect(notices).toHaveLength(1); // Still no duplicate L1 notice!
+
+    // End-of-turn persistence via getEffectiveMessages keeps L1-pruned content
+    const persisted = compactor.getEffectiveMessages(nextRaw2);
+    const firstReadPersisted = ((persisted[2] as ToolResultMessage).content[0] as { text: string }).text;
+    expect(firstReadPersisted).toContain('L1 compacted earlier Read output');
+  });
+
+  it('coalesces consecutive L1 notices via appendCompactionNotice while keeping L2/manual distinct', () => {
+    const list: CompactionNotice[] = [];
+    appendCompactionNotice(list, {
+      level: 'L1',
+      beforeTokens: 140_000,
+      afterTokens: 135_000,
+      compactedMessagesCount: 5,
+      timestamp: 100,
+    });
+    appendCompactionNotice(list, {
+      level: 'L1',
+      beforeTokens: 138_000,
+      afterTokens: 136_000,
+      compactedMessagesCount: 2,
+      timestamp: 200,
+    });
+    expect(list).toHaveLength(1);
+    expect(list[0]).toMatchObject({
+      level: 'L1',
+      beforeTokens: 143_000, // 136k + (5k + 2k) cumulative saved
+      afterTokens: 136_000,
+      compactedMessagesCount: 7,
+      timestamp: 200,
+    });
+
+    appendCompactionNotice(list, {
+      level: 'L2',
+      beforeTokens: 162_000,
+      afterTokens: 40_000,
+      compactedMessagesCount: 20,
+      summaryPreview: 'Summary text',
+      timestamp: 300,
+    });
+    expect(list).toHaveLength(2);
+    expect(list[1].level).toBe('L2');
   });
 });

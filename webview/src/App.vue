@@ -13,6 +13,7 @@ import {
   Settings2,
   Sparkles,
 } from 'lucide-vue-next';
+import { appendCompactionNotice } from '@shared/compaction';
 import {
   DEFAULT_EXECUTION_BUDGET,
   DEFAULT_SECURITY_POLICY,
@@ -698,7 +699,7 @@ onMounted(async () => {
           const msg = activeSession.value.messages.find((m) => m.id === evt.payload.messageId);
           if (msg) {
             if (!msg.compactions) msg.compactions = [];
-            msg.compactions.push(evt.payload.notice);
+            appendCompactionNotice(msg.compactions, evt.payload.notice);
           }
         }
         break;

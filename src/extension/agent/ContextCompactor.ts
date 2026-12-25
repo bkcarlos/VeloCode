@@ -40,10 +40,17 @@ export interface TokenEstimateResult {
   hasProviderUsage: boolean;
 }
 
+export interface L1PrunedEntry {
+  index: number;
+  content: ToolResultMessage['content'];
+  savedTokens: number;
+}
+
 export interface L1PruneResult {
   messages: AgentMessage[];
   prunedCount: number;
   savedTokens: number;
+  prunedEntries: L1PrunedEntry[];
 }
 
 export interface ManualCompactResult {
@@ -298,7 +305,7 @@ export function pruneToolOutputsL1(
   const maxToolResultChars = options.maxToolResultChars ?? 1000;
 
   if (messages.length <= preserveRecentCount) {
-    return { messages, prunedCount: 0, savedTokens: 0 };
+    return { messages, prunedCount: 0, savedTokens: 0, prunedEntries: [] };
   }
 
   const cutoff = Math.max(0, messages.length - preserveRecentCount);
@@ -345,6 +352,7 @@ export function pruneToolOutputsL1(
 
   let prunedCount = 0;
   let savedTokens = 0;
+  const prunedEntries: L1PrunedEntry[] = [];
 
   const nextMessages = messages.map((msg, idx) => {
     if (idx >= cutoff) {
@@ -374,11 +382,14 @@ export function pruneToolOutputsL1(
         const beforeTok = estimateTextTokens(rawText);
         const afterTok = estimateTextTokens(replacement);
         if (beforeTok > afterTok) {
-          savedTokens += beforeTok - afterTok;
+          const deltaSaved = beforeTok - afterTok;
+          const nextContent: ToolResultMessage['content'] = [{ type: 'text' as const, text: replacement }];
+          savedTokens += deltaSaved;
           prunedCount += 1;
+          prunedEntries.push({ index: idx, content: nextContent, savedTokens: deltaSaved });
           return {
             ...tr,
-            content: [{ type: 'text' as const, text: replacement }],
+            content: nextContent,
           };
         }
       }
@@ -406,12 +417,18 @@ export function pruneToolOutputsL1(
       return msg;
     }
 
-    savedTokens += beforeTok - afterTok;
+    const deltaSaved = beforeTok - afterTok;
+    savedTokens += deltaSaved;
     prunedCount += 1;
     const nonTextBlocks = tr.content.filter((b) => b.type !== 'text');
+    const nextContent: ToolResultMessage['content'] = [
+      { type: 'text' as const, text: compactedText },
+      ...nonTextBlocks,
+    ];
+    prunedEntries.push({ index: idx, content: nextContent, savedTokens: deltaSaved });
     return {
       ...tr,
-      content: [{ type: 'text' as const, text: compactedText }, ...nonTextBlocks],
+      content: nextContent,
     };
   });
 
@@ -419,6 +436,7 @@ export function pruneToolOutputsL1(
     messages: nextMessages,
     prunedCount,
     savedTokens,
+    prunedEntries,
   };
 }
 
@@ -741,8 +759,16 @@ export class ContextCompactor {
   /** Number of raw messages already folded into `compactedPrefix` during this run */
   private compactedBoundary = 0;
   private compactedPrefix: AgentMessage[] = [];
-  private lastL1NotifiedCount = 0;
-  private previousL1SavedTokens = 0;
+  /**
+   * Persisted L1-pruned tool results keyed by rawMessages index so subsequent turns
+   * reuse the pruned view (keeping token estimates accurate, preserving prompt cache,
+   * and avoiding redundant L1 pruning notices on every tool step).
+   */
+  private l1PrunedByRawIdx = new Map<
+    number,
+    { content: ToolResultMessage['content']; savedTokens: number; appliedAtRawLength: number }
+  >();
+  private lastSeenRawLength = 0;
 
   constructor(options: ContextCompactorOptions) {
     this.modelMeta = options.modelMeta;
@@ -761,15 +787,87 @@ export class ContextCompactor {
     this.onCompacted = options.onCompacted;
   }
 
+  private mapEffectiveIdxToRawIdx(effectiveIdx: number): number {
+    if (this.compactedBoundary > 0) {
+      if (effectiveIdx < this.compactedPrefix.length) {
+        return -1;
+      }
+      return this.compactedBoundary + (effectiveIdx - this.compactedPrefix.length);
+    }
+    return effectiveIdx;
+  }
+
+  private getUnreflectedL1SavingsBeforeAnchor(effective: AgentMessage[]): number {
+    if (this.l1PrunedByRawIdx.size === 0) {
+      return 0;
+    }
+    let anchorEffectiveIdx = -1;
+    for (let i = effective.length - 1; i >= 0; i--) {
+      if (getAssistantReportedContextTokens(effective[i]) > 0) {
+        anchorEffectiveIdx = i;
+        break;
+      }
+    }
+    if (anchorEffectiveIdx === -1) {
+      return 0;
+    }
+    const anchorRawIdx = this.mapEffectiveIdxToRawIdx(anchorEffectiveIdx);
+    if (anchorRawIdx < 0) {
+      return 0;
+    }
+    let saved = 0;
+    for (const [rawIdx, entry] of this.l1PrunedByRawIdx.entries()) {
+      // Only subtract L1 savings for messages that existed BEFORE the anchor AND were pruned AFTER it
+      if (rawIdx < anchorRawIdx && anchorRawIdx < entry.appliedAtRawLength) {
+        saved += entry.savedTokens;
+      }
+    }
+    return saved;
+  }
+
+  private estimateEffectiveTokens(effective: AgentMessage[]): number {
+    const unreflectedSaved = this.getUnreflectedL1SavingsBeforeAnchor(effective);
+    const fromAnchor = estimateContextTokens(effective, this.fixedOverheadTokens, unreflectedSaved);
+    const direct =
+      this.fixedOverheadTokens + effective.reduce((sum, m) => sum + estimateMessageTokens(m), 0);
+    return Math.max(fromAnchor.totalTokens, direct);
+  }
+
   /**
    * Returns the effective (already-compacted) view of raw Pi Agent messages,
    * suitable for persisting cleanly into SessionManager at the end of a turn.
    */
   getEffectiveMessages(rawMessages: AgentMessage[]): AgentMessage[] {
-    if (this.compactedBoundary > 0 && rawMessages.length >= this.compactedBoundary) {
-      return [...this.compactedPrefix, ...rawMessages.slice(this.compactedBoundary)];
+    const base =
+      this.compactedBoundary > 0 && rawMessages.length >= this.compactedBoundary
+        ? [...this.compactedPrefix, ...rawMessages.slice(this.compactedBoundary)]
+        : rawMessages;
+
+    if (this.l1PrunedByRawIdx.size === 0) {
+      return base;
     }
-    return rawMessages;
+
+    let changed = false;
+    const applied = base.map((msg, effectiveIdx) => {
+      if (!msg || typeof msg !== 'object' || !('role' in msg) || msg.role !== 'toolResult') {
+        return msg;
+      }
+      const rawIdx = this.mapEffectiveIdxToRawIdx(effectiveIdx);
+      if (rawIdx < 0) {
+        return msg;
+      }
+      const entry = this.l1PrunedByRawIdx.get(rawIdx);
+      if (!entry) {
+        return msg;
+      }
+      changed = true;
+      return {
+        ...(msg as ToolResultMessage),
+        content: entry.content,
+      };
+    });
+
+    return changed ? applied : base;
   }
 
   /**
@@ -780,10 +878,15 @@ export class ContextCompactor {
     rawMessages: AgentMessage[],
     signal?: AbortSignal,
   ): Promise<AgentMessage[]> {
-    const effective = this.getEffectiveMessages(rawMessages);
-    const initialEstimate = estimateContextTokens(effective, this.fixedOverheadTokens);
+    if (rawMessages.length < this.lastSeenRawLength) {
+      this.l1PrunedByRawIdx.clear();
+    }
+    this.lastSeenRawLength = rawMessages.length;
 
-    if (initialEstimate.totalTokens < this.l1ThresholdTokens) {
+    const effective = this.getEffectiveMessages(rawMessages);
+    const initialTokens = this.estimateEffectiveTokens(effective);
+
+    if (initialTokens < this.l1ThresholdTokens) {
       return effective;
     }
 
@@ -791,24 +894,24 @@ export class ContextCompactor {
     const l1 = pruneToolOutputsL1(effective, {
       preserveRecentCount: this.l1PreserveRecentCount,
     });
-    // Avoid double-subtracting L1 savings that were already reflected in the latest provider usage anchor
-    const incrementalL1Saved = Math.max(0, l1.savedTokens - this.previousL1SavedTokens);
-    const afterL1FromAnchor = estimateContextTokens(
-      l1.messages,
-      this.fixedOverheadTokens,
-      incrementalL1Saved,
-    );
-    const estimatedAfterL1Direct =
-      this.fixedOverheadTokens + l1.messages.reduce((sum, m) => sum + estimateMessageTokens(m), 0);
-    const afterL1Tokens = Math.max(afterL1FromAnchor.totalTokens, estimatedAfterL1Direct);
+    for (const entry of l1.prunedEntries) {
+      const rawIdx = this.mapEffectiveIdxToRawIdx(entry.index);
+      if (rawIdx >= 0) {
+        this.l1PrunedByRawIdx.set(rawIdx, {
+          content: entry.content,
+          savedTokens: entry.savedTokens,
+          appliedAtRawLength: rawMessages.length,
+        });
+      }
+    }
+
+    const afterL1Tokens = this.estimateEffectiveTokens(l1.messages);
 
     if (afterL1Tokens < this.l2ThresholdTokens) {
-      this.previousL1SavedTokens = l1.savedTokens;
-      if (l1.prunedCount > this.lastL1NotifiedCount) {
-        this.lastL1NotifiedCount = l1.prunedCount;
+      if (l1.prunedCount > 0 && afterL1Tokens < initialTokens) {
         this.onCompacted?.({
           level: 'L1',
-          beforeTokens: initialEstimate.totalTokens,
+          beforeTokens: initialTokens,
           afterTokens: afterL1Tokens,
           compactedMessagesCount: l1.prunedCount,
           timestamp: Date.now(),
@@ -818,7 +921,7 @@ export class ContextCompactor {
     }
 
     // Tier L2: LLM Semantic Summary compaction
-    return this.runL2Compaction(rawMessages, l1.messages, initialEstimate.totalTokens, undefined, signal);
+    return this.runL2Compaction(rawMessages, l1.messages, initialTokens, undefined, signal);
   }
 
   /**
@@ -834,7 +937,7 @@ export class ContextCompactor {
       return null;
     }
 
-    const beforeEstimate = estimateContextTokens(effective, this.fixedOverheadTokens);
+    const beforeTokens = this.estimateEffectiveTokens(effective);
     const l1 = pruneToolOutputsL1(effective, {
       preserveRecentCount: options.keepMessages ?? 2,
     });
@@ -867,13 +970,13 @@ export class ContextCompactor {
         ? Math.min(rawMessages.length, this.compactedBoundary + rawDelta)
         : Math.min(rawMessages.length, splitIdx);
     this.compactedPrefix = prefix;
-    this.lastL1NotifiedCount = 0;
-    this.previousL1SavedTokens = 0;
+    this.l1PrunedByRawIdx.clear();
+    this.lastSeenRawLength = 0;
 
     const afterTokens = estimateContextTokens(compacted, this.fixedOverheadTokens).totalTokens;
     const notice: CompactionNotice = {
       level: options.level ?? 'manual',
-      beforeTokens: beforeEstimate.totalTokens,
+      beforeTokens,
       afterTokens,
       compactedMessagesCount: toSummarize.length,
       summaryPreview: summaryText.slice(0, 480),
@@ -925,8 +1028,11 @@ export class ContextCompactor {
       this.compactedBoundary = Math.min(rawMessages.length, splitIdx);
     }
     this.compactedPrefix = prefix;
-    this.lastL1NotifiedCount = 0;
-    this.previousL1SavedTokens = 0;
+    for (const rawIdx of this.l1PrunedByRawIdx.keys()) {
+      if (rawIdx < this.compactedBoundary) {
+        this.l1PrunedByRawIdx.delete(rawIdx);
+      }
+    }
 
     const afterTokens = estimateContextTokens(compacted, this.fixedOverheadTokens).totalTokens;
     this.onCompacted?.({

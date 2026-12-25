@@ -2,6 +2,7 @@ import * as crypto from 'node:crypto';
 import * as vscode from 'vscode';
 import type { Agent, AgentEvent, AgentMessage } from '@mariozechner/pi-agent-core';
 import type { Api, AssistantMessage, Model } from '@mariozechner/pi-ai';
+import { appendCompactionNotice } from '../../shared/compaction.js';
 import { DEFAULT_EXECUTION_BUDGET, DEFAULT_THINKING_PREFERENCES } from '../../shared/defaults.js';
 import { inferSupportsReasoning, resolveThinkingLevel } from '../../shared/thinkingIntent.js';
 import type {
@@ -809,7 +810,7 @@ export class AgentRunner {
         },
         summarizeFn: this.createSemanticSummarizer(ai, profile, model, apiKey),
         onCompacted: (notice) => {
-          compactions.push(notice);
+          appendCompactionNotice(compactions, notice);
           this.logger.info(
             `[compact] ${notice.level} compacted ${notice.compactedMessagesCount} msgs: ${notice.beforeTokens} -> ${notice.afterTokens} tokens`,
           );
