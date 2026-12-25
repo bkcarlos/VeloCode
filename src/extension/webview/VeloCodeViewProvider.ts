@@ -22,6 +22,7 @@ import type { PolicyEngine } from '../agent/PolicyEngine.js';
 import type { SnapshotManager } from '../agent/SnapshotManager.js';
 import type { ProfileManager } from '../auth/ProfileManager.js';
 import type { IdeContextService } from '../ide/IdeContextService.js';
+import { WorkspaceLinkService } from '../ide/WorkspaceLinkService.js';
 import type { SessionManager } from '../session/SessionManager.js';
 import type { Logger } from '../utils/Logger.js';
 
@@ -30,6 +31,7 @@ export const VIEW_ID = 'velocode.chatView';
 export class VeloCodeViewProvider implements vscode.WebviewViewProvider, vscode.Disposable {
   private view: vscode.WebviewView | null = null;
   private readonly disposables: vscode.Disposable[] = [];
+  private readonly linkService: WorkspaceLinkService;
 
   constructor(
     private readonly extensionUri: vscode.Uri,
@@ -41,7 +43,9 @@ export class VeloCodeViewProvider implements vscode.WebviewViewProvider, vscode.
     private readonly agentRunner: AgentRunner,
     private readonly logger: Logger,
   ) {
+    this.linkService = new WorkspaceLinkService(() => this.ideContextService.getWorkspaceRoots());
     this.disposables.push(
+      this.linkService,
       this.ideContextService.onDidChange((state) => {
         this.postEvent({ kind: 'event:ideContext', payload: state });
       }),
@@ -432,6 +436,18 @@ export class VeloCodeViewProvider implements vscode.WebviewViewProvider, vscode.
         const p = params as RpcMethodMap['ide:searchFiles']['params'];
         const files = await this.ideContextService.searchWorkspaceFiles(p.query);
         return { files } as RpcMethodMap[M]['result'];
+      }
+
+      case 'ide:checkPaths': {
+        const p = params as RpcMethodMap['ide:checkPaths']['params'];
+        const results = await this.linkService.checkPaths(p.paths ?? []);
+        return { results } as RpcMethodMap[M]['result'];
+      }
+
+      case 'ide:openFile': {
+        const p = params as RpcMethodMap['ide:openFile']['params'];
+        const res = await this.linkService.openFile(p);
+        return res as RpcMethodMap[M]['result'];
       }
 
       default:

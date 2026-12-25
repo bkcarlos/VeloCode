@@ -2,6 +2,8 @@
 import { computed, ref } from 'vue';
 import MarkdownIt from 'markdown-it';
 import hljs from 'highlight.js/lib/common';
+import { extractPathCandidates } from '@shared/pathLinks';
+import { rpc } from '../bridge/vscodeApi';
 import { useI18n } from '../i18n';
 
 const { locale, t } = useI18n();
@@ -55,6 +57,24 @@ const containerRef = ref<HTMLElement | null>(null);
 
 async function handleClick(event: MouseEvent): Promise<void> {
   const target = event.target as HTMLElement | null;
+  // Relative Markdown links like [App.vue](webview/src/App.vue#L10) open in the editor instead of navigating the webview
+  const anchor = target?.closest('a');
+  if (anchor) {
+    const href = anchor.getAttribute('href') ?? '';
+    if (href && !/^(https?:|mailto:|#)/i.test(href)) {
+      event.preventDefault();
+      const decoded = decodeURIComponent(href.replace(/^file:\/\//, ''));
+      const cand = extractPathCandidates(decoded)[0];
+      void rpc('ide:openFile', {
+        path: cand?.path ?? decoded,
+        line: cand?.line,
+        column: cand?.column,
+        endLine: cand?.endLine,
+        split: event.metaKey || event.ctrlKey,
+      }).catch(() => undefined);
+    }
+    return;
+  }
   if (!target || !target.classList.contains('vc-code-copy')) {
     return;
   }
@@ -75,5 +95,5 @@ async function handleClick(event: MouseEvent): Promise<void> {
 </script>
 
 <template>
-  <div ref="containerRef" class="vc-md" v-html="renderedHtml" @click="handleClick" />
+  <div ref="containerRef" v-path-links class="vc-md" v-html="renderedHtml" @click="handleClick" />
 </template>

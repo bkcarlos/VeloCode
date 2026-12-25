@@ -500,6 +500,7 @@ function onDecision(decision: ApprovalDecision): void {
       <!-- Tool Result / Error Output -->
       <div v-if="tool.resultPreview">
         <pre
+          v-path-links
           class="p-2 rounded-md font-mono overflow-x-auto max-h-48 whitespace-pre-wrap leading-4"
           :style="{
             backgroundColor: tool.isError ? 'var(--vc-danger-soft)' : 'var(--vc-code-bg)',

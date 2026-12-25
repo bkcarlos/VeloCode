@@ -16,6 +16,7 @@ import type {
   ModelOption,
   ModelProfilePublic,
   PendingApproval,
+  PathCheckResult,
   SaveProfileInput,
   SecurityPolicyConfig,
   SessionDetail,
@@ -162,6 +163,14 @@ export interface RpcMethodMap {
   'ide:searchFiles': {
     params: { query: string };
     result: { files: string[] };
+  };
+  'ide:checkPaths': {
+    params: { paths: string[] };
+    result: { results: Record<string, PathCheckResult> };
+  };
+  'ide:openFile': {
+    params: { path: string; line?: number; column?: number; endLine?: number; split?: boolean };
+    result: { opened: boolean; message?: string };
   };
 }
 

@@ -217,6 +217,14 @@ export interface AttachedContext {
   extraFiles?: string[];
 }
 
+/** Result of validating a chat-mentioned path against the workspace (REQ-07). */
+export interface PathCheckResult {
+  exists: boolean;
+  isDirectory: boolean;
+  resolvedPath?: string;
+  relativePath?: string;
+}
+
 export interface TokenUsageSummary {
   inputTokens?: number;
   outputTokens?: number;
