@@ -7,8 +7,8 @@ import type {
   RpcRequestMessage,
   RpcResponseMessage,
 } from '../../shared/protocol.js';
-import type { Locale, SecurityPolicyConfig } from '../../shared/types.js';
-import type { AgentRunner } from '../agent/AgentRunner.js';
+import type { ExecutionBudgetConfig, Locale, SecurityPolicyConfig } from '../../shared/types.js';
+import { readExecutionBudgetConfig, type AgentRunner } from '../agent/AgentRunner.js';
 import type { PolicyEngine } from '../agent/PolicyEngine.js';
 import type { SnapshotManager } from '../agent/SnapshotManager.js';
 import type { ProfileManager } from '../auth/ProfileManager.js';
@@ -137,6 +137,7 @@ export class VeloCodeViewProvider implements vscode.WebviewViewProvider, vscode.
           profiles,
           activeProfileId: this.profileManager.getActiveProfileId(),
           securityPolicy: this.policyEngine.getConfig(),
+          executionBudget: readExecutionBudgetConfig(),
           ideContext: this.ideContextService.getState(),
           sessions,
           activeSession,
@@ -153,6 +154,12 @@ export class VeloCodeViewProvider implements vscode.WebviewViewProvider, vscode.
       case 'chat:abort': {
         const aborted = await this.agentRunner.abort();
         return { aborted } as RpcMethodMap[M]['result'];
+      }
+
+      case 'chat:compact': {
+        const p = params as RpcMethodMap['chat:compact']['params'];
+        const res = await this.agentRunner.compactSession(p?.focus);
+        return res as RpcMethodMap[M]['result'];
       }
 
       case 'approval:respond': {
@@ -255,6 +262,34 @@ export class VeloCodeViewProvider implements vscode.WebviewViewProvider, vscode.
         if (p.sensitiveFilePatterns !== undefined) {
           await cfg.update('sensitiveFilePatterns', p.sensitiveFilePatterns, vscode.ConfigurationTarget.Global);
         }
+        return updated as RpcMethodMap[M]['result'];
+      }
+
+      case 'budget:update': {
+        const p = params as Partial<ExecutionBudgetConfig>;
+        const cfg = vscode.workspace.getConfiguration('velocode');
+        if (p.mode !== undefined) {
+          await cfg.update('executionBudgetMode', p.mode, vscode.ConfigurationTarget.Global);
+        }
+        if (p.maxTurns !== undefined) {
+          const val = Number.isFinite(p.maxTurns) && p.maxTurns > 0 ? Math.floor(p.maxTurns) : 0;
+          await cfg.update('maxTurns', val, vscode.ConfigurationTarget.Global);
+        }
+        if (p.maxTokenBudget !== undefined) {
+          const val =
+            Number.isFinite(p.maxTokenBudget) && p.maxTokenBudget > 0
+              ? Math.floor(p.maxTokenBudget)
+              : 0;
+          await cfg.update('maxTokenBudget', val, vscode.ConfigurationTarget.Global);
+        }
+        if (p.loopBreakerThreshold !== undefined) {
+          const val = Number.isFinite(p.loopBreakerThreshold)
+            ? Math.max(3, Math.min(10, Math.floor(p.loopBreakerThreshold)))
+            : 4;
+          await cfg.update('loopBreakerThreshold', val, vscode.ConfigurationTarget.Global);
+        }
+        const updated = readExecutionBudgetConfig();
+        this.postEvent({ kind: 'event:budgetUpdated', payload: updated });
         return updated as RpcMethodMap[M]['result'];
       }
 

@@ -1,4 +1,4 @@
-import type { SecurityPolicyConfig } from './types.js';
+import type { ExecutionBudgetConfig, SecurityPolicyConfig } from './types.js';
 
 export interface BuiltinRule {
   id: string;
@@ -88,4 +88,11 @@ export const DEFAULT_SECURITY_POLICY: SecurityPolicyConfig = {
   customDenyPatterns: [],
   customAskPatterns: [],
   sensitiveFilePatterns: [...DEFAULT_SENSITIVE_FILE_PATTERNS],
+};
+
+export const DEFAULT_EXECUTION_BUDGET: ExecutionBudgetConfig = {
+  mode: 'unlimited',
+  maxTurns: 0,
+  maxTokenBudget: 0,
+  loopBreakerThreshold: 4,
 };

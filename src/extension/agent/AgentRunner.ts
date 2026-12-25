@@ -2,10 +2,14 @@ import * as crypto from 'node:crypto';
 import * as vscode from 'vscode';
 import type { Agent, AgentEvent, AgentMessage } from '@mariozechner/pi-agent-core';
 import type { Api, AssistantMessage, Model } from '@mariozechner/pi-ai';
+import { DEFAULT_EXECUTION_BUDGET } from '../../shared/defaults.js';
 import type {
   ApprovalDecision,
   AttachedContext,
+  BudgetMode,
   ChatMessage,
+  CompactionNotice,
+  ExecutionBudgetConfig,
   FileChangeRecord,
   MessageSegment,
   ModelProfile,
@@ -13,6 +17,7 @@ import type {
   ProtocolType,
   TokenUsageSummary,
   ToolCallState,
+  TurnPauseNotice,
 } from '../../shared/types.js';
 import type { ExtensionEventMessage } from '../../shared/protocol.js';
 import type { ProfileManager } from '../auth/ProfileManager.js';
@@ -25,9 +30,19 @@ import {
   normalizeGoogleGeminiBaseUrl,
   normalizeOpenAiBaseUrl,
 } from '../utils/urlNormalize.js';
+import {
+  buildSummarizationPrompt,
+  compactAgentMessages,
+  ContextCompactor,
+  inferModelContextWindow,
+  isContextOverflowError,
+} from './ContextCompactor.js';
+import { LoopBreaker } from './LoopBreaker.js';
 import { extractTargetFilePath, PolicyEngine } from './PolicyEngine.js';
 import type { SnapshotManager } from './SnapshotManager.js';
 import { createCodingTools } from './tools.js';
+
+export { compactAgentMessages };
 
 type PiAgentCoreModule = typeof import('@mariozechner/pi-agent-core');
 type PiAiModule = typeof import('@mariozechner/pi-ai');
@@ -40,11 +55,19 @@ const dynamicImport = new Function('specifier', 'return import(specifier)') as <
 let cachedPiModules: { core: PiAgentCoreModule; ai: PiAiModule } | null = null;
 async function loadPiModules(): Promise<{ core: PiAgentCoreModule; ai: PiAiModule }> {
   if (!cachedPiModules) {
-    const [core, ai] = await Promise.all([
-      dynamicImport<PiAgentCoreModule>('@mariozechner/pi-agent-core'),
-      dynamicImport<PiAiModule>('@mariozechner/pi-ai'),
-    ]);
-    cachedPiModules = { core, ai };
+    try {
+      const [core, ai] = await Promise.all([
+        dynamicImport<PiAgentCoreModule>('@mariozechner/pi-agent-core'),
+        dynamicImport<PiAiModule>('@mariozechner/pi-ai'),
+      ]);
+      cachedPiModules = { core, ai };
+    } catch {
+      const [core, ai] = await Promise.all([
+        import('@mariozechner/pi-agent-core'),
+        import('@mariozechner/pi-ai'),
+      ]);
+      cachedPiModules = { core, ai };
+    }
   }
   return cachedPiModules;
 }
@@ -90,6 +113,35 @@ function inferSupportsReasoning(modelId: string): boolean {
   );
 }
 
+export function readExecutionBudgetConfig(): ExecutionBudgetConfig {
+  const cfg = vscode.workspace?.getConfiguration?.('velocode');
+  if (!cfg) {
+    return { ...DEFAULT_EXECUTION_BUDGET };
+  }
+  const modeRaw = cfg.get<string>('executionBudgetMode', DEFAULT_EXECUTION_BUDGET.mode);
+  const mode: BudgetMode = modeRaw === 'custom' ? 'custom' : 'unlimited';
+  const maxTurnsRaw = cfg.get<number>('maxTurns', DEFAULT_EXECUTION_BUDGET.maxTurns);
+  const maxTokenBudgetRaw = cfg.get<number>(
+    'maxTokenBudget',
+    DEFAULT_EXECUTION_BUDGET.maxTokenBudget,
+  );
+  const thresholdRaw = cfg.get<number>(
+    'loopBreakerThreshold',
+    DEFAULT_EXECUTION_BUDGET.loopBreakerThreshold,
+  );
+  return {
+    mode,
+    maxTurns: Number.isFinite(maxTurnsRaw) && maxTurnsRaw > 0 ? Math.floor(maxTurnsRaw) : 0,
+    maxTokenBudget:
+      Number.isFinite(maxTokenBudgetRaw) && maxTokenBudgetRaw > 0
+        ? Math.floor(maxTokenBudgetRaw)
+        : 0,
+    loopBreakerThreshold: Number.isFinite(thresholdRaw)
+      ? Math.max(3, Math.min(10, Math.floor(thresholdRaw)))
+      : DEFAULT_EXECUTION_BUDGET.loopBreakerThreshold,
+  };
+}
+
 /**
  * Maps a VeloCode ModelProfile into a Pi AI Model calling the configured upstream directly
  * over VeloCode's scoped Direct-TLS transport (`directFetch`).
@@ -102,7 +154,7 @@ export function buildPiModel(profile: ModelProfile): Model<Api> {
     reasoning: inferSupportsReasoning(profile.modelId),
     input: ['text', 'image'] as ('text' | 'image')[],
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-    contextWindow: 200_000,
+    contextWindow: inferModelContextWindow(profile.modelId),
     maxTokens: 16_384,
     headers: profile.customHeaders ? { ...profile.customHeaders } : undefined,
   };
@@ -173,48 +225,6 @@ export function buildPiModel(profile: ModelProfile): Model<Api> {
   }
 }
 
-/**
- * Lightweight context compaction hook for Pi Agent's `transformContext`.
- * Keeps the most recent turns verbatim while trimming oversized tool outputs from older turns.
- */
-export function compactAgentMessages(
-  messages: AgentMessage[],
-  maxTotalChars = 240_000,
-  preserveRecentCount = 10,
-): AgentMessage[] {
-  let totalChars = 0;
-  for (const msg of messages) {
-    totalChars += JSON.stringify(msg).length;
-  }
-  if (totalChars <= maxTotalChars || messages.length <= preserveRecentCount) {
-    return messages;
-  }
-
-  const cutoff = messages.length - preserveRecentCount;
-  return messages.map((msg, idx) => {
-    if (idx >= cutoff) {
-      return msg;
-    }
-    if (msg && typeof msg === 'object' && 'role' in msg && msg.role === 'toolResult') {
-      const content = Array.isArray(msg.content) ? msg.content : [];
-      const compactedContent = content.map((block) => {
-        if (block && block.type === 'text' && typeof block.text === 'string' && block.text.length > 1200) {
-          return {
-            ...block,
-            text: `${block.text.slice(0, 800)}\n... [compacted earlier tool output: ${block.text.length} chars]`,
-          };
-        }
-        return block;
-      });
-      return {
-        ...msg,
-        content: compactedContent,
-      };
-    }
-    return msg;
-  });
-}
-
 function buildSystemPrompt(cwd: string): string {
   return [
     'You are VeloCode, an expert AI coding assistant running inside VS Code.',
@@ -265,12 +275,27 @@ function asRecord(value: unknown): Record<string, unknown> {
     : {};
 }
 
+export interface AgentRunnerTestHooks {
+  streamFnOverride?: (
+    model: Model<Api>,
+    context: Parameters<PiAiModule['streamSimple']>[1],
+    options?: Parameters<PiAiModule['streamSimple']>[2],
+  ) => ReturnType<PiAiModule['streamSimple']>;
+  completeFnOverride?: (
+    model: Model<Api>,
+    context: Parameters<PiAiModule['completeSimple']>[1],
+    options?: Parameters<PiAiModule['completeSimple']>[2],
+  ) => ReturnType<PiAiModule['completeSimple']>;
+  budgetOverride?: () => ExecutionBudgetConfig;
+}
+
 export class AgentRunner {
   private running = false;
   private activeAgent: Agent | null = null;
   private abortedByUser = false;
   private readonly pendingApprovals = new Map<string, PendingApprovalEntry>();
   private readonly emitEvent: (event: ExtensionEventMessage) => void;
+  private readonly hooks?: AgentRunnerTestHooks;
 
   constructor(
     private readonly profileManager: ProfileManager,
@@ -280,8 +305,14 @@ export class AgentRunner {
     private readonly ideContextService: IdeContextService,
     private readonly logger: Logger,
     emitEvent: (event: ExtensionEventMessage) => void,
+    hooks?: AgentRunnerTestHooks,
   ) {
     this.emitEvent = emitEvent;
+    this.hooks = hooks;
+  }
+
+  private getExecutionBudget(): ExecutionBudgetConfig {
+    return this.hooks?.budgetOverride ? this.hooks.budgetOverride() : readExecutionBudgetConfig();
   }
 
   isRunning(): boolean {
@@ -433,6 +464,184 @@ export class AgentRunner {
     return { started: true, turnId };
   }
 
+  private createSemanticSummarizer(
+    ai: PiAiModule,
+    profile: ModelProfile,
+    primaryModel: Model<Api>,
+    apiKey: string,
+  ) {
+    const runComplete = async (
+      targetModel: Model<Api>,
+      transcript: string,
+      focus: string | undefined,
+      signal?: AbortSignal,
+    ): Promise<string> => {
+      const promptText = buildSummarizationPrompt(transcript, focus);
+      const context = {
+        systemPrompt:
+          'You are a concise, high-precision technical summarizer for a coding agent. Preserve exact file paths, symbol names, edits, errors, and next steps.',
+        messages: [
+          {
+            role: 'user' as const,
+            content: [{ type: 'text' as const, text: promptText }],
+            timestamp: Date.now(),
+          },
+        ],
+      };
+      const result = this.hooks?.completeFnOverride
+        ? await this.hooks.completeFnOverride(targetModel, context, {
+            apiKey,
+            maxTokens: 2048,
+            signal,
+          })
+        : await runWithDirectFetch(
+            {
+              logger: this.logger,
+              allowAnthropicBearerFallback: profile.protocol === 'anthropic',
+              connectTimeoutMs: profile.timeoutMs ?? 45_000,
+            },
+            () =>
+              ai.completeSimple(targetModel, context, {
+                apiKey,
+                maxTokens: 2048,
+                signal,
+              }),
+          );
+      if (result.stopReason === 'error' || result.stopReason === 'aborted') {
+        throw new Error(result.errorMessage || `Summarization stopped: ${result.stopReason}`);
+      }
+      return result.content
+        .filter((b): b is { type: 'text'; text: string } => b.type === 'text' && Boolean(b.text))
+        .map((b) => b.text)
+        .join('\n')
+        .trim();
+    };
+
+    return async (transcript: string, focus: string | undefined, signal?: AbortSignal): Promise<string> => {
+      if (profile.smallFastModelId && profile.smallFastModelId !== profile.modelId) {
+        const fastModel = buildPiModel({ ...profile, modelId: profile.smallFastModelId });
+        try {
+          const text = await runComplete(fastModel, transcript, focus, signal);
+          if (text.length >= 20) {
+            return text;
+          }
+        } catch (err) {
+          this.logger.warn(
+            `[compact] smallFastModelId (${profile.smallFastModelId}) summarization failed, falling back to active model: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        }
+      }
+      return runComplete(primaryModel, transcript, focus, signal);
+    };
+  }
+
+  /**
+   * Manually compacts the active session's conversation context (`/compact`),
+   * generating a semantic summary and persisting the compacted AgentMessage history.
+   */
+  async compactSession(focus?: string): Promise<{
+    compacted: boolean;
+    message: string;
+    notice?: CompactionNotice;
+    systemMessage?: ChatMessage;
+  }> {
+    if (this.running) {
+      throw new Error('Cannot compact context while an agent turn is running. Stop or wait first.');
+    }
+
+    const activeSession = this.sessionManager.getActiveSession();
+    const restoredMessages = Array.isArray(activeSession?.agentMessages)
+      ? (activeSession.agentMessages as AgentMessage[])
+      : [];
+    if (restoredMessages.length < 2) {
+      return {
+        compacted: false,
+        message: 'Conversation is already compact (nothing to summarize yet).',
+      };
+    }
+
+    const upstream = await this.profileManager.resolveActiveProfile();
+    const { ai } = await loadPiModules();
+
+    const model = upstream
+      ? buildPiModel(upstream.profile)
+      : ({
+          id: 'default',
+          name: 'default',
+          api: 'anthropic-messages',
+          provider: 'anthropic',
+          baseUrl: '',
+          reasoning: false,
+          input: ['text'],
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+          contextWindow: 200_000,
+          maxTokens: 16_384,
+        } as Model<Api>);
+
+    const summarizeFn =
+      upstream && upstream.apiKey && SUPPORTED_PROTOCOLS.has(upstream.profile.protocol)
+        ? this.createSemanticSummarizer(ai, upstream.profile, model, upstream.apiKey)
+        : undefined;
+
+    const compactor = new ContextCompactor({
+      modelMeta: {
+        id: model.id,
+        api: model.api,
+        provider: model.provider,
+        contextWindow: model.contextWindow,
+      },
+      summarizeFn,
+    });
+
+    const result = await compactor.compactNow(restoredMessages, {
+      focus,
+      level: 'manual',
+      keepMessages: restoredMessages.length > 6 ? 2 : 0,
+    });
+
+    if (!result) {
+      return {
+        compacted: false,
+        message: 'Conversation is already compact (nothing to summarize yet).',
+      };
+    }
+
+    await this.sessionManager.saveAgentMessages(result.messages);
+
+    const systemMessage: ChatMessage = {
+      id: `msg_s_${crypto.randomUUID().slice(0, 8)}`,
+      role: 'system',
+      content: `Context compacted: ${result.notice.beforeTokens.toLocaleString()} → ${result.notice.afterTokens.toLocaleString()} tokens (${result.notice.compactedMessagesCount} messages summarized).`,
+      createdAt: Date.now(),
+      compactions: [result.notice],
+    };
+    await this.sessionManager.appendMessage(systemMessage);
+
+    this.emitEvent({
+      kind: 'event:contextCompacted',
+      payload: {
+        notice: result.notice,
+        systemMessage,
+      },
+    });
+
+    const sessions = await this.sessionManager.listSessions();
+    const active = this.sessionManager.getActiveSession();
+    if (active) {
+      this.emitEvent({
+        kind: 'event:sessionsUpdated',
+        payload: { sessions, activeSessionId: active.id },
+      });
+    }
+
+    return {
+      compacted: true,
+      message: systemMessage.content,
+      notice: result.notice,
+      systemMessage,
+    };
+  }
+
   private async executeTurn(
     prompt: string,
     turnId: string,
@@ -443,13 +652,19 @@ export class AgentRunner {
     const startedAt = Date.now();
     const workspaceRoots = this.ideContextService.getWorkspaceRoots();
     const cwd = workspaceRoots[0] ?? process.cwd();
-    const maxTurns = vscode.workspace.getConfiguration('velocode').get<number>('maxTurns', 50);
+    const budget = this.getExecutionBudget();
+
+    const loopBreaker = new LoopBreaker({
+      identicalCallThreshold: budget.loopBreakerThreshold,
+      repeatedErrorThreshold: budget.loopBreakerThreshold,
+    });
 
     const toolMap = new Map<string, ToolCallState>();
     const changeMap = new Map<string, FileChangeRecord>();
     const deniedToolIds = new Set<string>();
     const segments: MessageSegment[] = [];
     const toolSegmentIds = new Set<string>();
+    const compactions: CompactionNotice[] = [];
 
     let accumulatedText = '';
     let accumulatedThinking = '';
@@ -459,8 +674,19 @@ export class AgentRunner {
     let totalInputTokens = 0;
     let totalOutputTokens = 0;
     let totalCostUsd = 0;
+    let cumulativeTurnTokens = 0;
+    let latestContextTokens = 0;
     let turnCount = 0;
+    let toolCallCount = 0;
     let turnError: string | undefined;
+    let pauseNotice: TurnPauseNotice | undefined;
+
+    const triggerPause = (notice: TurnPauseNotice) => {
+      if (!pauseNotice) {
+        pauseNotice = notice;
+        this.logger.warn(`[agent] Paused turn (${notice.kind}): ${notice.reason}`);
+      }
+    };
 
     const appendTextDelta = (delta: string) => {
       if (!delta) return;
@@ -523,6 +749,26 @@ export class AgentRunner {
       const model = buildPiModel(profile);
       const tools = createCodingTools(cwd, ai.Type);
 
+      const compactor = new ContextCompactor({
+        modelMeta: {
+          id: model.id,
+          api: model.api,
+          provider: model.provider,
+          contextWindow: model.contextWindow,
+        },
+        summarizeFn: this.createSemanticSummarizer(ai, profile, model, apiKey),
+        onCompacted: (notice) => {
+          compactions.push(notice);
+          this.logger.info(
+            `[compact] ${notice.level} compacted ${notice.compactedMessagesCount} msgs: ${notice.beforeTokens} -> ${notice.afterTokens} tokens`,
+          );
+          this.emitEvent({
+            kind: 'event:contextCompacted',
+            payload: { messageId: assistantMsgId, notice },
+          });
+        },
+      });
+
       const activeSession = this.sessionManager.getActiveSession();
       const restoredMessages = Array.isArray(activeSession?.agentMessages)
         ? (activeSession.agentMessages as AgentMessage[])
@@ -539,20 +785,90 @@ export class AgentRunner {
           messages: restoredMessages,
         },
         getApiKey: () => apiKey,
-        streamFn: (m, ctx, opts) =>
-          runWithDirectFetch(
+        streamFn: (m, ctx, opts) => {
+          if (pauseNotice) {
+            // Belt-and-suspenders guard: never issue another LLM request once paused
+            const emptyAborted = ai.createAssistantMessageEventStream();
+            const abortedMsg: AssistantMessage = {
+              role: 'assistant',
+              content: [],
+              api: m.api,
+              provider: m.provider,
+              model: m.id,
+              usage: {
+                input: 0,
+                output: 0,
+                cacheRead: 0,
+                cacheWrite: 0,
+                totalTokens: 0,
+                cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+              },
+              stopReason: 'aborted',
+              errorMessage: pauseNotice.reason,
+              timestamp: Date.now(),
+            };
+            emptyAborted.push({ type: 'error', reason: 'aborted', error: abortedMsg });
+            emptyAborted.end(abortedMsg);
+            return emptyAborted;
+          }
+          if (this.hooks?.streamFnOverride) {
+            return this.hooks.streamFnOverride(m, ctx, opts);
+          }
+          return runWithDirectFetch(
             {
               logger: this.logger,
               allowAnthropicBearerFallback: profile.protocol === 'anthropic',
               connectTimeoutMs: profile.timeoutMs ?? 45_000,
             },
             () => ai.streamSimple(m, ctx, opts),
-          ),
-        transformContext: async (messages) => compactAgentMessages(messages),
+          );
+        },
+        transformContext: async (messages, signal) => compactor.transformContext(messages, signal),
         beforeToolCall: async ({ toolCall, args }, signal) => {
           const toolUseId = toolCall.id || `tool_${crypto.randomUUID().slice(0, 8)}`;
           const toolName = toolCall.name;
           const toolInputObj = asRecord(args);
+
+          // If an earlier tool in this batch already triggered a pause, skip remaining tools
+          if (pauseNotice) {
+            deniedToolIds.add(toolUseId);
+            return { block: true, reason: pauseNotice.reason };
+          }
+
+          // Enforce optional custom step budget before executing another tool
+          if (budget.mode === 'custom' && budget.maxTurns > 0 && toolCallCount >= budget.maxTurns) {
+            triggerPause({
+              kind: 'budget-turns',
+              reason: `Paused after reaching custom step budget (${toolCallCount}/${budget.maxTurns} tool calls).`,
+              turnsUsed: toolCallCount,
+            });
+            deniedToolIds.add(toolUseId);
+            return { block: true, reason: pauseNotice!.reason };
+          }
+
+          // Pre-flight loop breaker check for repeated identical calls / A-B cycles
+          const preBreak = loopBreaker.checkBeforeCall(toolName, toolInputObj);
+          if (preBreak.triggered) {
+            triggerPause({
+              kind: 'loop-breaker',
+              reason: preBreak.reason || 'Loop detected; paused for user guidance.',
+              detail: preBreak.detail,
+              toolName: preBreak.toolName,
+              repeatCount: preBreak.repeatCount,
+            });
+            deniedToolIds.add(toolUseId);
+            upsertTool({
+              toolUseId,
+              toolName,
+              input: toolInputObj,
+              status: 'denied',
+              resultPreview: preBreak.reason,
+              isError: true,
+              startedAt: Date.now(),
+              endedAt: Date.now(),
+            });
+            return { block: true, reason: pauseNotice!.reason };
+          }
 
           const evaluation = this.policyEngine.evaluate(toolName, toolInputObj, workspaceRoots);
           this.logger.debug(`[beforeToolCall] ${toolName} -> ${evaluation.decision} (${evaluation.reason})`);
@@ -626,9 +942,10 @@ export class AgentRunner {
 
           return undefined;
         },
-        afterToolCall: async ({ toolCall, args, isError }) => {
+        afterToolCall: async ({ toolCall, args, result, isError }) => {
           const toolName = toolCall.name;
           const toolInputObj = asRecord(args);
+          toolCallCount += 1;
 
           if (!isError && FILE_MUTATING_TOOLS.has(toolName)) {
             const targetPath = extractTargetFilePath(toolName, toolInputObj, cwd);
@@ -649,9 +966,44 @@ export class AgentRunner {
             }
           }
 
-          if (turnCount >= maxTurns) {
+          // Smart loop breaker check on executed call + error signature
+          const postBreak = loopBreaker.recordAfterCall(
+            toolName,
+            toolInputObj,
+            isError,
+            extractResultText(result),
+          );
+          if (postBreak.triggered) {
+            triggerPause({
+              kind: 'loop-breaker',
+              reason: postBreak.reason || 'Repeated error loop detected; paused for user guidance.',
+              detail: postBreak.detail,
+              toolName: postBreak.toolName,
+              repeatCount: postBreak.repeatCount,
+            });
             return { terminate: true };
           }
+
+          // Custom step/token budget enforcement (default mode is 'unlimited' -> no cap)
+          if (budget.mode === 'custom') {
+            if (budget.maxTurns > 0 && toolCallCount >= budget.maxTurns) {
+              triggerPause({
+                kind: 'budget-turns',
+                reason: `Paused after reaching custom step budget (${toolCallCount}/${budget.maxTurns} tool calls).`,
+                turnsUsed: toolCallCount,
+              });
+              return { terminate: true };
+            }
+            if (budget.maxTokenBudget > 0 && cumulativeTurnTokens >= budget.maxTokenBudget) {
+              triggerPause({
+                kind: 'budget-tokens',
+                reason: `Paused after reaching custom token budget (${cumulativeTurnTokens.toLocaleString()} / ${budget.maxTokenBudget.toLocaleString()} tokens).`,
+                tokensUsed: cumulativeTurnTokens,
+              });
+              return { terminate: true };
+            }
+          }
+
           return undefined;
         },
       });
@@ -662,6 +1014,12 @@ export class AgentRunner {
         switch (event.type) {
           case 'turn_start':
             turnCount += 1;
+            break;
+
+          case 'turn_end':
+            if (pauseNotice) {
+              agent.abort();
+            }
             break;
 
           case 'message_start': {
@@ -695,13 +1053,37 @@ export class AgentRunner {
             if (msg && typeof msg === 'object' && 'role' in msg && msg.role === 'assistant') {
               const assistant = msg as AssistantMessage;
               if (assistant.usage) {
-                totalInputTokens += assistant.usage.input || 0;
-                totalOutputTokens += assistant.usage.output || 0;
+                const stepIn = assistant.usage.input || 0;
+                const stepOut = assistant.usage.output || 0;
+                const stepCacheRead = assistant.usage.cacheRead || 0;
+                const stepCacheWrite = assistant.usage.cacheWrite || 0;
+                const stepTotal = Math.max(
+                  assistant.usage.totalTokens || 0,
+                  stepIn + stepOut + stepCacheRead + stepCacheWrite,
+                );
+                totalInputTokens += stepIn;
+                totalOutputTokens += stepOut;
                 totalCostUsd += assistant.usage.cost?.total || 0;
+                cumulativeTurnTokens += stepTotal;
+                if (stepTotal > 0) {
+                  latestContextTokens = stepTotal;
+                }
+
+                if (
+                  budget.mode === 'custom' &&
+                  budget.maxTokenBudget > 0 &&
+                  cumulativeTurnTokens >= budget.maxTokenBudget
+                ) {
+                  triggerPause({
+                    kind: 'budget-tokens',
+                    reason: `Paused after reaching custom token budget (${cumulativeTurnTokens.toLocaleString()} / ${budget.maxTokenBudget.toLocaleString()} tokens).`,
+                    tokensUsed: cumulativeTurnTokens,
+                  });
+                }
               }
               if (assistant.stopReason === 'error' && assistant.errorMessage) {
                 turnError = assistant.errorMessage;
-              } else if (assistant.stopReason === 'aborted') {
+              } else if (assistant.stopReason === 'aborted' && !pauseNotice) {
                 turnError = 'Generation stopped by user.';
               }
 
@@ -782,25 +1164,70 @@ export class AgentRunner {
       });
 
       this.logger.info(
-        `[agent] Starting Pi Agent turn (${profile.protocol} / ${profile.modelId}, history=${restoredMessages.length} msgs)`,
+        `[agent] Starting Pi Agent turn (${profile.protocol} / ${profile.modelId}, history=${restoredMessages.length} msgs, budget=${budget.mode})`,
       );
 
       try {
         await agent.prompt(prompt);
+
+        // One-time automatic Context Overflow recovery: compact via L2 and retry seamlessly
+        const candidateErr = turnError || agent.state.errorMessage;
+        if (!pauseNotice && !this.abortedByUser && isContextOverflowError(candidateErr)) {
+          this.logger.warn(
+            `[agent] Context overflow detected (${candidateErr}); forcing L2 compaction and retrying turn once.`,
+          );
+          const withoutFailedAssistant = agent.state.messages.filter((m, idx) => {
+            if (idx === agent.state.messages.length - 1 && m.role === 'assistant') {
+              const am = m as AssistantMessage;
+              if (am.stopReason === 'error') return false;
+            }
+            return true;
+          });
+          const recovery = await compactor.compactNow(withoutFailedAssistant, {
+            level: 'L2',
+            keepMessages: Math.min(4, Math.max(1, withoutFailedAssistant.length - 1)),
+          });
+          if (recovery && recovery.messages.length > 0) {
+            agent.state.messages = recovery.messages;
+            turnError = undefined;
+            await agent.continue();
+          }
+        }
       } finally {
         unsubscribe();
       }
 
-      if (!turnError && agent.state.errorMessage) {
-        turnError = agent.state.errorMessage;
-      }
-      if (this.abortedByUser && !turnError) {
-        turnError = 'Generation stopped by user.';
+      if (pauseNotice) {
+        // Structured pause (circuit breaker / custom budget) is not an unexpected failure
+        turnError = undefined;
+      } else {
+        if (!turnError && agent.state.errorMessage) {
+          turnError = agent.state.errorMessage;
+        }
+        if (this.abortedByUser && !turnError) {
+          turnError = 'Generation stopped by user.';
+        }
       }
 
-      // Persist Pi Agent's normalized transcript for seamless Resume, Fork & cross-provider switching
-      if (agent.state.messages.length > 0) {
-        await this.sessionManager.saveAgentMessages(agent.state.messages);
+      // Strip any trailing synthetic aborted stub message before persisting history
+      const rawHistory = agent.state.messages.filter((m, idx) => {
+        if (
+          pauseNotice &&
+          idx === agent.state.messages.length - 1 &&
+          m.role === 'assistant' &&
+          (m as AssistantMessage).stopReason === 'aborted' &&
+          Array.isArray((m as AssistantMessage).content) &&
+          (m as AssistantMessage).content.length === 0
+        ) {
+          return false;
+        }
+        return true;
+      });
+
+      // Persist effective (compacted) Pi Agent transcript for seamless Resume, Fork & cross-provider switching
+      const effectiveHistory = compactor.getEffectiveMessages(rawHistory);
+      if (effectiveHistory.length > 0) {
+        await this.sessionManager.saveAgentMessages(effectiveHistory);
       }
 
       const finalUsage: TokenUsageSummary = {
@@ -808,6 +1235,9 @@ export class AgentRunner {
         outputTokens: totalOutputTokens || undefined,
         totalCostUsd: totalCostUsd > 0 ? totalCostUsd : undefined,
         durationMs: Date.now() - startedAt,
+        contextTokens: latestContextTokens || undefined,
+        contextWindow: model.contextWindow,
+        toolCallCount: toolCallCount || undefined,
       };
 
       await this.sessionManager.updateMessage(assistantMsgId, (msg) => {
@@ -822,12 +1252,19 @@ export class AgentRunner {
         msg.toolCalls = Array.from(toolMap.values());
         msg.fileChanges = Array.from(changeMap.values());
         msg.usage = finalUsage;
+        msg.pauseNotice = pauseNotice;
+        msg.compactions = compactions.length > 0 ? compactions : undefined;
         msg.isStreaming = false;
       });
 
       this.emitEvent({
         kind: 'event:assistantDone',
-        payload: { messageId: assistantMsgId, usage: finalUsage, error: turnError },
+        payload: {
+          messageId: assistantMsgId,
+          usage: finalUsage,
+          error: turnError,
+          pauseNotice,
+        },
       });
     } catch (error) {
       const errMsg = this.abortedByUser
@@ -835,28 +1272,40 @@ export class AgentRunner {
         : error instanceof Error
           ? error.message
           : String(error);
-      turnError = errMsg;
-      if (!this.abortedByUser) {
+      turnError = pauseNotice ? undefined : errMsg;
+      if (!this.abortedByUser && !pauseNotice) {
         this.logger.error('Pi Agent turn execution failed', error);
       }
       const fallbackUsage: TokenUsageSummary = {
         inputTokens: totalInputTokens || undefined,
         outputTokens: totalOutputTokens || undefined,
         durationMs: Date.now() - startedAt,
+        toolCallCount: toolCallCount || undefined,
       };
       await this.sessionManager.updateMessage(assistantMsgId, (msg) => {
-        msg.content = accumulatedText || `_${errMsg}_`;
+        msg.content = accumulatedText || (turnError ? `_${turnError}_` : '');
         msg.thinking = accumulatedThinking || undefined;
         msg.segments =
-          segments.length > 0 ? segments : [{ type: 'text', text: `_${errMsg}_` }];
+          segments.length > 0
+            ? segments
+            : turnError
+              ? [{ type: 'text', text: `_${turnError}_` }]
+              : undefined;
         msg.toolCalls = Array.from(toolMap.values());
         msg.fileChanges = Array.from(changeMap.values());
         msg.usage = fallbackUsage;
+        msg.pauseNotice = pauseNotice;
+        msg.compactions = compactions.length > 0 ? compactions : undefined;
         msg.isStreaming = false;
       });
       this.emitEvent({
         kind: 'event:assistantDone',
-        payload: { messageId: assistantMsgId, usage: fallbackUsage, error: errMsg },
+        payload: {
+          messageId: assistantMsgId,
+          usage: fallbackUsage,
+          error: turnError,
+          pauseNotice,
+        },
       });
     } finally {
       this.activeAgent = null;

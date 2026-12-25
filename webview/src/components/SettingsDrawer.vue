@@ -2,6 +2,7 @@
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue';
 import {
   Check,
+  Gauge,
   Globe,
   KeyRound,
   Loader2,
@@ -13,6 +14,8 @@ import {
   Zap,
 } from 'lucide-vue-next';
 import type {
+  BudgetMode,
+  ExecutionBudgetConfig,
   Locale,
   ModelProfilePublic,
   ProtocolType,
@@ -26,10 +29,12 @@ const { t, LOCALE_OPTIONS } = useI18n();
 
 const props = defineProps<{
   open: boolean;
+  initialTab?: 'profiles' | 'execution' | 'security';
   locale: Locale;
   profiles: ModelProfilePublic[];
   activeProfileId: string | null;
   securityPolicy: SecurityPolicyConfig;
+  executionBudget: ExecutionBudgetConfig;
 }>();
 
 const emit = defineEmits<{
@@ -37,9 +42,10 @@ const emit = defineEmits<{
   localeChange: [locale: Locale];
   profilesUpdated: [profiles: ModelProfilePublic[], activeProfileId: string | null];
   policyUpdated: [policy: SecurityPolicyConfig];
+  budgetUpdated: [budget: ExecutionBudgetConfig];
 }>();
 
-const activeTab = ref<'profiles' | 'security'>('profiles');
+const activeTab = ref<'profiles' | 'execution' | 'security'>('profiles');
 
 // Profile Editor Form
 const editingId = ref<string | undefined>(undefined);
@@ -252,13 +258,35 @@ const sensitiveFilesText = ref('');
 const savingPolicy = ref(false);
 const policySavedToast = ref(false);
 
+// Execution Budget form state
+const budgetForm = reactive<{
+  mode: BudgetMode;
+  maxTurns: number;
+  maxTokenBudget: number;
+  loopBreakerThreshold: number;
+}>({
+  mode: 'unlimited',
+  maxTurns: 0,
+  maxTokenBudget: 0,
+  loopBreakerThreshold: 4,
+});
+const savingBudget = ref(false);
+const budgetSavedToast = ref(false);
+
 watch(
   () => props.open,
   (isOpen) => {
     if (isOpen) {
+      if (props.initialTab) {
+        activeTab.value = props.initialTab;
+      }
       denyPatternsText.value = props.securityPolicy.customDenyPatterns.join('\n');
       askPatternsText.value = props.securityPolicy.customAskPatterns.join('\n');
       sensitiveFilesText.value = props.securityPolicy.sensitiveFilePatterns.join('\n');
+      budgetForm.mode = props.executionBudget.mode;
+      budgetForm.maxTurns = props.executionBudget.maxTurns;
+      budgetForm.maxTokenBudget = props.executionBudget.maxTokenBudget;
+      budgetForm.loopBreakerThreshold = props.executionBudget.loopBreakerThreshold;
       if (props.profiles.length > 0 && !editingId.value) {
         const active =
           props.profiles.find((p) => p.id === props.activeProfileId) ?? props.profiles[0];
@@ -270,6 +298,32 @@ watch(
   },
   { immediate: true },
 );
+
+async function saveBudget(): Promise<void> {
+  savingBudget.value = true;
+  try {
+    const updated = await rpc('budget:update', {
+      mode: budgetForm.mode,
+      maxTurns: Math.max(0, Math.floor(Number(budgetForm.maxTurns) || 0)),
+      maxTokenBudget: Math.max(0, Math.floor(Number(budgetForm.maxTokenBudget) || 0)),
+      loopBreakerThreshold: Math.max(
+        3,
+        Math.min(10, Math.floor(Number(budgetForm.loopBreakerThreshold) || 4)),
+      ),
+    });
+    budgetForm.mode = updated.mode;
+    budgetForm.maxTurns = updated.maxTurns;
+    budgetForm.maxTokenBudget = updated.maxTokenBudget;
+    budgetForm.loopBreakerThreshold = updated.loopBreakerThreshold;
+    emit('budgetUpdated', updated);
+    budgetSavedToast.value = true;
+    setTimeout(() => {
+      budgetSavedToast.value = false;
+    }, 1500);
+  } finally {
+    savingBudget.value = false;
+  }
+}
 
 async function savePolicy(): Promise<void> {
   savingPolicy.value = true;
@@ -370,6 +424,19 @@ onUnmounted(() => {
       >
         <KeyRound class="w-3.5 h-3.5" />
         <span>{{ t('settings.tabProfiles') }}</span>
+      </button>
+      <button
+        type="button"
+        class="flex items-center gap-1.5 px-2.5 py-1.5 text-xs border-b-2 cursor-pointer"
+        :style="
+          activeTab === 'execution'
+            ? { borderColor: 'var(--vc-brand)', color: 'var(--vc-fg)' }
+            : { borderColor: 'transparent', color: 'var(--vc-fg-muted)' }
+        "
+        @click="activeTab = 'execution'"
+      >
+        <Gauge class="w-3.5 h-3.5" />
+        <span>{{ t('settings.tabExecution') }}</span>
       </button>
       <button
         type="button"
@@ -616,6 +683,130 @@ onUnmounted(() => {
             {{ saveFeedback.text }}
           </div>
         </form>
+      </template>
+
+      <!-- Execution Budget Tab -->
+      <template v-else-if="activeTab === 'execution'">
+        <div class="space-y-3 text-xs">
+          <div
+            class="rounded-md border p-2.5 space-y-1"
+            :style="{ borderColor: 'var(--vc-border)', backgroundColor: 'var(--vc-bg-elevated)' }"
+          >
+            <div class="font-medium">{{ t('budget.introTitle') }}</div>
+            <p class="opacity-75 text-[11px] leading-relaxed">
+              {{ t('budget.introDesc') }}
+            </p>
+          </div>
+
+          <div class="space-y-1.5">
+            <div class="font-medium">{{ t('budget.modeLabel') }}</div>
+            <button
+              type="button"
+              class="w-full text-left rounded-lg border p-2.5 space-y-0.5 cursor-pointer vc-hover"
+              :style="{
+                borderColor:
+                  budgetForm.mode === 'unlimited' ? 'var(--vc-brand-border)' : 'var(--vc-border)',
+                backgroundColor:
+                  budgetForm.mode === 'unlimited' ? 'var(--vc-brand-soft)' : 'var(--vc-bg-elevated)',
+              }"
+              @click="budgetForm.mode = 'unlimited'"
+            >
+              <div class="flex items-center justify-between">
+                <span class="font-medium">{{ t('budget.modeUnlimited') }}</span>
+                <span
+                  v-if="budgetForm.mode === 'unlimited'"
+                  class="w-2 h-2 rounded-full"
+                  :style="{ backgroundColor: 'var(--vc-brand)' }"
+                />
+              </div>
+              <div class="text-[11px]" :style="{ color: 'var(--vc-fg-muted)' }">
+                {{ t('budget.modeUnlimitedDesc') }}
+              </div>
+            </button>
+
+            <button
+              type="button"
+              class="w-full text-left rounded-lg border p-2.5 space-y-0.5 cursor-pointer vc-hover"
+              :style="{
+                borderColor:
+                  budgetForm.mode === 'custom' ? 'var(--vc-brand-border)' : 'var(--vc-border)',
+                backgroundColor:
+                  budgetForm.mode === 'custom' ? 'var(--vc-brand-soft)' : 'var(--vc-bg-elevated)',
+              }"
+              @click="budgetForm.mode = 'custom'"
+            >
+              <div class="flex items-center justify-between">
+                <span class="font-medium">{{ t('budget.modeCustom') }}</span>
+                <span
+                  v-if="budgetForm.mode === 'custom'"
+                  class="w-2 h-2 rounded-full"
+                  :style="{ backgroundColor: 'var(--vc-brand)' }"
+                />
+              </div>
+              <div class="text-[11px]" :style="{ color: 'var(--vc-fg-muted)' }">
+                {{ t('budget.modeCustomDesc') }}
+              </div>
+            </button>
+          </div>
+
+          <div
+            v-if="budgetForm.mode === 'custom'"
+            class="rounded-md border p-2.5 space-y-2.5"
+            :style="{ borderColor: 'var(--vc-border)', backgroundColor: 'var(--vc-bg-elevated)' }"
+          >
+            <label class="block space-y-1">
+              <span class="opacity-80">{{ t('budget.maxTurnsLabel') }}</span>
+              <input
+                v-model.number="budgetForm.maxTurns"
+                type="number"
+                min="0"
+                step="10"
+                class="w-full px-2 py-1.5 rounded border font-mono text-[11px] outline-none"
+                :style="{ backgroundColor: 'var(--vc-bg-input)', borderColor: 'var(--vc-border)' }"
+                :placeholder="t('budget.maxTurnsPlaceholder')"
+              />
+            </label>
+
+            <label class="block space-y-1">
+              <span class="opacity-80">{{ t('budget.maxTokensLabel') }}</span>
+              <input
+                v-model.number="budgetForm.maxTokenBudget"
+                type="number"
+                min="0"
+                step="10000"
+                class="w-full px-2 py-1.5 rounded border font-mono text-[11px] outline-none"
+                :style="{ backgroundColor: 'var(--vc-bg-input)', borderColor: 'var(--vc-border)' }"
+                :placeholder="t('budget.maxTokensPlaceholder')"
+              />
+            </label>
+          </div>
+
+          <label class="block space-y-1">
+            <span class="font-medium">{{ t('budget.loopThresholdLabel') }}</span>
+            <input
+              v-model.number="budgetForm.loopBreakerThreshold"
+              type="number"
+              min="3"
+              max="10"
+              class="w-full px-2 py-1.5 rounded border font-mono text-[11px] outline-none"
+              :style="{ backgroundColor: 'var(--vc-bg-input)', borderColor: 'var(--vc-border)' }"
+            />
+            <p class="text-[11px] opacity-70 leading-relaxed">
+              {{ t('budget.loopThresholdHint') }}
+            </p>
+          </label>
+
+          <button
+            type="button"
+            class="w-full py-1.5 rounded-md font-medium cursor-pointer flex items-center justify-center gap-1.5 transition-opacity hover:opacity-90"
+            :style="{ backgroundColor: 'var(--vc-brand)', color: '#ffffff' }"
+            :disabled="savingBudget"
+            @click="saveBudget"
+          >
+            <Check v-if="budgetSavedToast" class="w-3.5 h-3.5" />
+            <span>{{ budgetSavedToast ? t('budget.btnSaved') : t('budget.btnSave') }}</span>
+          </button>
+        </div>
       </template>
 
       <!-- Security Tab -->

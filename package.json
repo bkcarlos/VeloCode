@@ -131,10 +131,37 @@
           ],
           "description": "Glob-like patterns for sensitive files that trigger inline confirmation before writing or editing."
         },
+        "velocode.executionBudgetMode": {
+          "type": "string",
+          "enum": [
+            "unlimited",
+            "custom"
+          ],
+          "enumDescriptions": [
+            "Unlimited (Default): No hard step or token limit per prompt; protected by smart loop breaker.",
+            "Custom: Enforce custom max tool steps and/or token budget per prompt."
+          ],
+          "default": "unlimited",
+          "description": "Execution budget mode for a single prompt turn. Defaults to 'unlimited'."
+        },
         "velocode.maxTurns": {
           "type": "number",
-          "default": 50,
-          "description": "Maximum agent turns per prompt."
+          "default": 0,
+          "minimum": 0,
+          "description": "Maximum agent tool-calling steps per prompt when executionBudgetMode is 'custom'. 0 means unlimited."
+        },
+        "velocode.maxTokenBudget": {
+          "type": "number",
+          "default": 0,
+          "minimum": 0,
+          "description": "Maximum cumulative tokens (input + output) per prompt when executionBudgetMode is 'custom'. 0 means unlimited."
+        },
+        "velocode.loopBreakerThreshold": {
+          "type": "number",
+          "default": 4,
+          "minimum": 3,
+          "maximum": 10,
+          "description": "Consecutive identical tool calls or repeated identical errors before the circuit breaker pauses execution (3–5 recommended)."
         },
         "velocode.enableDebugLogs": {
           "type": "boolean",

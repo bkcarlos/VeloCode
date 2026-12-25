@@ -1,18 +1,25 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 import {
+  AlertTriangle,
   ArrowDown,
   Check,
   ChevronDown,
   ChevronRight,
   Copy,
+  Layers,
+  Loader2,
+  Play,
+  Settings2,
   Sparkles,
 } from 'lucide-vue-next';
-import { DEFAULT_SECURITY_POLICY } from '@shared/defaults';
+import { DEFAULT_EXECUTION_BUDGET, DEFAULT_SECURITY_POLICY } from '@shared/defaults';
 import type {
   ApprovalDecision,
   AttachedContext,
   ChatMessage,
+  CompactionNotice,
+  ExecutionBudgetConfig,
   FileChangeRecord,
   IdeContextState,
   Locale,
@@ -33,12 +40,12 @@ import ToolCallCard from './components/ToolCallCard.vue';
 import ToolGroupRow from './components/ToolGroupRow.vue';
 import TopBar from './components/TopBar.vue';
 
-const EXPLORATION_TOOLS = new Set(['Read', 'Glob', 'Grep']);
 const { locale, setLocale, t } = useI18n();
 
 const profiles = ref<ModelProfilePublic[]>([]);
 const activeProfileId = ref<string | null>(null);
 const securityPolicy = ref<SecurityPolicyConfig>({ ...DEFAULT_SECURITY_POLICY });
+const executionBudget = ref<ExecutionBudgetConfig>({ ...DEFAULT_EXECUTION_BUDGET });
 const ideContext = ref<IdeContextState>({ diagnostics: [] });
 const sessions = ref<SessionSummary[]>([]);
 const activeSession = ref<SessionDetail>({
@@ -51,9 +58,12 @@ const activeSession = ref<SessionDetail>({
   messages: [],
 });
 const isRunning = ref(false);
+const isCompacting = ref(false);
 const settingsOpen = ref(false);
+const settingsInitialTab = ref<'profiles' | 'execution' | 'security'>('profiles');
 const errorBanner = ref<string | null>(null);
 const expandedThinking = ref<Record<string, boolean>>({});
+const expandedCompactions = ref<Record<string, boolean>>({});
 const copiedMsgId = ref<string | null>(null);
 const showScrollToBottom = ref(false);
 
@@ -262,11 +272,9 @@ function findMatchingFileChange(
   });
 }
 
-function isGroupableExplorationTool(tool: ToolCallState): boolean {
-  return (
-    EXPLORATION_TOOLS.has(tool.toolName) &&
-    (tool.status === 'completed' || tool.status === 'running')
-  );
+function isGroupableTrajectoryTool(tool: ToolCallState): boolean {
+  // Keep awaiting-approval tools standalone so inline confirmation cards are never hidden inside a collapsed trajectory.
+  return tool.status !== 'awaiting-approval';
 }
 
 function buildRenderBlocks(msg: ChatMessage): RenderBlock[] {
@@ -312,7 +320,7 @@ function buildRenderBlocks(msg: ChatMessage): RenderBlock[] {
     if (seg.type === 'tool') {
       const tool = toolById.get(seg.toolUseId);
       if (!tool) return;
-      if (isGroupableExplorationTool(tool)) {
+      if (isGroupableTrajectoryTool(tool)) {
         pendingGroup.push(tool);
       } else {
         flushGroup();
@@ -391,8 +399,31 @@ function formatElapsed(createdAt: number): string {
 }
 
 function formatTokens(n?: number): string {
-  if (!n) return '';
+  if (!n) return '0';
   return n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n);
+}
+
+function formatCompactionTitle(notice: CompactionNotice): string {
+  if (notice.level === 'L1') return t('compact.levelL1');
+  if (notice.level === 'L2') return t('compact.levelL2');
+  return t('compact.levelManual');
+}
+
+function formatCompactionDelta(notice: CompactionNotice): string {
+  const savedPct =
+    notice.beforeTokens > 0
+      ? Math.max(0, Math.round(((notice.beforeTokens - notice.afterTokens) / notice.beforeTokens) * 100))
+      : 0;
+  return t('compact.tokensDelta', {
+    before: formatTokens(notice.beforeTokens),
+    after: formatTokens(notice.afterTokens),
+    saved: savedPct,
+  });
+}
+
+function openSettingsTab(tab: 'profiles' | 'execution' | 'security' = 'profiles'): void {
+  settingsInitialTab.value = tab;
+  settingsOpen.value = true;
 }
 
 async function copyMessageContent(msg: ChatMessage): Promise<void> {
@@ -531,6 +562,7 @@ onMounted(async () => {
         if (msg) {
           msg.isStreaming = false;
           msg.usage = evt.payload.usage;
+          msg.pauseNotice = evt.payload.pauseNotice;
           if (evt.payload.error) {
             showError(evt.payload.error);
           }
@@ -538,6 +570,27 @@ onMounted(async () => {
         scrollToBottomIfNear();
         break;
       }
+      case 'event:contextCompacted': {
+        if (evt.payload.systemMessage) {
+          const exists = activeSession.value.messages.some(
+            (m) => m.id === evt.payload.systemMessage!.id,
+          );
+          if (!exists) {
+            activeSession.value.messages.push(evt.payload.systemMessage);
+          }
+          scrollToBottomIfNear(true);
+        } else if (evt.payload.messageId) {
+          const msg = activeSession.value.messages.find((m) => m.id === evt.payload.messageId);
+          if (msg) {
+            if (!msg.compactions) msg.compactions = [];
+            msg.compactions.push(evt.payload.notice);
+          }
+        }
+        break;
+      }
+      case 'event:budgetUpdated':
+        executionBudget.value = evt.payload;
+        break;
       case 'event:sessionsUpdated':
         sessions.value = evt.payload.sessions;
         break;
@@ -549,7 +602,7 @@ onMounted(async () => {
         setLocale(evt.payload.locale);
         break;
       case 'event:openSettings':
-        settingsOpen.value = true;
+        openSettingsTab('profiles');
         break;
       case 'event:attachSelection':
         composerRef.value?.focusAndAttachSelection();
@@ -563,6 +616,7 @@ onMounted(async () => {
     profiles.value = state.profiles;
     activeProfileId.value = state.activeProfileId;
     securityPolicy.value = state.securityPolicy;
+    executionBudget.value = state.executionBudget ?? { ...DEFAULT_EXECUTION_BUDGET };
     ideContext.value = state.ideContext;
     sessions.value = state.sessions;
     activeSession.value = state.activeSession;
@@ -680,8 +734,32 @@ async function handleUpdateLocale(nextLocale: Locale): Promise<void> {
   }
 }
 
-async function handleSlashCommand(cmd: string): Promise<void> {
+async function handleCompact(focus?: string): Promise<void> {
+  if (isRunning.value || isCompacting.value) return;
+  isCompacting.value = true;
+  errorBanner.value = null;
+  try {
+    const res = await rpc('chat:compact', focus ? { focus } : undefined, 60_000);
+    if (!res.compacted) {
+      showError(res.message || t('compact.nothingToCompact'));
+    }
+  } catch (err) {
+    showError(err instanceof Error ? err.message : String(err));
+  } finally {
+    isCompacting.value = false;
+  }
+}
+
+async function handleContinuePaused(): Promise<void> {
+  if (isRunning.value || !hasActiveProfile.value) return;
+  await handleSend(t('pause.continuePrompt'), {});
+}
+
+async function handleSlashCommand(cmd: string, arg?: string): Promise<void> {
   switch (cmd) {
+    case 'compact':
+      await handleCompact(arg);
+      break;
     case 'new':
     case 'clear':
       if (!isRunning.value) {
@@ -694,7 +772,7 @@ async function handleSlashCommand(cmd: string): Promise<void> {
       }
       break;
     case 'settings':
-      settingsOpen.value = true;
+      openSettingsTab('profiles');
       break;
     case 'mode':
       await handleToggleApprovalMode();
@@ -720,6 +798,20 @@ async function handleSlashCommand(cmd: string): Promise<void> {
       @delete-session="handleDeleteSession"
       @open-settings="settingsOpen = true"
     />
+
+    <!-- Compacting Status Banner -->
+    <div
+      v-if="isCompacting"
+      class="px-3 py-1.5 text-xs border-b flex items-center gap-2 shrink-0"
+      :style="{
+        backgroundColor: 'var(--vc-brand-soft)',
+        borderColor: 'var(--vc-brand-border)',
+        color: 'var(--vc-fg)',
+      }"
+    >
+      <Loader2 class="w-3.5 h-3.5 animate-spin shrink-0" :style="{ color: 'var(--vc-brand)' }" />
+      <span>{{ t('compact.running') }}</span>
+    </div>
 
     <!-- Error Toast Banner -->
     <div
@@ -857,6 +949,55 @@ async function handleSlashCommand(cmd: string): Promise<void> {
           </div>
         </div>
 
+        <!-- System Compaction Notice -->
+        <div
+          v-else-if="msg.role === 'system'"
+          class="rounded-lg border px-3 py-2 text-xs space-y-1.5"
+          :style="{
+            borderColor: 'var(--vc-border)',
+            backgroundColor: 'var(--vc-bg-subtle)',
+          }"
+        >
+          <template v-if="msg.compactions && msg.compactions.length > 0">
+            <div
+              v-for="(comp, cIdx) in msg.compactions"
+              :key="`${msg.id}:c:${cIdx}`"
+              class="space-y-1.5"
+            >
+              <div class="flex items-center justify-between gap-2">
+                <div class="flex items-center gap-1.5 min-w-0">
+                  <Layers class="w-3.5 h-3.5 shrink-0" :style="{ color: 'var(--vc-brand)' }" />
+                  <span class="font-medium truncate">{{ formatCompactionTitle(comp) }}</span>
+                  <span class="font-mono text-[11px]" :style="{ color: 'var(--vc-fg-muted)' }">
+                    {{ formatCompactionDelta(comp) }}
+                  </span>
+                </div>
+                <button
+                  v-if="comp.summaryPreview"
+                  type="button"
+                  class="text-[10.5px] shrink-0 cursor-pointer hover:underline"
+                  :style="{ color: 'var(--vc-link)' }"
+                  @click="expandedCompactions[`${msg.id}:${cIdx}`] = !expandedCompactions[`${msg.id}:${cIdx}`]"
+                >
+                  {{
+                    expandedCompactions[`${msg.id}:${cIdx}`]
+                      ? t('compact.hideSummary')
+                      : t('compact.viewSummary')
+                  }}
+                </button>
+              </div>
+              <pre
+                v-if="comp.summaryPreview && expandedCompactions[`${msg.id}:${cIdx}`]"
+                class="p-2 rounded-md font-mono text-[11px] whitespace-pre-wrap leading-relaxed max-h-48 overflow-y-auto"
+                :style="{ backgroundColor: 'var(--vc-code-bg)', color: 'var(--vc-fg-muted)' }"
+              >{{ comp.summaryPreview }}</pre>
+            </div>
+          </template>
+          <div v-else class="text-[11.5px]" :style="{ color: 'var(--vc-fg-muted)' }">
+            {{ msg.content }}
+          </div>
+        </div>
+
         <!-- Assistant Turn (Interleaved Chronological Timeline) -->
         <div v-else class="group/assistant space-y-2.5">
           <template v-for="block in buildRenderBlocks(msg)" :key="block.key">
@@ -894,15 +1035,17 @@ async function handleSlashCommand(cmd: string): Promise<void> {
               </div>
             </div>
 
-            <!-- Grouped Exploration Tools (Claude Code "Explored N files, M searches") -->
+            <!-- Compact Multi-Step Execution Trajectory (Read/Glob/Grep/Bash/Edit mixed) -->
             <ToolGroupRow
               v-else-if="block.kind === 'toolGroup'"
               :tools="block.tools"
+              :file-changes="msg.fileChanges"
+              :now-tick="nowTick"
               @respond-approval="handleRespondApproval"
               @open-diff="handleOpenDiff"
             />
 
-            <!-- Single Tool Call Row (Edit/Write/Bash/Single Read) -->
+            <!-- Single Tool Call Row (Edit/Write/Bash/Single Read/Approval Card) -->
             <ToolCallCard
               v-else-if="block.kind === 'tool'"
               :tool="block.tool"
@@ -916,6 +1059,128 @@ async function handleSlashCommand(cmd: string): Promise<void> {
               <MarkdownView :content="block.text" />
             </div>
           </template>
+
+          <!-- Auto-Compaction Inline Notices (L1 / L2 Keep-Alive) -->
+          <div
+            v-if="msg.compactions && msg.compactions.length > 0"
+            class="space-y-1"
+          >
+            <div
+              v-for="(comp, cIdx) in msg.compactions"
+              :key="`${msg.id}:ac:${cIdx}`"
+              class="rounded-md border px-2.5 py-1.5 text-[11px] space-y-1"
+              :style="{
+                borderColor: 'var(--vc-border-subtle)',
+                backgroundColor: 'var(--vc-bg-subtle)',
+                color: 'var(--vc-fg-muted)',
+              }"
+            >
+              <div class="flex items-center justify-between gap-2">
+                <div class="flex items-center gap-1.5 min-w-0">
+                  <Layers class="w-3 h-3 shrink-0" :style="{ color: 'var(--vc-brand)' }" />
+                  <span class="font-medium" :style="{ color: 'var(--vc-fg)' }">
+                    {{ formatCompactionTitle(comp) }}
+                  </span>
+                  <span class="font-mono truncate">{{ formatCompactionDelta(comp) }}</span>
+                </div>
+                <button
+                  v-if="comp.summaryPreview"
+                  type="button"
+                  class="text-[10.5px] shrink-0 cursor-pointer hover:underline"
+                  :style="{ color: 'var(--vc-link)' }"
+                  @click="expandedCompactions[`${msg.id}:ac:${cIdx}`] = !expandedCompactions[`${msg.id}:ac:${cIdx}`]"
+                >
+                  {{
+                    expandedCompactions[`${msg.id}:ac:${cIdx}`]
+                      ? t('compact.hideSummary')
+                      : t('compact.viewSummary')
+                  }}
+                </button>
+              </div>
+              <pre
+                v-if="comp.summaryPreview && expandedCompactions[`${msg.id}:ac:${cIdx}`]"
+                class="p-2 rounded font-mono text-[10.5px] whitespace-pre-wrap leading-relaxed max-h-40 overflow-y-auto"
+                :style="{ backgroundColor: 'var(--vc-code-bg)', color: 'var(--vc-fg-muted)' }"
+              >{{ comp.summaryPreview }}</pre>
+            </div>
+          </div>
+
+          <!-- Pause / Circuit-Breaker / Budget Intervention Banner -->
+          <div
+            v-if="msg.pauseNotice"
+            class="rounded-lg border px-3 py-2.5 text-xs space-y-2"
+            :style="{
+              borderColor: 'var(--vc-warn)',
+              backgroundColor: 'var(--vc-warn-soft)',
+            }"
+          >
+            <div class="flex items-start gap-2">
+              <AlertTriangle
+                class="w-4 h-4 shrink-0 mt-0.5"
+                :style="{ color: 'var(--vc-warn)' }"
+              />
+              <div class="min-w-0 flex-1 space-y-1">
+                <div class="font-semibold" :style="{ color: 'var(--vc-fg)' }">
+                  {{
+                    msg.pauseNotice.kind === 'loop-breaker'
+                      ? t('pause.loopTitle')
+                      : msg.pauseNotice.kind === 'budget-turns'
+                        ? t('pause.budgetTurnsTitle')
+                        : t('pause.budgetTokensTitle')
+                  }}
+                </div>
+                <div class="text-[11.5px] leading-snug" :style="{ color: 'var(--vc-fg)' }">
+                  {{ msg.pauseNotice.reason }}
+                </div>
+                <div
+                  v-if="msg.pauseNotice.detail"
+                  class="font-mono text-[10.5px] px-2 py-1 rounded break-words"
+                  :style="{ backgroundColor: 'var(--vc-code-bg)', color: 'var(--vc-fg-muted)' }"
+                >
+                  {{ msg.pauseNotice.detail }}
+                </div>
+                <div class="text-[11px]" :style="{ color: 'var(--vc-fg-muted)' }">
+                  {{
+                    msg.pauseNotice.kind === 'loop-breaker'
+                      ? t('pause.loopHint')
+                      : t('pause.budgetHint')
+                  }}
+                </div>
+              </div>
+            </div>
+
+            <div class="flex flex-wrap items-center gap-1.5 pl-6">
+              <button
+                v-if="msg.pauseNotice.kind !== 'loop-breaker'"
+                type="button"
+                class="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-medium cursor-pointer transition-opacity hover:opacity-90 disabled:opacity-40"
+                :style="{ backgroundColor: 'var(--vc-brand)', color: '#ffffff' }"
+                :disabled="isRunning || !hasActiveProfile"
+                @click="handleContinuePaused"
+              >
+                <Play class="w-3 h-3" />
+                <span>{{ t('pause.continueBtn') }}</span>
+              </button>
+              <button
+                v-else
+                type="button"
+                class="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-medium cursor-pointer transition-opacity hover:opacity-90"
+                :style="{ backgroundColor: 'var(--vc-brand)', color: '#ffffff' }"
+                @click="composerRef?.focusInput()"
+              >
+                <span>{{ t('pause.guideBtn') }}</span>
+              </button>
+              <button
+                type="button"
+                class="inline-flex items-center gap-1 px-2 py-1 rounded-md border text-[11px] vc-hover cursor-pointer"
+                :style="{ borderColor: 'var(--vc-border)', color: 'var(--vc-fg)' }"
+                @click="openSettingsTab('execution')"
+              >
+                <Settings2 class="w-3 h-3" />
+                <span>{{ t('pause.settingsBtn') }}</span>
+              </button>
+            </div>
+          </div>
 
           <!-- Live Streaming Activity Indicator (Claude Code Working Line) -->
           <div
@@ -1019,10 +1284,12 @@ async function handleSlashCommand(cmd: string): Promise<void> {
 
     <SettingsDrawer
       :open="settingsOpen"
+      :initial-tab="settingsInitialTab"
       :locale="locale"
       :profiles="profiles"
       :active-profile-id="activeProfileId"
       :security-policy="securityPolicy"
+      :execution-budget="executionBudget"
       @close="settingsOpen = false"
       @locale-change="handleUpdateLocale"
       @profiles-updated="
@@ -1032,6 +1299,7 @@ async function handleSlashCommand(cmd: string): Promise<void> {
         }
       "
       @policy-updated="(pol) => (securityPolicy = pol)"
+      @budget-updated="(b) => (executionBudget = b)"
     />
   </div>
 </template>

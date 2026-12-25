@@ -3,6 +3,8 @@ import type {
   AttachedContext,
   BootstrapState,
   ChatMessage,
+  CompactionNotice,
+  ExecutionBudgetConfig,
   FileChangeRecord,
   IdeContextState,
   Locale,
@@ -15,6 +17,7 @@ import type {
   SessionSummary,
   TokenUsageSummary,
   ToolCallState,
+  TurnPauseNotice,
 } from './types.js';
 
 export interface RpcMethodMap {
@@ -24,6 +27,15 @@ export interface RpcMethodMap {
     result: { started: boolean; turnId: string };
   };
   'chat:abort': { params: undefined; result: { aborted: boolean } };
+  'chat:compact': {
+    params: { focus?: string } | undefined;
+    result: {
+      compacted: boolean;
+      message: string;
+      notice?: CompactionNotice;
+      systemMessage?: ChatMessage;
+    };
+  };
   'approval:respond': {
     params: { requestId: string; decision: ApprovalDecision };
     result: { accepted: boolean };
@@ -78,6 +90,10 @@ export interface RpcMethodMap {
   'policy:update': {
     params: Partial<SecurityPolicyConfig>;
     result: SecurityPolicyConfig;
+  };
+  'budget:update': {
+    params: Partial<ExecutionBudgetConfig>;
+    result: ExecutionBudgetConfig;
   };
   'locale:update': {
     params: { locale: Locale };
@@ -136,7 +152,24 @@ export type ExtensionEventMessage =
   | { kind: 'event:approvalRequest'; payload: { messageId: string; approval: PendingApproval } }
   | { kind: 'event:fileChange'; payload: { messageId: string; change: FileChangeRecord } }
   | { kind: 'event:checkpointReady'; payload: { messageId: string; checkpointUuid: string } }
-  | { kind: 'event:assistantDone'; payload: { messageId: string; usage?: TokenUsageSummary; error?: string } }
+  | {
+      kind: 'event:assistantDone';
+      payload: {
+        messageId: string;
+        usage?: TokenUsageSummary;
+        error?: string;
+        pauseNotice?: TurnPauseNotice;
+      };
+    }
+  | {
+      kind: 'event:contextCompacted';
+      payload: {
+        messageId?: string;
+        notice: CompactionNotice;
+        systemMessage?: ChatMessage;
+      };
+    }
+  | { kind: 'event:budgetUpdated'; payload: ExecutionBudgetConfig }
   | { kind: 'event:sessionsUpdated'; payload: { sessions: SessionSummary[]; activeSessionId: string } }
   | { kind: 'event:profilesUpdated'; payload: { profiles: ModelProfilePublic[]; activeProfileId: string | null } }
   | { kind: 'event:localeUpdated'; payload: { locale: Locale } }

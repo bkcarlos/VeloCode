@@ -37,7 +37,7 @@ const emit = defineEmits<{
   send: [text: string, context: AttachedContext];
   abort: [];
   toggleApprovalMode: [];
-  slashCommand: [cmd: string];
+  slashCommand: [cmd: string, arg?: string];
   profilesUpdated: [profiles: ModelProfilePublic[], activeProfileId: string | null];
   openSettings: [];
 }>();
@@ -49,6 +49,7 @@ interface SlashCommandItem {
 }
 
 const slashCommands = computed<SlashCommandItem[]>(() => [
+  { cmd: 'compact', label: '/compact', desc: t('composer.slashCompactDesc') },
   { cmd: 'new', label: '/new', desc: t('composer.slashNewDesc') },
   { cmd: 'fork', label: '/fork', desc: t('composer.slashForkDesc') },
   { cmd: 'mode', label: '/mode', desc: t('composer.slashModeDesc') },
@@ -101,12 +102,16 @@ watch(
   },
 );
 
+function focusInput(): void {
+  textareaRef.value?.focus();
+}
+
 function focusAndAttachSelection(): void {
   includeSelection.value = Boolean(props.ideContext.selection);
   textareaRef.value?.focus();
 }
 
-defineExpose({ focusAndAttachSelection });
+defineExpose({ focusAndAttachSelection, focusInput });
 
 function autoResize(): void {
   const el = textareaRef.value;
@@ -200,18 +205,28 @@ function submit(): void {
   const text = draft.value.trim();
   if (!text) return;
 
-  // Direct slash command execution on Enter
+  // Direct slash command execution on Enter (supports optional arguments like `/compact focus on auth`)
   if (text.startsWith('/')) {
-    const cmdName = text.slice(1).trim().toLowerCase();
-    const matched = slashCommands.value.find(
-      (c) =>
-        c.cmd === cmdName ||
-        (cmdName === 'clear' && c.cmd === 'new') ||
-        (cmdName === 'language' && c.cmd === 'lang'),
-    );
-    if (matched) {
-      selectSlashCommand(matched);
-      return;
+    const match = text.match(/^\/([a-zA-Z]+)(?:\s+([\s\S]+))?$/);
+    if (match) {
+      const cmdName = match[1].toLowerCase();
+      const cmdArg = match[2]?.trim() || undefined;
+      const matched = slashCommands.value.find(
+        (c) =>
+          c.cmd === cmdName ||
+          (cmdName === 'clear' && c.cmd === 'new') ||
+          (cmdName === 'language' && c.cmd === 'lang'),
+      );
+      if (matched) {
+        draft.value = '';
+        showSlashMenu.value = false;
+        emit('slashCommand', matched.cmd, cmdArg);
+        void nextTick(() => {
+          autoResize();
+          textareaRef.value?.focus();
+        });
+        return;
+      }
     }
   }
 

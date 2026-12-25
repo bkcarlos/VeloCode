@@ -47,6 +47,37 @@ export interface SaveProfileInput {
 
 export type ApprovalMode = 'silent-safe' | 'strict-confirm';
 
+export type BudgetMode = 'unlimited' | 'custom';
+
+export interface ExecutionBudgetConfig {
+  mode: BudgetMode;
+  /** Max tool steps / turns per prompt when mode === 'custom' (0 = unlimited) */
+  maxTurns: number;
+  /** Max cumulative tokens (input + output) per prompt when mode === 'custom' (0 = unlimited) */
+  maxTokenBudget: number;
+  /** Consecutive identical calls or repeated errors before circuit breaker pauses (3-10, default 4) */
+  loopBreakerThreshold: number;
+}
+
+export interface TurnPauseNotice {
+  kind: 'loop-breaker' | 'budget-turns' | 'budget-tokens';
+  reason: string;
+  detail?: string;
+  toolName?: string;
+  repeatCount?: number;
+  turnsUsed?: number;
+  tokensUsed?: number;
+}
+
+export interface CompactionNotice {
+  level: 'L1' | 'L2' | 'manual';
+  beforeTokens: number;
+  afterTokens: number;
+  compactedMessagesCount: number;
+  summaryPreview?: string;
+  timestamp: number;
+}
+
 export interface SecurityPolicyConfig {
   approvalMode: ApprovalMode;
   customDenyPatterns: string[];
@@ -131,6 +162,9 @@ export interface TokenUsageSummary {
   outputTokens?: number;
   totalCostUsd?: number;
   durationMs?: number;
+  contextTokens?: number;
+  contextWindow?: number;
+  toolCallCount?: number;
 }
 
 export type MessageSegment =
@@ -163,6 +197,8 @@ export interface ChatMessage {
   createdAt: number;
   attachedContextLabel?: string[];
   usage?: TokenUsageSummary;
+  pauseNotice?: TurnPauseNotice;
+  compactions?: CompactionNotice[];
   isStreaming?: boolean;
 }
 
@@ -188,6 +224,7 @@ export interface BootstrapState {
   profiles: ModelProfilePublic[];
   activeProfileId: string | null;
   securityPolicy: SecurityPolicyConfig;
+  executionBudget: ExecutionBudgetConfig;
   ideContext: IdeContextState;
   sessions: SessionSummary[];
   activeSession: SessionDetail;

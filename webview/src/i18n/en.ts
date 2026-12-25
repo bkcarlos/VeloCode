@@ -88,12 +88,42 @@ export const en = {
   // ToolGroupRow
   'toolGroup.exploringTarget': 'Exploring {target} ({count})',
   'toolGroup.exploringGeneric': 'Exploring codebase ({count})',
+  'toolGroup.runningStep': 'Step {step} · {verb} {target}',
+  'toolGroup.runningStepNoTarget': 'Step {step} · {verb}',
+  'toolGroup.stepsBadge': '{count} steps',
+  'toolGroup.failedBadge': '{count} failed',
   'toolGroup.readOne': 'Read 1 file',
   'toolGroup.readMany': 'Read {count} files',
   'toolGroup.searchOne': '1 search',
   'toolGroup.searchMany': '{count} searches',
+  'toolGroup.editOne': '1 edit',
+  'toolGroup.editMany': '{count} edits',
+  'toolGroup.cmdOne': '1 command',
+  'toolGroup.cmdMany': '{count} commands',
+  'toolGroup.otherMany': '{count} actions',
   'toolGroup.exploredJoin': ', ',
-  'toolGroup.exploredFallback': 'Explored {count} items',
+  'toolGroup.exploredFallback': 'Executed {count} steps',
+  'toolGroup.showEarlier': 'Show {count} earlier steps',
+
+  // Pause & Compaction
+  'pause.loopTitle': 'Paused — Loop / Repeated Error Detected',
+  'pause.budgetTurnsTitle': 'Paused — Custom Step Budget Reached',
+  'pause.budgetTokensTitle': 'Paused — Custom Token Budget Reached',
+  'pause.loopHint': 'Provide guidance or adjust instructions below, then send to continue.',
+  'pause.budgetHint': 'Click Continue to run another batch, or switch back to Unlimited in Settings.',
+  'pause.continueBtn': 'Continue',
+  'pause.continuePrompt': 'Please continue from where you paused.',
+  'pause.guideBtn': 'Type guidance',
+  'pause.settingsBtn': 'Budget settings',
+  'compact.levelL1': 'Auto-pruned (L1)',
+  'compact.levelL2': 'Auto-summarized (L2)',
+  'compact.levelManual': 'Context compacted',
+  'compact.tokensDelta': '{before} → {after} tokens ({saved}% saved)',
+  'compact.messagesCount': '{count} msgs summarized',
+  'compact.viewSummary': 'View semantic summary',
+  'compact.hideSummary': 'Hide summary',
+  'compact.running': 'Compacting conversation context…',
+  'compact.nothingToCompact': 'Conversation is already compact.',
 
   // ChangedFilesBar
   'changes.fileChangedOne': '1 file changed',
@@ -107,6 +137,7 @@ export const en = {
   'composer.placeholderReady': 'Ask anything, @ to mention files, / for commands…',
   'composer.placeholderNoProfile': 'Configure an API Key or select an available model first…',
   'composer.slashHeader': 'Slash commands',
+  'composer.slashCompactDesc': 'Summarize & compact conversation context (/compact [focus])',
   'composer.slashNewDesc': 'Start a new conversation',
   'composer.slashForkDesc': 'Fork current conversation',
   'composer.slashModeDesc': 'Toggle permission mode (Auto-accept / Ask before edits)',
@@ -143,6 +174,7 @@ export const en = {
   'settings.title': 'VeloCode Settings',
   'settings.languageLabel': 'Language',
   'settings.tabProfiles': 'Models & API',
+  'settings.tabExecution': 'Execution',
   'settings.tabSecurity': 'Approval Rules',
   'settings.savedProfilesTitle': 'Saved Profiles (Keys stored in SecretStorage)',
   'settings.noProfiles':
@@ -197,6 +229,25 @@ export const en = {
   'security.sensitiveFilesLabel': 'Sensitive File Glob Patterns (one per line, confirm before edit)',
   'security.btnSaved': 'Policy Saved',
   'security.btnSave': 'Save Security Policy',
+
+  // Execution Budget Tab
+  'budget.introTitle': 'Execution Limits & Smart Safeguards',
+  'budget.introDesc':
+    'By default VeloCode runs without a hard tool-step cap so long refactors and debugging finish end-to-end, while the smart loop breaker and tiered auto-compaction keep runs safe and alive.',
+  'budget.modeLabel': 'Per-Turn Execution Budget',
+  'budget.modeUnlimited': 'Unlimited (Default)',
+  'budget.modeUnlimitedDesc': 'No fixed step or token cap per prompt; guarded by loop breaker & auto-compaction.',
+  'budget.modeCustom': 'Custom Budget',
+  'budget.modeCustomDesc': 'Pause automatically when custom step or token thresholds are reached.',
+  'budget.maxTurnsLabel': 'Max Tool Steps per Prompt (0 = unlimited)',
+  'budget.maxTurnsPlaceholder': 'e.g. 50 or 100 (0 = unlimited)',
+  'budget.maxTokensLabel': 'Max Token Budget per Prompt (0 = unlimited)',
+  'budget.maxTokensPlaceholder': 'e.g. 200000 (0 = unlimited)',
+  'budget.loopThresholdLabel': 'Smart Loop Breaker Threshold (3–10 repeats)',
+  'budget.loopThresholdHint':
+    'Automatically pauses after this many consecutive identical tool calls or repeated identical errors without progress (3–5 recommended).',
+  'budget.btnSave': 'Save Execution Settings',
+  'budget.btnSaved': 'Execution Settings Saved',
 } as const;
 
 export type MessageKey = keyof typeof en;
