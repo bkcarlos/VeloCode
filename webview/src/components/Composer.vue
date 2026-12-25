@@ -2,14 +2,18 @@
 import { computed, nextTick, ref, watch } from 'vue';
 import {
   AlertTriangle,
+  ArrowUp,
   AtSign,
   Code2,
   FileText,
-  Send,
+  Shield,
+  ShieldCheck,
+  Slash,
   Square,
   X,
 } from 'lucide-vue-next';
 import type {
+  ApprovalMode,
   AttachedContext,
   IdeContextState,
   ModelProfilePublic,
@@ -21,6 +25,7 @@ const props = defineProps<{
   ideContext: IdeContextState;
   profiles: ModelProfilePublic[];
   activeProfileId: string | null;
+  approvalMode: ApprovalMode;
   isRunning: boolean;
   hasActiveProfile: boolean;
 }>();
@@ -28,9 +33,24 @@ const props = defineProps<{
 const emit = defineEmits<{
   send: [text: string, context: AttachedContext];
   abort: [];
+  toggleApprovalMode: [];
+  slashCommand: [cmd: string];
   profilesUpdated: [profiles: ModelProfilePublic[], activeProfileId: string | null];
   openSettings: [];
 }>();
+
+interface SlashCommandItem {
+  cmd: string;
+  label: string;
+  desc: string;
+}
+
+const SLASH_COMMANDS: SlashCommandItem[] = [
+  { cmd: 'new', label: '/new', desc: '开启新对话' },
+  { cmd: 'fork', label: '/fork', desc: '从当前会话创建分支' },
+  { cmd: 'mode', label: '/mode', desc: '切换权限审批模式（免打扰 / 修改前询问）' },
+  { cmd: 'settings', label: '/settings', desc: '打开模型与安全策略设置' },
+];
 
 const draft = ref('');
 const textareaRef = ref<HTMLTextAreaElement | null>(null);
@@ -41,12 +61,32 @@ const extraFiles = ref<string[]>([]);
 
 // @ File Picker state
 const showFilePicker = ref(false);
-const fileQuery = ref('');
 const fileCandidates = ref<string[]>([]);
 const activeCandidateIdx = ref(0);
 
+// / Slash Command Menu state
+const showSlashMenu = ref(false);
+const slashQuery = ref('');
+const activeSlashIdx = ref(0);
+
+const filteredSlashCommands = computed(() => {
+  const q = slashQuery.value.trim().toLowerCase();
+  if (!q) return SLASH_COMMANDS;
+  return SLASH_COMMANDS.filter(
+    (c) => c.cmd.includes(q) || c.desc.toLowerCase().includes(q),
+  );
+});
+
 const errorCount = computed(
   () => props.ideContext.diagnostics.filter((d) => d.severity === 'error').length,
+);
+
+const hasAnyContextChips = computed(
+  () =>
+    Boolean(props.ideContext.activeFile) ||
+    Boolean(props.ideContext.selection) ||
+    props.ideContext.diagnostics.length > 0 ||
+    extraFiles.value.length > 0,
 );
 
 // Auto-toggle selection chip when user selects code in editor
@@ -68,11 +108,18 @@ function autoResize(): void {
   const el = textareaRef.value;
   if (!el) return;
   el.style.height = 'auto';
-  el.style.height = `${Math.min(el.scrollHeight, 160)}px`;
+  el.style.height = `${Math.min(el.scrollHeight, 180)}px`;
+}
+
+function splitFilePath(relPath: string): { name: string; dir: string } {
+  const clean = relPath.replace(/\\/g, '/');
+  const idx = clean.lastIndexOf('/');
+  if (idx === -1) return { name: clean, dir: '' };
+  return { name: clean.slice(idx + 1), dir: clean.slice(0, idx) };
 }
 
 async function openAtSearch(query: string): Promise<void> {
-  fileQuery.value = query;
+  showSlashMenu.value = false;
   showFilePicker.value = true;
   activeCandidateIdx.value = 0;
   try {
@@ -83,15 +130,50 @@ async function openAtSearch(query: string): Promise<void> {
   }
 }
 
+function triggerAtPicker(): void {
+  if (!draft.value.endsWith('@')) {
+    const sep = draft.value.length > 0 && !/\s$/.test(draft.value) ? ' ' : '';
+    draft.value += `${sep}@`;
+  }
+  void openAtSearch('');
+  void nextTick(() => {
+    autoResize();
+    textareaRef.value?.focus();
+  });
+}
+
 function handleInput(): void {
   autoResize();
   const text = draft.value;
-  const match = text.match(/(?:^|\s)@([^\s@]*)$/);
-  if (match) {
-    void openAtSearch(match[1]);
+
+  // Slash command detection at start of input
+  const slashMatch = text.match(/^\/([a-zA-Z]*)$/);
+  if (slashMatch) {
+    showFilePicker.value = false;
+    slashQuery.value = slashMatch[1];
+    showSlashMenu.value = true;
+    activeSlashIdx.value = 0;
+    return;
+  }
+  showSlashMenu.value = false;
+
+  // @ file mention detection
+  const atMatch = text.match(/(?:^|\s)@([^\s@]*)$/);
+  if (atMatch) {
+    void openAtSearch(atMatch[1]);
   } else {
     showFilePicker.value = false;
   }
+}
+
+function selectSlashCommand(item: SlashCommandItem): void {
+  draft.value = '';
+  showSlashMenu.value = false;
+  emit('slashCommand', item.cmd);
+  void nextTick(() => {
+    autoResize();
+    textareaRef.value?.focus();
+  });
 }
 
 function selectFileCandidate(file: string): void {
@@ -112,7 +194,19 @@ function removeExtraFile(file: string): void {
 
 function submit(): void {
   const text = draft.value.trim();
-  if (!text || props.isRunning) {
+  if (!text) return;
+
+  // Direct slash command execution on Enter
+  if (text.startsWith('/')) {
+    const cmdName = text.slice(1).trim().toLowerCase();
+    const matched = SLASH_COMMANDS.find((c) => c.cmd === cmdName || (cmdName === 'clear' && c.cmd === 'new'));
+    if (matched) {
+      selectSlashCommand(matched);
+      return;
+    }
+  }
+
+  if (props.isRunning || !props.hasActiveProfile) {
     return;
   }
   const ctx: AttachedContext = {
@@ -126,10 +220,35 @@ function submit(): void {
   extraFiles.value = [];
   includeDiagnostics.value = false;
   showFilePicker.value = false;
+  showSlashMenu.value = false;
   void nextTick(autoResize);
 }
 
 function onKeydown(e: KeyboardEvent): void {
+  if (showSlashMenu.value && filteredSlashCommands.value.length > 0) {
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      activeSlashIdx.value = (activeSlashIdx.value + 1) % filteredSlashCommands.value.length;
+      return;
+    }
+    if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      activeSlashIdx.value =
+        (activeSlashIdx.value - 1 + filteredSlashCommands.value.length) %
+        filteredSlashCommands.value.length;
+      return;
+    }
+    if (e.key === 'Enter' || e.key === 'Tab') {
+      e.preventDefault();
+      selectSlashCommand(filteredSlashCommands.value[activeSlashIdx.value]);
+      return;
+    }
+    if (e.key === 'Escape') {
+      showSlashMenu.value = false;
+      return;
+    }
+  }
+
   if (showFilePicker.value && fileCandidates.value.length > 0) {
     if (e.key === 'ArrowDown') {
       e.preventDefault();
@@ -162,156 +281,273 @@ function onKeydown(e: KeyboardEvent): void {
 
 <template>
   <div
-    class="relative border-t px-2.5 pt-2 pb-2.5 shrink-0"
-    :style="{ borderColor: 'var(--vc-border)', backgroundColor: 'var(--vc-bg)' }"
+    class="relative px-3 pt-1.5 pb-3 shrink-0"
+    :style="{ backgroundColor: 'var(--vc-bg)' }"
   >
+    <!-- / Slash Commands Popover -->
+    <div
+      v-if="showSlashMenu && filteredSlashCommands.length > 0"
+      class="absolute left-3 right-3 bottom-full mb-1.5 rounded-lg border shadow-2xl p-1 z-20"
+      :style="{ backgroundColor: 'var(--vc-bg-elevated)', borderColor: 'var(--vc-border)' }"
+    >
+      <div
+        class="px-2 py-1 text-[10px] font-medium flex items-center gap-1"
+        :style="{ color: 'var(--vc-fg-muted)' }"
+      >
+        <Slash class="w-3 h-3" />
+        <span>快捷命令</span>
+      </div>
+      <button
+        v-for="(item, idx) in filteredSlashCommands"
+        :key="item.cmd"
+        type="button"
+        class="w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-md text-xs text-left cursor-pointer vc-hover"
+        :style="
+          idx === activeSlashIdx
+            ? { backgroundColor: 'var(--vc-bg-selected)' }
+            : {}
+        "
+        @click="selectSlashCommand(item)"
+      >
+        <span class="font-mono font-medium" :style="{ color: 'var(--vc-brand)' }">
+          {{ item.label }}
+        </span>
+        <span class="text-[11px] truncate" :style="{ color: 'var(--vc-fg-muted)' }">
+          {{ item.desc }}
+        </span>
+      </button>
+    </div>
+
     <!-- @ File Autocomplete Popover -->
     <div
       v-if="showFilePicker && fileCandidates.length > 0"
-      class="absolute left-2.5 right-2.5 bottom-full mb-1.5 max-h-48 overflow-y-auto rounded-md border shadow-xl p-1 z-20"
+      class="absolute left-3 right-3 bottom-full mb-1.5 max-h-52 overflow-y-auto rounded-lg border shadow-2xl p-1 z-20"
       :style="{ backgroundColor: 'var(--vc-bg-elevated)', borderColor: 'var(--vc-border)' }"
     >
-      <div class="px-2 py-0.5 text-[10px] opacity-60">引用工作区文件</div>
+      <div class="px-2 py-1 text-[10px] font-medium" :style="{ color: 'var(--vc-fg-muted)' }">
+        引用工作区文件
+      </div>
       <button
         v-for="(file, idx) in fileCandidates"
         :key="file"
         type="button"
-        class="w-full text-left px-2 py-1 rounded text-[11px] font-mono truncate cursor-pointer block"
+        class="w-full flex items-baseline gap-1.5 text-left px-2 py-1.5 rounded-md text-[11.5px] font-mono cursor-pointer vc-hover"
         :style="
           idx === activeCandidateIdx
-            ? { backgroundColor: 'var(--vc-accent)', color: 'var(--vc-accent-fg)' }
+            ? { backgroundColor: 'var(--vc-bg-selected)' }
             : {}
         "
         @click="selectFileCandidate(file)"
       >
-        {{ file }}
+        <span class="font-medium shrink-0" :style="{ color: 'var(--vc-fg)' }">
+          {{ splitFilePath(file).name }}
+        </span>
+        <span
+          v-if="splitFilePath(file).dir"
+          class="text-[10.5px] truncate"
+          :style="{ color: 'var(--vc-fg-faint)' }"
+        >
+          {{ splitFilePath(file).dir }}
+        </span>
       </button>
     </div>
 
-    <!-- IDE Context Chips -->
-    <div class="flex flex-wrap items-center gap-1 mb-1.5">
-      <button
-        v-if="ideContext.activeFile"
-        type="button"
-        class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] border cursor-pointer max-w-[170px]"
-        :style="
-          includeActiveFile
-            ? {
-                borderColor: 'var(--vc-accent)',
-                backgroundColor: 'rgba(37, 99, 235, 0.16)',
-              }
-            : { borderColor: 'var(--vc-border)', opacity: 0.55 }
-        "
-        title="点击切换是否将当前活跃文件带入对话"
-        @click="includeActiveFile = !includeActiveFile"
+    <!-- Claude Code Unified Rounded Composer Card -->
+    <div class="vc-composer-shell rounded-xl overflow-visible">
+      <!-- Context Chips Bar (compact, docked inside top of composer) -->
+      <div
+        v-if="hasAnyContextChips"
+        class="flex flex-wrap items-center gap-1 px-2.5 pt-2 pb-1"
       >
-        <FileText class="w-3 h-3 shrink-0" />
-        <span class="truncate">{{ ideContext.activeFile.relativePath.split('/').pop() }}</span>
-      </button>
-
-      <button
-        v-if="ideContext.selection"
-        type="button"
-        class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] border cursor-pointer"
-        :style="
-          includeSelection
-            ? {
-                borderColor: 'var(--vc-accent)',
-                backgroundColor: 'rgba(37, 99, 235, 0.2)',
-              }
-            : { borderColor: 'var(--vc-border)', opacity: 0.55 }
-        "
-        title="点击切换是否带入选中代码段"
-        @click="includeSelection = !includeSelection"
-      >
-        <Code2 class="w-3 h-3 shrink-0" />
-        <span>L{{ ideContext.selection.startLine }}-{{ ideContext.selection.endLine }}</span>
-      </button>
-
-      <button
-        v-if="ideContext.diagnostics.length > 0"
-        type="button"
-        class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] border cursor-pointer"
-        :style="
-          includeDiagnostics
-            ? {
-                borderColor: 'var(--vc-danger)',
-                backgroundColor: 'rgba(248, 113, 113, 0.18)',
-                color: 'var(--vc-danger)',
-              }
-            : { borderColor: 'var(--vc-border)', opacity: 0.7 }
-        "
-        title="点击将当前文件的报错/警告带入对话"
-        @click="includeDiagnostics = !includeDiagnostics"
-      >
-        <AlertTriangle class="w-3 h-3 shrink-0" />
-        <span>{{ errorCount > 0 ? `${errorCount} 错误` : `${ideContext.diagnostics.length} 诊断` }}</span>
-      </button>
-
-      <span
-        v-for="file in extraFiles"
-        :key="file"
-        class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] border max-w-[160px]"
-        :style="{ borderColor: 'var(--vc-border)', backgroundColor: 'var(--vc-bg-elevated)' }"
-      >
-        <AtSign class="w-3 h-3 shrink-0 opacity-70" />
-        <span class="truncate">{{ file.split('/').pop() }}</span>
-        <button type="button" class="cursor-pointer opacity-70 hover:opacity-100" @click="removeExtraFile(file)">
-          <X class="w-3 h-3" />
+        <button
+          v-if="ideContext.activeFile"
+          type="button"
+          class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[11px] border cursor-pointer max-w-[175px] transition-opacity"
+          :style="
+            includeActiveFile
+              ? {
+                  borderColor: 'var(--vc-brand-border)',
+                  backgroundColor: 'var(--vc-brand-soft)',
+                  color: 'var(--vc-fg)',
+                }
+              : {
+                  borderColor: 'var(--vc-border-subtle)',
+                  color: 'var(--vc-fg-muted)',
+                  opacity: 0.6,
+                }
+          "
+          title="点击切换是否自动附带当前编辑器文件"
+          @click="includeActiveFile = !includeActiveFile"
+        >
+          <FileText class="w-3 h-3 shrink-0 opacity-80" />
+          <span class="truncate font-mono text-[10.5px]">
+            {{ ideContext.activeFile.relativePath.split('/').pop() }}
+          </span>
         </button>
-      </span>
-    </div>
 
-    <!-- Input Box -->
-    <div
-      class="rounded-lg border px-2.5 pt-2 pb-1.5 space-y-1.5"
-      :style="{ backgroundColor: 'var(--vc-bg-input)', borderColor: 'var(--vc-border)' }"
-    >
-      <textarea
-        ref="textareaRef"
-        v-model="draft"
-        rows="1"
-        class="w-full bg-transparent resize-none outline-none text-[13px] leading-5 max-h-40 block"
-        :placeholder="
-          hasActiveProfile
-            ? '输入需求，@ 引用文件，Enter 发送…'
-            : '请先配置 API Key 或切换可用模型…'
-        "
-        @input="handleInput"
-        @keydown="onKeydown"
-      />
+        <button
+          v-if="ideContext.selection"
+          type="button"
+          class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[11px] border cursor-pointer transition-opacity"
+          :style="
+            includeSelection
+              ? {
+                  borderColor: 'var(--vc-brand-border)',
+                  backgroundColor: 'var(--vc-brand-soft)',
+                  color: 'var(--vc-fg)',
+                }
+              : {
+                  borderColor: 'var(--vc-border-subtle)',
+                  color: 'var(--vc-fg-muted)',
+                  opacity: 0.6,
+                }
+          "
+          title="点击切换是否带入选中代码段"
+          @click="includeSelection = !includeSelection"
+        >
+          <Code2 class="w-3 h-3 shrink-0" />
+          <span class="font-mono text-[10.5px]">
+            L{{ ideContext.selection.startLine }}-{{ ideContext.selection.endLine }}
+          </span>
+        </button>
 
-      <!-- Bottom Action Bar: In-Chat Multi-Model Switcher + Send/Stop -->
-      <div class="flex items-center justify-between gap-2 pt-0.5">
-        <ModelPicker
-          :profiles="profiles"
-          :active-profile-id="activeProfileId"
-          :disabled="isRunning"
-          @profiles-updated="(p, active) => emit('profilesUpdated', p, active)"
-          @open-settings="emit('openSettings')"
+        <button
+          v-if="ideContext.diagnostics.length > 0"
+          type="button"
+          class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[11px] border cursor-pointer"
+          :style="
+            includeDiagnostics
+              ? {
+                  borderColor: 'var(--vc-danger)',
+                  backgroundColor: 'var(--vc-danger-soft)',
+                  color: 'var(--vc-danger)',
+                }
+              : {
+                  borderColor: 'var(--vc-border-subtle)',
+                  color: 'var(--vc-fg-muted)',
+                }
+          "
+          title="点击将当前文件的报错/警告带入对话"
+          @click="includeDiagnostics = !includeDiagnostics"
+        >
+          <AlertTriangle class="w-3 h-3 shrink-0" />
+          <span>{{ errorCount > 0 ? `${errorCount} 错误` : `${ideContext.diagnostics.length} 诊断` }}</span>
+        </button>
+
+        <span
+          v-for="file in extraFiles"
+          :key="file"
+          class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[11px] border max-w-[165px]"
+          :style="{
+            borderColor: 'var(--vc-border)',
+            backgroundColor: 'var(--vc-bg-elevated)',
+          }"
+        >
+          <AtSign class="w-3 h-3 shrink-0 opacity-65" />
+          <span class="truncate font-mono text-[10.5px]">{{ file.split('/').pop() }}</span>
+          <button
+            type="button"
+            class="cursor-pointer opacity-60 hover:opacity-100"
+            @click="removeExtraFile(file)"
+          >
+            <X class="w-3 h-3" />
+          </button>
+        </span>
+      </div>
+
+      <!-- Prompt Textarea -->
+      <div class="px-3" :class="hasAnyContextChips ? 'pt-1 pb-1' : 'pt-2.5 pb-1'">
+        <textarea
+          ref="textareaRef"
+          v-model="draft"
+          rows="2"
+          class="w-full bg-transparent resize-none outline-none text-[13px] leading-5 max-h-44 block"
+          :placeholder="
+            hasActiveProfile
+              ? '输入需求，@ 引用文件，/ 快捷命令…'
+              : '请先配置 API Key 或切换可用模型…'
+          "
+          @input="handleInput"
+          @keydown="onKeydown"
         />
+      </div>
 
-        <button
-          v-if="isRunning"
-          type="button"
-          class="p-1.5 rounded-md cursor-pointer shrink-0"
-          :style="{ backgroundColor: 'var(--vc-danger)', color: '#fff' }"
-          title="停止生成"
-          @click="emit('abort')"
-        >
-          <Square class="w-3.5 h-3.5 fill-current" />
-        </button>
-        <button
-          v-else
-          type="button"
-          class="p-1.5 rounded-md cursor-pointer shrink-0 disabled:opacity-40"
-          :style="{ backgroundColor: 'var(--vc-accent)', color: 'var(--vc-accent-fg)' }"
-          :disabled="!draft.trim() || !hasActiveProfile"
-          title="发送 (Enter)"
-          @click="submit"
-        >
-          <Send class="w-3.5 h-3.5" />
-        </button>
+      <!-- Bottom Control Toolbar (Claude Code Mode Switcher + Model Picker + @ + Send) -->
+      <div class="flex items-center justify-between gap-1.5 px-2 pb-2 pt-0.5">
+        <div class="flex items-center gap-1 min-w-0 flex-1">
+          <!-- Permission Mode Toggle (Claude Code style) -->
+          <button
+            type="button"
+            class="inline-flex items-center gap-1 px-1.5 py-1 rounded-md text-[11px] vc-hover cursor-pointer shrink-0 select-none"
+            :style="{
+              color:
+                approvalMode === 'silent-safe'
+                  ? 'var(--vc-fg-muted)'
+                  : 'var(--vc-warn)',
+            }"
+            :title="
+              approvalMode === 'silent-safe'
+                ? '当前：免打扰模式（常规操作自动执行，仅拦截或确认高危操作）\n点击切换为修改前询问'
+                : '当前：修改前询问（每次文件编辑与命令执行前均需内联确认）\n点击切换为免打扰模式'
+            "
+            @click="emit('toggleApprovalMode')"
+          >
+            <ShieldCheck
+              v-if="approvalMode === 'silent-safe'"
+              class="w-3.5 h-3.5 shrink-0"
+              :style="{ color: 'var(--vc-success)' }"
+            />
+            <Shield v-else class="w-3.5 h-3.5 shrink-0" />
+            <span class="truncate">{{ approvalMode === 'silent-safe' ? '免打扰' : '修改前询问' }}</span>
+          </button>
+
+          <span class="opacity-25 text-[10px] select-none">|</span>
+
+          <!-- In-Chat Model Picker -->
+          <ModelPicker
+            :profiles="profiles"
+            :active-profile-id="activeProfileId"
+            :disabled="isRunning"
+            @profiles-updated="(p, active) => emit('profilesUpdated', p, active)"
+            @open-settings="emit('openSettings')"
+          />
+        </div>
+
+        <div class="flex items-center gap-1 shrink-0">
+          <!-- Quick @ File Mention Trigger -->
+          <button
+            type="button"
+            class="p-1.5 rounded-md vc-hover cursor-pointer opacity-65 hover:opacity-100"
+            title="引用工作区文件 (@)"
+            :disabled="isRunning"
+            @click="triggerAtPicker"
+          >
+            <AtSign class="w-3.5 h-3.5" />
+          </button>
+
+          <!-- Stop / Send Action Button -->
+          <button
+            v-if="isRunning"
+            type="button"
+            class="w-7 h-7 rounded-lg flex items-center justify-center cursor-pointer shrink-0 transition-opacity hover:opacity-90"
+            :style="{ backgroundColor: 'var(--vc-danger)', color: '#ffffff' }"
+            title="停止生成"
+            @click="emit('abort')"
+          >
+            <Square class="w-3 h-3 fill-current" />
+          </button>
+          <button
+            v-else
+            type="button"
+            class="w-7 h-7 rounded-lg flex items-center justify-center cursor-pointer shrink-0 transition-opacity disabled:opacity-35"
+            :style="{ backgroundColor: 'var(--vc-brand)', color: '#ffffff' }"
+            :disabled="!draft.trim() || (!draft.trim().startsWith('/') && !hasActiveProfile)"
+            title="发送 (Enter)"
+            @click="submit"
+          >
+            <ArrowUp class="w-4 h-4 stroke-[2.25]" />
+          </button>
+        </div>
       </div>
     </div>
   </div>

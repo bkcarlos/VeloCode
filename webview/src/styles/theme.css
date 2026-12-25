@@ -2,18 +2,47 @@
 
 :root {
   --vc-bg: var(--vscode-sideBar-background, #18181b);
-  --vc-bg-elevated: var(--vscode-editor-background, #1e1e22);
-  --vc-bg-input: var(--vscode-input-background, #27272a);
+  --vc-bg-elevated: var(--vscode-editorWidget-background, var(--vscode-editor-background, #1e1e22));
+  --vc-bg-input: var(--vscode-input-background, #222226);
+  --vc-bg-user: color-mix(in srgb, var(--vscode-foreground, #e4e4e7) 6%, var(--vc-bg));
+  --vc-bg-subtle: color-mix(in srgb, var(--vscode-foreground, #e4e4e7) 4%, transparent);
+  --vc-bg-hover: var(--vscode-list-hoverBackground, rgba(128, 128, 128, 0.14));
+  --vc-bg-selected: color-mix(in srgb, var(--vc-brand) 16%, transparent);
+
   --vc-fg: var(--vscode-foreground, #e4e4e7);
   --vc-fg-muted: var(--vscode-descriptionForeground, #a1a1aa);
-  --vc-border: var(--vscode-panel-border, rgba(255, 255, 255, 0.1));
-  --vc-accent: var(--vscode-button-background, #2563eb);
-  --vc-accent-hover: var(--vscode-button-hoverBackground, #1d4ed8);
+  --vc-fg-faint: color-mix(in srgb, var(--vscode-foreground, #e4e4e7) 42%, transparent);
+
+  --vc-border: var(--vscode-panel-border, var(--vscode-widget-border, rgba(128, 128, 128, 0.22)));
+  --vc-border-subtle: color-mix(in srgb, var(--vc-border) 60%, transparent);
+  --vc-input-border: var(--vscode-input-border, var(--vc-border));
+  --vc-focus: var(--vscode-focusBorder, #d97757);
+
+  /* Claude Code warm terracotta brand accent */
+  --vc-brand: #d97757;
+  --vc-brand-hover: #c96848;
+  --vc-brand-soft: rgba(217, 119, 87, 0.14);
+  --vc-brand-border: rgba(217, 119, 87, 0.42);
+
+  --vc-accent: var(--vscode-button-background, #d97757);
+  --vc-accent-hover: var(--vscode-button-hoverBackground, #c96848);
   --vc-accent-fg: var(--vscode-button-foreground, #ffffff);
+
+  --vc-link: var(--vscode-textLink-foreground, #60a5fa);
   --vc-danger: var(--vscode-errorForeground, #f87171);
+  --vc-danger-soft: rgba(248, 113, 113, 0.12);
   --vc-warn: var(--vscode-editorWarning-foreground, #fbbf24);
+  --vc-warn-soft: rgba(251, 191, 36, 0.1);
   --vc-success: var(--vscode-testing-iconPassed, #4ade80);
-  --vc-code-bg: var(--vscode-textCodeBlock-background, rgba(0, 0, 0, 0.28));
+  --vc-success-soft: rgba(74, 222, 128, 0.12);
+
+  --vc-diff-add-bg: var(--vscode-diffEditor-insertedLineBackground, rgba(74, 222, 128, 0.13));
+  --vc-diff-del-bg: var(--vscode-diffEditor-removedLineBackground, rgba(248, 113, 113, 0.13));
+  --vc-diff-add-fg: var(--vscode-gitDecoration-addedResourceForeground, #4ade80);
+  --vc-diff-del-fg: var(--vscode-gitDecoration-deletedResourceForeground, #f87171);
+  --vc-diff-mod-fg: var(--vscode-gitDecoration-modifiedResourceForeground, #60a5fa);
+
+  --vc-code-bg: var(--vscode-textCodeBlock-background, rgba(128, 128, 128, 0.14));
   --vc-font-mono: var(--vscode-editor-font-family, ui-monospace, SFMono-Regular, Menlo, monospace);
 }
 
@@ -33,7 +62,8 @@ body,
   color: var(--vc-fg);
   font-family: var(--vscode-font-family, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif);
   font-size: var(--vscode-font-size, 13px);
-  line-height: 1.5;
+  line-height: 1.55;
+  -webkit-font-smoothing: antialiased;
 }
 
 ::-webkit-scrollbar {
@@ -41,23 +71,81 @@ body,
   height: 6px;
 }
 
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
 ::-webkit-scrollbar-thumb {
-  background: var(--vscode-scrollbarSlider-background, rgba(128, 128, 128, 0.35));
+  background: var(--vscode-scrollbarSlider-background, rgba(128, 128, 128, 0.28));
   border-radius: 3px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: var(--vscode-scrollbarSlider-hoverBackground, rgba(128, 128, 128, 0.55));
+  background: var(--vscode-scrollbarSlider-hoverBackground, rgba(128, 128, 128, 0.48));
+}
+
+/* Theme-safe interaction helpers (works on both VS Code Dark and Light themes) */
+.vc-hover {
+  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.vc-hover:hover:not(:disabled) {
+  background-color: var(--vc-bg-hover);
+}
+
+.vc-composer-shell {
+  background-color: var(--vc-bg-input);
+  border: 1px solid var(--vc-input-border);
+  transition: border-color 150ms ease, box-shadow 150ms ease;
+}
+
+.vc-composer-shell:focus-within {
+  border-color: var(--vc-focus);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--vc-focus) 35%, transparent);
+}
+
+/* Subtle Claude Code working pulse */
+@keyframes vc-pulse-dot {
+  0%, 100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.45;
+    transform: scale(0.82);
+  }
+}
+
+.vc-dot-running {
+  animation: vc-pulse-dot 1.3s ease-in-out infinite;
+}
+
+@keyframes vc-shimmer-text {
+  0% {
+    opacity: 0.55;
+  }
+  50% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0.55;
+  }
+}
+
+.vc-shimmer {
+  animation: vc-shimmer-text 1.8s ease-in-out infinite;
 }
 
 /* Markdown styles */
 .vc-md {
   word-break: break-word;
   overflow-wrap: anywhere;
+  font-size: 13px;
+  line-height: 1.6;
 }
 
 .vc-md p {
-  margin: 0.35rem 0;
+  margin: 0.45rem 0;
 }
 
 .vc-md p:first-child {
@@ -68,13 +156,28 @@ body,
   margin-bottom: 0;
 }
 
+.vc-md a {
+  color: var(--vc-link);
+  text-decoration: none;
+}
+
+.vc-md a:hover {
+  text-decoration: underline;
+}
+
 .vc-md h1,
 .vc-md h2,
 .vc-md h3,
 .vc-md h4 {
   font-weight: 600;
-  margin: 0.7rem 0 0.35rem;
-  line-height: 1.3;
+  margin: 0.85rem 0 0.4rem;
+  line-height: 1.35;
+}
+
+.vc-md h1:first-child,
+.vc-md h2:first-child,
+.vc-md h3:first-child {
+  margin-top: 0;
 }
 
 .vc-md h1 { font-size: 1.15em; }
@@ -83,26 +186,44 @@ body,
 
 .vc-md ul,
 .vc-md ol {
-  margin: 0.35rem 0;
+  margin: 0.4rem 0;
   padding-left: 1.35rem;
 }
 
+.vc-md ul {
+  list-style-type: disc;
+}
+
+.vc-md ol {
+  list-style-type: decimal;
+}
+
 .vc-md li {
-  margin: 0.15rem 0;
+  margin: 0.2rem 0;
+}
+
+.vc-md li > p {
+  margin: 0.2rem 0;
+}
+
+.vc-md hr {
+  border: none;
+  border-top: 1px solid var(--vc-border-subtle);
+  margin: 0.75rem 0;
 }
 
 .vc-md code {
   font-family: var(--vc-font-mono);
-  font-size: 0.9em;
+  font-size: 0.88em;
   background: var(--vc-code-bg);
-  padding: 0.1em 0.32em;
+  padding: 0.12em 0.36em;
   border-radius: 4px;
 }
 
 .vc-md pre {
-  margin: 0.5rem 0;
-  border-radius: 6px;
-  border: 1px solid var(--vc-border);
+  margin: 0.55rem 0;
+  border-radius: 7px;
+  border: 1px solid var(--vc-border-subtle);
   background: var(--vc-code-bg);
   overflow-x: auto;
 }
@@ -112,13 +233,14 @@ body,
   padding: 0.65rem 0.75rem;
   background: transparent;
   font-size: 12px;
-  line-height: 1.45;
+  line-height: 1.48;
+  border-radius: 0;
 }
 
 .vc-md .vc-code-block {
-  margin: 0.5rem 0;
-  border: 1px solid var(--vc-border);
-  border-radius: 6px;
+  margin: 0.55rem 0;
+  border: 1px solid var(--vc-border-subtle);
+  border-radius: 7px;
   overflow: hidden;
   background: var(--vc-code-bg);
 }
@@ -127,11 +249,12 @@ body,
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 0.25rem 0.6rem;
+  padding: 0.28rem 0.65rem;
   font-size: 11px;
+  font-family: var(--vc-font-mono);
   color: var(--vc-fg-muted);
-  border-bottom: 1px solid var(--vc-border);
-  background: rgba(128, 128, 128, 0.08);
+  border-bottom: 1px solid var(--vc-border-subtle);
+  background: var(--vc-bg-subtle);
 }
 
 .vc-md .vc-code-copy {
@@ -140,13 +263,15 @@ body,
   background: transparent;
   color: var(--vc-fg-muted);
   font-size: 11px;
-  padding: 2px 6px;
+  font-family: var(--vscode-font-family, sans-serif);
+  padding: 2px 7px;
   border-radius: 4px;
+  transition: background-color 120ms ease, color 120ms ease;
 }
 
 .vc-md .vc-code-copy:hover {
   color: var(--vc-fg);
-  background: rgba(128, 128, 128, 0.18);
+  background: var(--vc-bg-hover);
 }
 
 .vc-md .vc-code-block pre {
@@ -157,27 +282,37 @@ body,
 }
 
 .vc-md blockquote {
-  margin: 0.4rem 0;
-  padding: 0.2rem 0.65rem;
-  border-left: 2px solid var(--vc-accent);
+  margin: 0.45rem 0;
+  padding: 0.2rem 0.7rem;
+  border-left: 2px solid var(--vc-brand);
   color: var(--vc-fg-muted);
+}
+
+.vc-md .vc-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  margin: 0.5rem 0;
 }
 
 .vc-md table {
   width: 100%;
   border-collapse: collapse;
-  margin: 0.5rem 0;
   font-size: 12px;
 }
 
 .vc-md th,
 .vc-md td {
-  border: 1px solid var(--vc-border);
-  padding: 0.3rem 0.45rem;
+  border: 1px solid var(--vc-border-subtle);
+  padding: 0.32rem 0.5rem;
   text-align: left;
 }
 
-/* Highlight.js minimal theme tokens adapting cleanly to dark/light VS Code themes */
+.vc-md th {
+  background: var(--vc-bg-subtle);
+  font-weight: 600;
+}
+
+/* Highlight.js tokens (Dark default) */
 .hljs-keyword,
 .hljs-selector-tag,
 .hljs-built_in { color: #c586c0; }
@@ -192,3 +327,19 @@ body,
 .hljs-class .hljs-title { color: #4ec9b0; }
 .hljs-variable,
 .hljs-params { color: #9cdcfe; }
+
+/* Light VS Code theme token overrides */
+body.vscode-light .hljs-keyword,
+body.vscode-light .hljs-selector-tag,
+body.vscode-light .hljs-built_in { color: #af00db; }
+body.vscode-light .hljs-string,
+body.vscode-light .hljs-attr { color: #a31515; }
+body.vscode-light .hljs-number,
+body.vscode-light .hljs-literal { color: #098658; }
+body.vscode-light .hljs-title,
+body.vscode-light .hljs-function { color: #795e26; }
+body.vscode-light .hljs-comment { color: #008000; font-style: italic; }
+body.vscode-light .hljs-type,
+body.vscode-light .hljs-class .hljs-title { color: #267f99; }
+body.vscode-light .hljs-variable,
+body.vscode-light .hljs-params { color: #001080; }

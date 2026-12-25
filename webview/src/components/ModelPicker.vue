@@ -137,10 +137,10 @@ onUnmounted(() => {
     <!-- Trigger Pill inside Chat Composer -->
     <button
       type="button"
-      class="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] hover:bg-white/10 cursor-pointer max-w-[200px] disabled:opacity-50"
+      class="inline-flex items-center gap-1 px-1.5 py-1 rounded-md text-[11px] vc-hover cursor-pointer max-w-[165px] disabled:opacity-50"
       :style="
         activeProfile
-          ? { color: 'var(--vc-fg)' }
+          ? { color: 'var(--vc-fg-muted)' }
           : { color: 'var(--vc-warn)' }
       "
       :disabled="disabled"
@@ -155,7 +155,7 @@ onUnmounted(() => {
       <span class="truncate font-mono">
         {{ activeProfile ? activeProfile.modelId : '配置模型 API' }}
       </span>
-      <ChevronDown class="w-3 h-3 shrink-0 opacity-60" />
+      <ChevronDown class="w-3 h-3 shrink-0 opacity-55" />
     </button>
 
     <!-- Upward Multi-Model Switcher Popover -->
@@ -189,7 +189,7 @@ onUnmounted(() => {
             </div>
             <button
               type="button"
-              class="inline-flex items-center gap-0.5 px-1 py-0.5 rounded hover:bg-white/10 cursor-pointer shrink-0"
+              class="inline-flex items-center gap-0.5 px-1 py-0.5 rounded vc-hover cursor-pointer shrink-0"
               title="从上游接口重新拉取模型列表"
               :disabled="refreshingProfileId === group.profile.id"
               @click="refreshModels(group.profile.id)"
@@ -219,10 +219,10 @@ onUnmounted(() => {
             v-for="model in group.models"
             :key="`${group.profile.id}:${model.id}`"
             type="button"
-            class="w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded text-left text-[11px] hover:bg-white/10 cursor-pointer"
+            class="w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-md text-left text-[11px] vc-hover cursor-pointer"
             :style="
               group.profile.id === activeProfileId && model.id === group.profile.modelId
-                ? { backgroundColor: 'rgba(37, 99, 235, 0.2)' }
+                ? { backgroundColor: 'var(--vc-bg-selected)' }
                 : {}
             "
             @click="selectModel(group.profile.id, model.id)"
@@ -234,7 +234,7 @@ onUnmounted(() => {
             <Check
               v-if="group.profile.id === activeProfileId && model.id === group.profile.modelId"
               class="w-3.5 h-3.5 shrink-0"
-              :style="{ color: 'var(--vc-accent)' }"
+              :style="{ color: 'var(--vc-brand)' }"
             />
           </button>
         </div>
@@ -247,20 +247,20 @@ onUnmounted(() => {
       <!-- Custom Model Quick Override + Manage Profiles -->
       <div
         class="border-t p-2 space-y-1.5"
-        :style="{ borderColor: 'var(--vc-border)', backgroundColor: 'rgba(128,128,128,0.05)' }"
+        :style="{ borderColor: 'var(--vc-border-subtle)', backgroundColor: 'var(--vc-bg-subtle)' }"
       >
         <form v-if="activeProfile" class="flex items-center gap-1" @submit.prevent="applyCustomModel">
           <input
             v-model="customModelInput"
             type="text"
-            class="flex-1 px-2 py-1 rounded border text-[11px] font-mono outline-none"
+            class="flex-1 px-2 py-1 rounded-md border text-[11px] font-mono outline-none"
             :style="{ backgroundColor: 'var(--vc-bg-input)', borderColor: 'var(--vc-border)' }"
             placeholder="手动输入模型 ID 回车切换..."
           />
           <button
             type="submit"
-            class="px-2 py-1 rounded text-[11px] cursor-pointer disabled:opacity-40"
-            :style="{ backgroundColor: 'var(--vc-accent)', color: 'var(--vc-accent-fg)' }"
+            class="px-2 py-1 rounded-md text-[11px] cursor-pointer disabled:opacity-40"
+            :style="{ backgroundColor: 'var(--vc-brand)', color: '#ffffff' }"
             :disabled="!customModelInput.trim()"
           >
             切换
@@ -268,7 +268,7 @@ onUnmounted(() => {
         </form>
         <button
           type="button"
-          class="w-full flex items-center justify-center gap-1 py-1 rounded text-[11px] opacity-75 hover:opacity-100 hover:bg-white/5 cursor-pointer"
+          class="w-full flex items-center justify-center gap-1 py-1 rounded-md text-[11px] opacity-75 hover:opacity-100 vc-hover cursor-pointer"
           @click="
             open = false;
             emit('openSettings');

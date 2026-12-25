@@ -131,11 +131,28 @@ export interface TokenUsageSummary {
   durationMs?: number;
 }
 
+export type MessageSegment =
+  | {
+      type: 'thinking';
+      text: string;
+      startedAt?: number;
+      endedAt?: number;
+    }
+  | {
+      type: 'text';
+      text: string;
+    }
+  | {
+      type: 'tool';
+      toolUseId: string;
+    };
+
 export interface ChatMessage {
   id: string;
   role: 'user' | 'assistant' | 'system';
   content: string;
   thinking?: string;
+  segments?: MessageSegment[];
   modelId?: string;
   profileName?: string;
   toolCalls?: ToolCallState[];

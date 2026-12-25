@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, reactive, ref, watch } from 'vue';
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue';
 import {
   Check,
   KeyRound,
@@ -278,6 +278,19 @@ async function savePolicy(): Promise<void> {
     savingPolicy.value = false;
   }
 }
+function onKeydown(e: KeyboardEvent): void {
+  if (e.key === 'Escape' && props.open) {
+    emit('close');
+  }
+}
+
+onMounted(() => {
+  document.addEventListener('keydown', onKeydown);
+});
+
+onUnmounted(() => {
+  document.removeEventListener('keydown', onKeydown);
+});
 </script>
 
 <template>
@@ -294,7 +307,7 @@ async function savePolicy(): Promise<void> {
       <div class="flex items-center gap-2 text-xs font-semibold">
         <span>VeloCode 设置</span>
       </div>
-      <button type="button" class="p-1 rounded hover:bg-white/10 cursor-pointer" @click="emit('close')">
+      <button type="button" class="p-1 rounded-md vc-hover cursor-pointer" @click="emit('close')">
         <X class="w-4 h-4" />
       </button>
     </div>
@@ -306,7 +319,7 @@ async function savePolicy(): Promise<void> {
         class="flex items-center gap-1.5 px-2.5 py-1.5 text-xs border-b-2 cursor-pointer"
         :style="
           activeTab === 'profiles'
-            ? { borderColor: 'var(--vc-accent)', color: 'var(--vc-fg)' }
+            ? { borderColor: 'var(--vc-brand)', color: 'var(--vc-fg)' }
             : { borderColor: 'transparent', color: 'var(--vc-fg-muted)' }
         "
         @click="activeTab = 'profiles'"
@@ -319,7 +332,7 @@ async function savePolicy(): Promise<void> {
         class="flex items-center gap-1.5 px-2.5 py-1.5 text-xs border-b-2 cursor-pointer"
         :style="
           activeTab === 'security'
-            ? { borderColor: 'var(--vc-accent)', color: 'var(--vc-fg)' }
+            ? { borderColor: 'var(--vc-brand)', color: 'var(--vc-fg)' }
             : { borderColor: 'transparent', color: 'var(--vc-fg-muted)' }
         "
         @click="activeTab = 'security'"
@@ -338,7 +351,7 @@ async function savePolicy(): Promise<void> {
             <span class="text-xs font-medium opacity-80">已保存配置（Key 存于 SecretStorage）</span>
             <button
               type="button"
-              class="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] border hover:bg-white/10 cursor-pointer"
+              class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] border vc-hover cursor-pointer"
               :style="{ borderColor: 'var(--vc-border)' }"
               @click="startCreateProfile"
             >
@@ -354,9 +367,9 @@ async function savePolicy(): Promise<void> {
           <div
             v-for="p in profiles"
             :key="p.id"
-            class="rounded-md border p-2 text-xs space-y-1.5 cursor-pointer"
+            class="rounded-lg border p-2.5 text-xs space-y-1.5 cursor-pointer"
             :style="{
-              borderColor: p.id === activeProfileId ? 'var(--vc-accent)' : 'var(--vc-border)',
+              borderColor: p.id === activeProfileId ? 'var(--vc-brand-border)' : 'var(--vc-border)',
               backgroundColor: 'var(--vc-bg-elevated)',
             }"
             @click="editProfile(p)"
@@ -368,7 +381,7 @@ async function savePolicy(): Promise<void> {
                   <span
                     v-if="p.id === activeProfileId"
                     class="ml-1 px-1.5 py-0.2 rounded text-[10px]"
-                    :style="{ backgroundColor: 'var(--vc-accent)', color: 'var(--vc-accent-fg)' }"
+                    :style="{ backgroundColor: 'var(--vc-brand)', color: '#ffffff' }"
                   >
                     当前
                   </span>
@@ -381,7 +394,7 @@ async function savePolicy(): Promise<void> {
                 <button
                   v-if="p.id !== activeProfileId"
                   type="button"
-                  class="px-1.5 py-0.5 rounded text-[11px] border hover:bg-white/10 cursor-pointer"
+                  class="px-1.5 py-0.5 rounded text-[11px] border vc-hover cursor-pointer"
                   :style="{ borderColor: 'var(--vc-border)' }"
                   @click.stop="setActiveProfile(p.id)"
                 >
@@ -389,7 +402,7 @@ async function savePolicy(): Promise<void> {
                 </button>
                 <button
                   type="button"
-                  class="p-1 rounded hover:bg-white/10 cursor-pointer"
+                  class="p-1 rounded vc-hover cursor-pointer"
                   title="拉取可用模型列表"
                   :disabled="fetchingModelsId === p.id"
                   @click.stop="fetchModelsForProfile(p.id)"
@@ -401,7 +414,7 @@ async function savePolicy(): Promise<void> {
                 </button>
                 <button
                   type="button"
-                  class="p-1 rounded hover:bg-white/10 cursor-pointer"
+                  class="p-1 rounded vc-hover cursor-pointer"
                   title="测试连通性"
                   :disabled="testingId === p.id"
                   @click.stop="testProfile(p.id)"
@@ -411,7 +424,7 @@ async function savePolicy(): Promise<void> {
                 </button>
                 <button
                   type="button"
-                  class="p-1 rounded hover:bg-white/10 cursor-pointer"
+                  class="p-1 rounded vc-hover cursor-pointer"
                   title="删除配置"
                   @click.stop="deleteProfile(p.id)"
                 >
@@ -538,8 +551,8 @@ async function savePolicy(): Promise<void> {
 
           <button
             type="submit"
-            class="w-full py-1.5 rounded font-medium cursor-pointer flex items-center justify-center gap-1.5"
-            :style="{ backgroundColor: 'var(--vc-accent)', color: 'var(--vc-accent-fg)' }"
+            class="w-full py-1.5 rounded-md font-medium cursor-pointer flex items-center justify-center gap-1.5 transition-opacity hover:opacity-90"
+            :style="{ backgroundColor: 'var(--vc-brand)', color: '#ffffff' }"
             :disabled="savingProfile"
           >
             <Loader2 v-if="savingProfile" class="w-3.5 h-3.5 animate-spin" />
@@ -607,8 +620,8 @@ async function savePolicy(): Promise<void> {
 
           <button
             type="button"
-            class="w-full py-1.5 rounded font-medium cursor-pointer flex items-center justify-center gap-1.5"
-            :style="{ backgroundColor: 'var(--vc-accent)', color: 'var(--vc-accent-fg)' }"
+            class="w-full py-1.5 rounded-md font-medium cursor-pointer flex items-center justify-center gap-1.5 transition-opacity hover:opacity-90"
+            :style="{ backgroundColor: 'var(--vc-brand)', color: '#ffffff' }"
             :disabled="savingPolicy"
             @click="savePolicy"
           >

@@ -7,6 +7,7 @@ import type {
   AttachedContext,
   ChatMessage,
   FileChangeRecord,
+  MessageSegment,
   ModelProfile,
   PendingApproval,
   ProtocolType,
@@ -405,6 +406,7 @@ export class AgentRunner {
       role: 'assistant',
       content: '',
       thinking: '',
+      segments: [],
       modelId: upstream.profile.modelId,
       profileName: upstream.profile.name,
       toolCalls: [],
@@ -446,19 +448,70 @@ export class AgentRunner {
     const toolMap = new Map<string, ToolCallState>();
     const changeMap = new Map<string, FileChangeRecord>();
     const deniedToolIds = new Set<string>();
+    const segments: MessageSegment[] = [];
+    const toolSegmentIds = new Set<string>();
 
     let accumulatedText = '';
     let accumulatedThinking = '';
     let streamedTextLen = 0;
     let streamedThinkingLen = 0;
+    let needsTextBreak = false;
     let totalInputTokens = 0;
     let totalOutputTokens = 0;
     let totalCostUsd = 0;
     let turnCount = 0;
     let turnError: string | undefined;
 
+    const appendTextDelta = (delta: string) => {
+      if (!delta) return;
+      let prefix = '';
+      if (needsTextBreak) {
+        needsTextBreak = false;
+        if (accumulatedText.length > 0 && !accumulatedText.endsWith('\n')) {
+          accumulatedText += '\n\n';
+        }
+        const lastSeg = segments[segments.length - 1];
+        if (lastSeg && lastSeg.type === 'text' && !lastSeg.text.endsWith('\n')) {
+          prefix = '\n\n';
+        }
+      }
+      const chunk = prefix + delta;
+      accumulatedText += delta;
+      const lastSeg = segments[segments.length - 1];
+      if (lastSeg && lastSeg.type === 'text') {
+        lastSeg.text += chunk;
+      } else {
+        segments.push({ type: 'text', text: chunk });
+      }
+      this.emitEvent({
+        kind: 'event:textDelta',
+        payload: { messageId: assistantMsgId, delta: chunk },
+      });
+    };
+
+    const appendThinkingDelta = (delta: string) => {
+      if (!delta) return;
+      const now = Date.now();
+      accumulatedThinking += delta;
+      const lastSeg = segments[segments.length - 1];
+      if (lastSeg && lastSeg.type === 'thinking') {
+        lastSeg.text += delta;
+        lastSeg.endedAt = now;
+      } else {
+        segments.push({ type: 'thinking', text: delta, startedAt: now, endedAt: now });
+      }
+      this.emitEvent({
+        kind: 'event:thinkingDelta',
+        payload: { messageId: assistantMsgId, delta },
+      });
+    };
+
     const upsertTool = (tool: ToolCallState) => {
       toolMap.set(tool.toolUseId, tool);
+      if (!toolSegmentIds.has(tool.toolUseId)) {
+        toolSegmentIds.add(tool.toolUseId);
+        segments.push({ type: 'tool', toolUseId: tool.toolUseId });
+      }
       this.emitEvent({
         kind: 'event:toolUpdate',
         payload: { messageId: assistantMsgId, toolCall: { ...tool } },
@@ -616,12 +669,8 @@ export class AgentRunner {
             if (msg && typeof msg === 'object' && 'role' in msg && msg.role === 'assistant') {
               streamedTextLen = 0;
               streamedThinkingLen = 0;
-              if (accumulatedText.length > 0 && !accumulatedText.endsWith('\n')) {
-                accumulatedText += '\n\n';
-                this.emitEvent({
-                  kind: 'event:textDelta',
-                  payload: { messageId: assistantMsgId, delta: '\n\n' },
-                });
+              if (accumulatedText.length > 0) {
+                needsTextBreak = true;
               }
             }
             break;
@@ -630,19 +679,11 @@ export class AgentRunner {
           case 'message_update': {
             const ae = event.assistantMessageEvent;
             if (ae.type === 'text_delta' && ae.delta) {
-              accumulatedText += ae.delta;
               streamedTextLen += ae.delta.length;
-              this.emitEvent({
-                kind: 'event:textDelta',
-                payload: { messageId: assistantMsgId, delta: ae.delta },
-              });
+              appendTextDelta(ae.delta);
             } else if (ae.type === 'thinking_delta' && ae.delta) {
-              accumulatedThinking += ae.delta;
               streamedThinkingLen += ae.delta.length;
-              this.emitEvent({
-                kind: 'event:thinkingDelta',
-                payload: { messageId: assistantMsgId, delta: ae.delta },
-              });
+              appendThinkingDelta(ae.delta);
             } else if (ae.type === 'error' && ae.error?.errorMessage) {
               turnError = ae.error.errorMessage;
             }
@@ -671,12 +712,8 @@ export class AgentRunner {
                   .map((b) => b.text)
                   .join('\n');
                 if (fallbackText) {
-                  accumulatedText += fallbackText;
                   streamedTextLen += fallbackText.length;
-                  this.emitEvent({
-                    kind: 'event:textDelta',
-                    payload: { messageId: assistantMsgId, delta: fallbackText },
-                  });
+                  appendTextDelta(fallbackText);
                 }
               }
               if (streamedThinkingLen === 0 && Array.isArray(assistant.content)) {
@@ -685,12 +722,8 @@ export class AgentRunner {
                   .map((b) => b.thinking)
                   .join('\n');
                 if (fallbackThinking) {
-                  accumulatedThinking += fallbackThinking;
                   streamedThinkingLen += fallbackThinking.length;
-                  this.emitEvent({
-                    kind: 'event:thinkingDelta',
-                    payload: { messageId: assistantMsgId, delta: fallbackThinking },
-                  });
+                  appendThinkingDelta(fallbackThinking);
                 }
               }
             }
@@ -780,6 +813,12 @@ export class AgentRunner {
       await this.sessionManager.updateMessage(assistantMsgId, (msg) => {
         msg.content = accumulatedText || (turnError ? `_${turnError}_` : '');
         msg.thinking = accumulatedThinking || undefined;
+        msg.segments =
+          segments.length > 0
+            ? segments
+            : turnError
+              ? [{ type: 'text', text: `_${turnError}_` }]
+              : undefined;
         msg.toolCalls = Array.from(toolMap.values());
         msg.fileChanges = Array.from(changeMap.values());
         msg.usage = finalUsage;
@@ -808,6 +847,8 @@ export class AgentRunner {
       await this.sessionManager.updateMessage(assistantMsgId, (msg) => {
         msg.content = accumulatedText || `_${errMsg}_`;
         msg.thinking = accumulatedThinking || undefined;
+        msg.segments =
+          segments.length > 0 ? segments : [{ type: 'text', text: `_${errMsg}_` }];
         msg.toolCalls = Array.from(toolMap.values());
         msg.fileChanges = Array.from(changeMap.values());
         msg.usage = fallbackUsage;

@@ -35,6 +35,14 @@ const md = new MarkdownIt({
   },
 });
 
+// Wrap tables in a scrollable container so wide tables never overflow the sidebar
+const defaultTableOpen = md.renderer.rules.table_open;
+const defaultTableClose = md.renderer.rules.table_close;
+md.renderer.rules.table_open = (tokens, idx, options, env, self) =>
+  `<div class="vc-table-wrap">${defaultTableOpen ? defaultTableOpen(tokens, idx, options, env, self) : self.renderToken(tokens, idx, options)}`;
+md.renderer.rules.table_close = (tokens, idx, options, env, self) =>
+  `${defaultTableClose ? defaultTableClose(tokens, idx, options, env, self) : self.renderToken(tokens, idx, options)}</div>`;
+
 const renderedHtml = computed(() => md.render(props.content || ''));
 const containerRef = ref<HTMLElement | null>(null);
 

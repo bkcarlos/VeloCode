@@ -1,44 +1,204 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
 import {
-  CheckCircle2,
   ChevronDown,
   ChevronRight,
-  FileCode2,
-  Loader2,
+  ExternalLink,
   ShieldAlert,
-  Terminal,
-  Wrench,
-  XCircle,
 } from 'lucide-vue-next';
-import type { ApprovalDecision, ToolCallState } from '@shared/types';
+import type { ApprovalDecision, FileChangeRecord, ToolCallState } from '@shared/types';
 
 const props = defineProps<{
   tool: ToolCallState;
+  fileChange?: FileChangeRecord;
+  compact?: boolean;
 }>();
 
 const emit = defineEmits<{
   respondApproval: [requestId: string, decision: ApprovalDecision];
+  openDiff: [changeId: string];
 }>();
 
 const expanded = ref(false);
+const showRawJson = ref(false);
 
-const summaryText = computed(() => {
+function basename(p: string): string {
+  const clean = p.replace(/\\/g, '/');
+  const parts = clean.split('/');
+  return parts[parts.length - 1] || clean;
+}
+
+function dirname(p: string): string {
+  const clean = p.replace(/\\/g, '/');
+  const idx = clean.lastIndexOf('/');
+  return idx > 0 ? clean.slice(0, idx) : '';
+}
+
+const filePathStr = computed(() => {
   const input = props.tool.input || {};
-  if (typeof input.command === 'string') {
-    return input.command;
+  if (typeof input.file_path === 'string') return input.file_path;
+  if (typeof input.path === 'string') return input.path;
+  return '';
+});
+
+const toolVerb = computed(() => {
+  switch (props.tool.toolName) {
+    case 'Read':
+      return 'Read';
+    case 'Edit':
+    case 'MultiEdit':
+      return 'Update';
+    case 'Write':
+      return 'Write';
+    case 'Bash':
+      return 'Bash';
+    case 'Glob':
+      return 'Search files';
+    case 'Grep':
+      return 'Search';
+    default:
+      return props.tool.toolName;
   }
-  if (typeof input.file_path === 'string') {
-    return input.file_path;
+});
+
+const primaryTarget = computed(() => {
+  const input = props.tool.input || {};
+  if (props.tool.toolName === 'Bash' && typeof input.command === 'string') {
+    return input.command.replace(/\s+/g, ' ').trim();
   }
-  if (typeof input.path === 'string') {
-    return input.path;
+  if (props.tool.toolName === 'Grep' && typeof input.pattern === 'string') {
+    return `"${input.pattern}"`;
   }
-  if (typeof input.pattern === 'string') {
+  if (props.tool.toolName === 'Glob' && typeof input.pattern === 'string') {
     return input.pattern;
   }
+  if (filePathStr.value) {
+    return basename(filePathStr.value);
+  }
   const keys = Object.keys(input);
-  return keys.length > 0 ? JSON.stringify(input).slice(0, 80) : '';
+  return keys.length > 0 ? JSON.stringify(input).slice(0, 72) : '';
+});
+
+const secondaryTarget = computed(() => {
+  const input = props.tool.input || {};
+  if (props.tool.toolName === 'Read') {
+    const dir = dirname(filePathStr.value);
+    const offset = typeof input.offset === 'number' ? input.offset : undefined;
+    const limit = typeof input.limit === 'number' ? input.limit : undefined;
+    const range =
+      offset && limit
+        ? `L${offset}-${offset + limit - 1}`
+        : offset
+          ? `L${offset}+`
+          : '';
+    return [dir, range].filter(Boolean).join(' · ');
+  }
+  if (['Edit', 'MultiEdit', 'Write'].includes(props.tool.toolName)) {
+    return dirname(filePathStr.value);
+  }
+  if ((props.tool.toolName === 'Grep' || props.tool.toolName === 'Glob') && typeof input.path === 'string') {
+    return `in ${input.path}`;
+  }
+  return '';
+});
+
+interface DiffLine {
+  kind: 'ctx' | 'del' | 'add';
+  text: string;
+}
+
+const editDiffInfo = computed<{ added: number; removed: number; lines: DiffLine[] } | null>(() => {
+  const input = props.tool.input || {};
+  if (props.tool.toolName === 'Edit') {
+    const oldStr = typeof input.old_string === 'string' ? input.old_string : '';
+    const newStr = typeof input.new_string === 'string' ? input.new_string : '';
+    if (!oldStr && !newStr) return null;
+    const oldLines = oldStr ? oldStr.split(/\r?\n/) : [];
+    const newLines = newStr ? newStr.split(/\r?\n/) : [];
+
+    // Trim unchanged common prefix/suffix lines so diff counts and preview stay accurate
+    let prefix = 0;
+    while (
+      prefix < oldLines.length &&
+      prefix < newLines.length &&
+      oldLines[prefix] === newLines[prefix]
+    ) {
+      prefix += 1;
+    }
+    let suffix = 0;
+    while (
+      suffix < oldLines.length - prefix &&
+      suffix < newLines.length - prefix &&
+      oldLines[oldLines.length - 1 - suffix] === newLines[newLines.length - 1 - suffix]
+    ) {
+      suffix += 1;
+    }
+
+    const delLines = oldLines.slice(prefix, oldLines.length - suffix);
+    const addLines = newLines.slice(prefix, newLines.length - suffix);
+    const ctxBefore = oldLines.slice(Math.max(0, prefix - 2), prefix);
+    const ctxAfter = oldLines.slice(oldLines.length - suffix, oldLines.length - suffix + 2);
+
+    const lines: DiffLine[] = [
+      ...ctxBefore.map((text) => ({ kind: 'ctx' as const, text })),
+      ...delLines.map((text) => ({ kind: 'del' as const, text })),
+      ...addLines.map((text) => ({ kind: 'add' as const, text })),
+      ...ctxAfter.map((text) => ({ kind: 'ctx' as const, text })),
+    ];
+    return {
+      added: addLines.length,
+      removed: delLines.length,
+      lines: lines.slice(0, 80),
+    };
+  }
+  if (props.tool.toolName === 'Write' && typeof input.content === 'string') {
+    const newLines = input.content.split(/\r?\n/);
+    return {
+      added: newLines.length,
+      removed: 0,
+      lines: newLines.slice(0, 60).map((text) => ({ kind: 'add' as const, text })),
+    };
+  }
+  return null;
+});
+
+const diffStats = computed(() => {
+  if (props.fileChange) {
+    return {
+      added: props.fileChange.addedLines,
+      removed: props.fileChange.removedLines,
+    };
+  }
+  if (editDiffInfo.value) {
+    return {
+      added: editDiffInfo.value.added,
+      removed: editDiffInfo.value.removed,
+    };
+  }
+  return null;
+});
+
+const durationLabel = computed(() => {
+  if (!props.tool.endedAt || !props.tool.startedAt) return '';
+  const ms = props.tool.endedAt - props.tool.startedAt;
+  if (ms < 300) return '';
+  return ms < 1000 ? `${ms}ms` : `${(ms / 1000).toFixed(1)}s`;
+});
+
+const dotColor = computed(() => {
+  switch (props.tool.status) {
+    case 'running':
+      return 'var(--vc-brand)';
+    case 'awaiting-approval':
+      return 'var(--vc-warn)';
+    case 'completed':
+      return 'var(--vc-success)';
+    case 'denied':
+    case 'error':
+      return 'var(--vc-danger)';
+    default:
+      return 'var(--vc-fg-muted)';
+  }
 });
 
 const formattedInput = computed(() => {
@@ -49,139 +209,317 @@ const formattedInput = computed(() => {
   }
 });
 
-const isShell = computed(() => props.tool.toolName === 'Bash');
-const isFileTool = computed(() =>
-  ['Read', 'Write', 'Edit', 'MultiEdit', 'NotebookEdit'].includes(props.tool.toolName),
-);
-
 function onDecision(decision: ApprovalDecision): void {
-  if (!props.tool.approval) {
-    return;
-  }
+  if (!props.tool.approval) return;
   emit('respondApproval', props.tool.approval.requestId, decision);
 }
 </script>
 
 <template>
-  <div
-    class="rounded-md border text-xs overflow-hidden transition-colors"
-    :style="{
-      borderColor:
-        tool.status === 'awaiting-approval'
-          ? 'var(--vc-warn)'
-          : tool.status === 'denied' || tool.status === 'error'
-            ? 'var(--vc-danger)'
-            : 'var(--vc-border)',
-      backgroundColor: 'var(--vc-bg-elevated)',
-    }"
-  >
-    <button
-      type="button"
-      class="w-full flex items-center gap-1.5 px-2.5 py-1.5 text-left hover:bg-white/5 cursor-pointer"
-      @click="expanded = !expanded"
-    >
-      <component :is="expanded ? ChevronDown : ChevronRight" class="w-3.5 h-3.5 shrink-0 opacity-70" />
-      <component
-        :is="isShell ? Terminal : isFileTool ? FileCode2 : Wrench"
-        class="w-3.5 h-3.5 shrink-0 opacity-80"
-      />
-      <span class="font-medium shrink-0">{{ tool.toolName }}</span>
-      <span class="truncate opacity-70 font-mono text-[11px] flex-1">{{ summaryText }}</span>
-
-      <Loader2
-        v-if="tool.status === 'running'"
-        class="w-3.5 h-3.5 shrink-0 animate-spin opacity-80"
-      />
-      <ShieldAlert
-        v-else-if="tool.status === 'awaiting-approval'"
-        class="w-3.5 h-3.5 shrink-0"
-        :style="{ color: 'var(--vc-warn)' }"
-      />
-      <CheckCircle2
-        v-else-if="tool.status === 'completed'"
-        class="w-3.5 h-3.5 shrink-0"
-        :style="{ color: 'var(--vc-success)' }"
-      />
-      <XCircle
-        v-else
-        class="w-3.5 h-3.5 shrink-0"
-        :style="{ color: 'var(--vc-danger)' }"
-      />
-    </button>
-
-    <!-- Inline High-Risk Approval Card (Zero Blocking Modal) -->
+  <div class="text-xs">
+    <!-- Claude Code Style Compact Tool Timeline Row -->
     <div
-      v-if="tool.status === 'awaiting-approval' && tool.approval"
-      class="px-2.5 py-2 border-t space-y-2"
-      :style="{
-        borderColor: 'var(--vc-border)',
-        backgroundColor: 'rgba(251, 191, 36, 0.08)',
-      }"
+      class="group flex items-center gap-1.5 rounded-md px-1.5 py-1 vc-hover select-none"
+      :class="compact ? 'py-0.5' : 'py-1'"
     >
-      <div class="flex items-start gap-1.5">
-        <ShieldAlert class="w-4 h-4 shrink-0 mt-0.5" :style="{ color: 'var(--vc-warn)' }" />
-        <div class="min-w-0 flex-1">
-          <div class="font-medium text-[12px]">高危操作确认</div>
-          <div class="opacity-85 text-[11px] mt-0.5">{{ tool.approval.reason }}</div>
-        </div>
-      </div>
+      <button
+        type="button"
+        class="flex items-center gap-2 min-w-0 flex-1 text-left cursor-pointer"
+        @click="expanded = !expanded"
+      >
+        <!-- Status Dot -->
+        <span
+          class="w-[7px] h-[7px] rounded-full shrink-0"
+          :class="{ 'vc-dot-running': tool.status === 'running' || tool.status === 'awaiting-approval' }"
+          :style="{
+            backgroundColor: dotColor,
+            opacity: tool.status === 'completed' ? 0.85 : 1,
+          }"
+        />
 
-      <pre
-        v-if="summaryText"
-        class="p-1.5 rounded text-[11px] font-mono overflow-x-auto max-h-24"
-        :style="{ backgroundColor: 'var(--vc-code-bg)' }"
-      >{{ summaryText }}</pre>
+        <!-- Verb + Target -->
+        <span class="font-semibold shrink-0 text-[12px]" :style="{ color: 'var(--vc-fg)' }">
+          {{ toolVerb }}
+        </span>
 
-      <div class="flex flex-wrap items-center gap-1.5 pt-0.5">
-        <button
-          type="button"
-          class="px-2.5 py-1 rounded text-[11px] font-medium cursor-pointer"
-          :style="{ backgroundColor: 'var(--vc-accent)', color: 'var(--vc-accent-fg)' }"
-          @click="onDecision('allow')"
+        <span
+          v-if="primaryTarget"
+          class="font-mono text-[11.5px] truncate"
+          :style="{ color: 'var(--vc-fg-muted)' }"
+          :title="filePathStr || primaryTarget"
         >
-          允许一次
+          {{ primaryTarget }}
+        </span>
+
+        <span
+          v-if="secondaryTarget"
+          class="text-[11px] truncate hidden sm:inline"
+          :style="{ color: 'var(--vc-fg-faint)' }"
+        >
+          {{ secondaryTarget }}
+        </span>
+
+        <!-- Inline Diff Counters (+N -M) -->
+        <span
+          v-if="diffStats && (diffStats.added > 0 || diffStats.removed > 0)"
+          class="inline-flex items-center gap-1 font-mono text-[11px] shrink-0"
+        >
+          <span v-if="diffStats.added > 0" :style="{ color: 'var(--vc-diff-add-fg)' }">
+            +{{ diffStats.added }}
+          </span>
+          <span v-if="diffStats.removed > 0" :style="{ color: 'var(--vc-diff-del-fg)' }">
+            -{{ diffStats.removed }}
+          </span>
+        </span>
+
+        <!-- Status Badge for Denied/Error -->
+        <span
+          v-if="tool.status === 'denied'"
+          class="px-1.5 py-0.2 rounded text-[10px] shrink-0"
+          :style="{ backgroundColor: 'var(--vc-danger-soft)', color: 'var(--vc-danger)' }"
+        >
+          已拒绝
+        </span>
+        <span
+          v-else-if="tool.status === 'error'"
+          class="px-1.5 py-0.2 rounded text-[10px] shrink-0"
+          :style="{ backgroundColor: 'var(--vc-danger-soft)', color: 'var(--vc-danger)' }"
+        >
+          失败
+        </span>
+      </button>
+
+      <!-- Right Side Controls -->
+      <div class="flex items-center gap-1 shrink-0">
+        <span
+          v-if="durationLabel"
+          class="text-[10px] font-mono"
+          :style="{ color: 'var(--vc-fg-faint)' }"
+        >
+          {{ durationLabel }}
+        </span>
+
+        <button
+          v-if="fileChange && !fileChange.reverted"
+          type="button"
+          class="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] vc-hover cursor-pointer opacity-75 hover:opacity-100"
+          :style="{ color: 'var(--vc-link)' }"
+          title="在编辑器中打开原生分屏 Diff"
+          @click.stop="emit('openDiff', fileChange.id)"
+        >
+          <ExternalLink class="w-3 h-3" />
+          <span>Diff</span>
         </button>
+
         <button
           type="button"
-          class="px-2.5 py-1 rounded text-[11px] border cursor-pointer hover:bg-white/10"
-          :style="{ borderColor: 'var(--vc-border)' }"
-          @click="onDecision('allow-session')"
+          class="p-0.5 rounded cursor-pointer opacity-45 group-hover:opacity-90"
+          :title="expanded ? '收起详情' : '展开详情'"
+          @click="expanded = !expanded"
         >
-          本会话放行同类
-        </button>
-        <button
-          type="button"
-          class="px-2.5 py-1 rounded text-[11px] border cursor-pointer hover:bg-red-500/15"
-          :style="{ borderColor: 'var(--vc-danger)', color: 'var(--vc-danger)' }"
-          @click="onDecision('deny')"
-        >
-          拒绝
+          <component :is="expanded ? ChevronDown : ChevronRight" class="w-3.5 h-3.5" />
         </button>
       </div>
     </div>
 
-    <!-- Collapsible Input & Result Details -->
+    <!-- Claude Code Style Inline Permission Confirmation Card -->
+    <div
+      v-if="tool.status === 'awaiting-approval' && tool.approval"
+      class="ml-3 mt-1.5 mb-2 rounded-lg border overflow-hidden"
+      :style="{
+        borderColor: 'var(--vc-brand-border)',
+        backgroundColor: 'var(--vc-bg-elevated)',
+      }"
+    >
+      <div
+        class="flex items-start gap-2 px-3 py-2 border-b"
+        :style="{
+          borderColor: 'var(--vc-border-subtle)',
+          backgroundColor: 'var(--vc-brand-soft)',
+        }"
+      >
+        <ShieldAlert class="w-4 h-4 shrink-0 mt-0.5" :style="{ color: 'var(--vc-brand)' }" />
+        <div class="min-w-0 flex-1">
+          <div class="font-semibold text-[12px]" :style="{ color: 'var(--vc-fg)' }">
+            是否允许执行 {{ tool.toolName }}？
+          </div>
+          <div class="text-[11px] mt-0.5" :style="{ color: 'var(--vc-fg-muted)' }">
+            {{ tool.approval.reason }}
+          </div>
+        </div>
+      </div>
+
+      <!-- Command or Inline Diff Preview -->
+      <div class="px-3 py-2 space-y-2">
+        <div
+          v-if="tool.toolName === 'Bash' && typeof tool.input.command === 'string'"
+          class="rounded-md px-2.5 py-1.5 font-mono text-[11px] overflow-x-auto max-h-28"
+          :style="{ backgroundColor: 'var(--vc-code-bg)' }"
+        >
+          <span :style="{ color: 'var(--vc-fg-faint)' }">$ </span>
+          <span>{{ tool.input.command }}</span>
+        </div>
+
+        <div
+          v-else-if="editDiffInfo && editDiffInfo.lines.length > 0"
+          class="rounded-md border overflow-hidden font-mono text-[11px] max-h-40 overflow-y-auto"
+          :style="{ borderColor: 'var(--vc-border-subtle)', backgroundColor: 'var(--vc-code-bg)' }"
+        >
+          <div
+            v-for="(line, idx) in editDiffInfo.lines"
+            :key="idx"
+            class="px-2 py-0.5 whitespace-pre overflow-x-auto leading-4"
+            :style="{
+              backgroundColor:
+                line.kind === 'add'
+                  ? 'var(--vc-diff-add-bg)'
+                  : line.kind === 'del'
+                    ? 'var(--vc-diff-del-bg)'
+                    : 'transparent',
+              color:
+                line.kind === 'add'
+                  ? 'var(--vc-diff-add-fg)'
+                  : line.kind === 'del'
+                    ? 'var(--vc-diff-del-fg)'
+                    : 'var(--vc-fg-faint)',
+            }"
+          >{{ line.kind === 'add' ? '+' : line.kind === 'del' ? '-' : ' ' }} {{ line.text }}</div>
+        </div>
+
+        <div
+          v-else-if="primaryTarget"
+          class="rounded-md px-2.5 py-1.5 font-mono text-[11px] overflow-x-auto"
+          :style="{ backgroundColor: 'var(--vc-code-bg)' }"
+        >
+          {{ filePathStr || primaryTarget }}
+        </div>
+
+        <!-- Claude Code Numbered Permission Choices -->
+        <div class="flex flex-col gap-1 pt-0.5">
+          <button
+            type="button"
+            class="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-md text-left text-[12px] font-medium cursor-pointer transition-opacity hover:opacity-90"
+            :style="{ backgroundColor: 'var(--vc-brand)', color: '#ffffff' }"
+            @click="onDecision('allow')"
+          >
+            <span class="font-mono text-[10px] opacity-80 w-3.5">1</span>
+            <span>允许一次</span>
+          </button>
+          <button
+            type="button"
+            class="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-md border text-left text-[12px] vc-hover cursor-pointer"
+            :style="{ borderColor: 'var(--vc-border)', color: 'var(--vc-fg)' }"
+            @click="onDecision('allow-session')"
+          >
+            <span class="font-mono text-[10px] opacity-60 w-3.5">2</span>
+            <span>本会话自动放行同类操作</span>
+          </button>
+          <button
+            type="button"
+            class="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-md border text-left text-[12px] vc-hover cursor-pointer"
+            :style="{ borderColor: 'var(--vc-border-subtle)', color: 'var(--vc-danger)' }"
+            @click="onDecision('deny')"
+          >
+            <span class="font-mono text-[10px] opacity-70 w-3.5">3</span>
+            <span>拒绝并告知模型</span>
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Collapsible Tree-Indented Output / Inline Diff Details -->
     <div
       v-if="expanded"
-      class="px-2.5 py-2 border-t space-y-1.5 text-[11px]"
+      class="ml-[9px] pl-3 mt-0.5 mb-1.5 border-l space-y-2 text-[11px]"
       :style="{ borderColor: 'var(--vc-border)' }"
     >
-      <div>
-        <div class="opacity-60 mb-0.5">Input</div>
-        <pre
-          class="p-1.5 rounded font-mono overflow-x-auto max-h-36"
+      <!-- Bash Command Block -->
+      <div v-if="tool.toolName === 'Bash' && typeof tool.input.command === 'string'">
+        <div
+          class="rounded-md px-2.5 py-1.5 font-mono overflow-x-auto"
           :style="{ backgroundColor: 'var(--vc-code-bg)' }"
-        >{{ formattedInput }}</pre>
+        >
+          <span :style="{ color: 'var(--vc-fg-faint)' }">$ </span>
+          <span>{{ tool.input.command }}</span>
+        </div>
       </div>
-      <div v-if="tool.resultPreview">
-        <div class="opacity-60 mb-0.5">{{ tool.isError ? 'Error / Policy' : 'Output' }}</div>
-        <pre
-          class="p-1.5 rounded font-mono overflow-x-auto max-h-40 whitespace-pre-wrap"
+
+      <!-- Inline Diff Preview for Edit / Write -->
+      <div v-else-if="editDiffInfo && editDiffInfo.lines.length > 0">
+        <div
+          class="flex items-center justify-between px-2 py-1 text-[10.5px] font-mono rounded-t-md border border-b-0"
           :style="{
-            backgroundColor: 'var(--vc-code-bg)',
-            color: tool.isError ? 'var(--vc-danger)' : 'inherit',
+            borderColor: 'var(--vc-border-subtle)',
+            backgroundColor: 'var(--vc-bg-subtle)',
+            color: 'var(--vc-fg-muted)',
+          }"
+        >
+          <span class="truncate">{{ filePathStr }}</span>
+          <span class="shrink-0 ml-2">
+            <span v-if="editDiffInfo.added > 0" :style="{ color: 'var(--vc-diff-add-fg)' }">
+              +{{ editDiffInfo.added }}
+            </span>
+            <span
+              v-if="editDiffInfo.removed > 0"
+              class="ml-1"
+              :style="{ color: 'var(--vc-diff-del-fg)' }"
+            >
+              -{{ editDiffInfo.removed }}
+            </span>
+          </span>
+        </div>
+        <div
+          class="rounded-b-md border overflow-hidden font-mono text-[11px] max-h-56 overflow-y-auto"
+          :style="{ borderColor: 'var(--vc-border-subtle)', backgroundColor: 'var(--vc-code-bg)' }"
+        >
+          <div
+            v-for="(line, idx) in editDiffInfo.lines"
+            :key="idx"
+            class="px-2 py-0.5 whitespace-pre overflow-x-auto leading-4"
+            :style="{
+              backgroundColor:
+                line.kind === 'add'
+                  ? 'var(--vc-diff-add-bg)'
+                  : line.kind === 'del'
+                    ? 'var(--vc-diff-del-bg)'
+                    : 'transparent',
+              color:
+                line.kind === 'add'
+                  ? 'var(--vc-diff-add-fg)'
+                  : line.kind === 'del'
+                    ? 'var(--vc-diff-del-fg)'
+                    : 'var(--vc-fg-faint)',
+            }"
+          >{{ line.kind === 'add' ? '+' : line.kind === 'del' ? '-' : ' ' }} {{ line.text }}</div>
+        </div>
+      </div>
+
+      <!-- Tool Result / Error Output -->
+      <div v-if="tool.resultPreview">
+        <pre
+          class="p-2 rounded-md font-mono overflow-x-auto max-h-48 whitespace-pre-wrap leading-4"
+          :style="{
+            backgroundColor: tool.isError ? 'var(--vc-danger-soft)' : 'var(--vc-code-bg)',
+            color: tool.isError ? 'var(--vc-danger)' : 'var(--vc-fg-muted)',
           }"
         >{{ tool.resultPreview }}</pre>
+      </div>
+
+      <!-- Optional Raw Arguments Toggle -->
+      <div>
+        <button
+          type="button"
+          class="text-[10px] cursor-pointer hover:underline"
+          :style="{ color: 'var(--vc-fg-faint)' }"
+          @click="showRawJson = !showRawJson"
+        >
+          {{ showRawJson ? '隐藏原始参数' : '查看原始参数' }}
+        </button>
+        <pre
+          v-if="showRawJson"
+          class="mt-1 p-2 rounded-md font-mono overflow-x-auto max-h-36 text-[10.5px]"
+          :style="{ backgroundColor: 'var(--vc-code-bg)', color: 'var(--vc-fg-muted)' }"
+        >{{ formattedInput }}</pre>
       </div>
     </div>
   </div>

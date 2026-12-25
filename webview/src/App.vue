@@ -1,16 +1,26 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue';
-import { Brain, ChevronDown, ChevronRight, Sparkles } from 'lucide-vue-next';
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
+import {
+  ArrowDown,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Copy,
+  Sparkles,
+} from 'lucide-vue-next';
 import { DEFAULT_SECURITY_POLICY } from '@shared/defaults';
 import type {
   ApprovalDecision,
   AttachedContext,
   ChatMessage,
+  FileChangeRecord,
   IdeContextState,
+  MessageSegment,
   ModelProfilePublic,
   SecurityPolicyConfig,
   SessionDetail,
   SessionSummary,
+  ToolCallState,
 } from '@shared/types';
 import { onExtensionEvent, rpc } from './bridge/vscodeApi';
 import ChangedFilesBar from './components/ChangedFilesBar.vue';
@@ -18,7 +28,10 @@ import Composer from './components/Composer.vue';
 import MarkdownView from './components/MarkdownView.vue';
 import SettingsDrawer from './components/SettingsDrawer.vue';
 import ToolCallCard from './components/ToolCallCard.vue';
+import ToolGroupRow from './components/ToolGroupRow.vue';
 import TopBar from './components/TopBar.vue';
+
+const EXPLORATION_TOOLS = new Set(['Read', 'Glob', 'Grep']);
 
 const profiles = ref<ModelProfilePublic[]>([]);
 const activeProfileId = ref<string | null>(null);
@@ -38,6 +51,26 @@ const isRunning = ref(false);
 const settingsOpen = ref(false);
 const errorBanner = ref<string | null>(null);
 const expandedThinking = ref<Record<string, boolean>>({});
+const copiedMsgId = ref<string | null>(null);
+const showScrollToBottom = ref(false);
+
+// Live elapsed ticker for streaming assistant turns
+const nowTick = ref(Date.now());
+let tickTimer: ReturnType<typeof setInterval> | null = null;
+
+watch(isRunning, (running) => {
+  if (running) {
+    nowTick.value = Date.now();
+    if (!tickTimer) {
+      tickTimer = setInterval(() => {
+        nowTick.value = Date.now();
+      }, 200);
+    }
+  } else if (tickTimer) {
+    clearInterval(tickTimer);
+    tickTimer = null;
+  }
+});
 
 const scrollContainerRef = ref<HTMLElement | null>(null);
 const composerRef = ref<InstanceType<typeof Composer> | null>(null);
@@ -47,31 +80,98 @@ const hasActiveProfile = computed(() => {
   return Boolean(p && p.hasApiKey);
 });
 
+const starterPrompts = computed(() => {
+  const prompts: Array<{ label: string; prompt: string }> = [];
+  const errCount = ideContext.value.diagnostics.filter((d) => d.severity === 'error').length;
+  if (errCount > 0) {
+    prompts.push({
+      label: `修复当前文件的 ${errCount} 个错误`,
+      prompt: '请检查当前文件的诊断报错并帮我修复。',
+    });
+  }
+  if (ideContext.value.activeFile) {
+    const fileName = ideContext.value.activeFile.relativePath.split('/').pop() || '当前文件';
+    prompts.push({
+      label: `解释 ${fileName}`,
+      prompt: `请简明解释 ${fileName} 的核心职责与关键逻辑。`,
+    });
+  }
+  prompts.push(
+    {
+      label: '梳理项目结构',
+      prompt: '请帮我快速梳理当前项目的目录结构、技术栈和核心模块。',
+    },
+    {
+      label: '审查代码可优化点',
+      prompt: '请检查当前代码是否存在潜在 bug 或可以优化的地方。',
+    },
+  );
+  return prompts.slice(0, 3);
+});
+
 // rAF-batched streaming delta accumulator to prevent markdown re-parse jank
 const pendingTextDeltas = new Map<string, string>();
 const pendingThinkingDeltas = new Map<string, string>();
 let rafId: number | null = null;
 
-function flushStreamBuffers(): void {
-  rafId = null;
-  let updated = false;
-  for (const [msgId, delta] of pendingTextDeltas.entries()) {
-    const msg = activeSession.value.messages.find((m) => m.id === msgId);
-    if (msg) {
-      msg.content += delta;
-      updated = true;
+function appendSegmentDelta(msg: ChatMessage, type: 'text' | 'thinking', delta: string): void {
+  if (!delta) return;
+  if (!msg.segments) {
+    msg.segments = [];
+  }
+  const last = msg.segments[msg.segments.length - 1];
+  if (type === 'text') {
+    if (last && last.type === 'text') {
+      last.text += delta;
+    } else {
+      msg.segments.push({ type: 'text', text: delta });
+    }
+  } else {
+    const now = Date.now();
+    if (last && last.type === 'thinking') {
+      last.text += delta;
+      last.endedAt = now;
+    } else {
+      msg.segments.push({ type: 'thinking', text: delta, startedAt: now, endedAt: now });
     }
   }
-  pendingTextDeltas.clear();
+}
 
+function ensureToolSegment(msg: ChatMessage, toolUseId: string): void {
+  if (!msg.segments) {
+    msg.segments = [];
+  }
+  const exists = msg.segments.some((s) => s.type === 'tool' && s.toolUseId === toolUseId);
+  if (!exists) {
+    msg.segments.push({ type: 'tool', toolUseId });
+  }
+}
+
+function flushStreamBuffers(): void {
+  if (rafId !== null) {
+    cancelAnimationFrame(rafId);
+    rafId = null;
+  }
+  let updated = false;
   for (const [msgId, delta] of pendingThinkingDeltas.entries()) {
     const msg = activeSession.value.messages.find((m) => m.id === msgId);
     if (msg) {
       msg.thinking = (msg.thinking ?? '') + delta;
+      appendSegmentDelta(msg, 'thinking', delta);
       updated = true;
     }
   }
   pendingThinkingDeltas.clear();
+
+  for (const [msgId, delta] of pendingTextDeltas.entries()) {
+    const msg = activeSession.value.messages.find((m) => m.id === msgId);
+    if (msg) {
+      msg.content += delta;
+      appendSegmentDelta(msg, 'text', delta);
+      updated = true;
+    }
+  }
+  pendingTextDeltas.clear();
 
   if (updated) {
     scrollToBottomIfNear();
@@ -84,13 +184,21 @@ function scheduleFlush(): void {
   }
 }
 
+function onScroll(): void {
+  const el = scrollContainerRef.value;
+  if (!el) return;
+  const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+  showScrollToBottom.value = distanceFromBottom > 140;
+}
+
 function scrollToBottomIfNear(force = false): void {
   void nextTick(() => {
     const el = scrollContainerRef.value;
     if (!el) return;
     const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-    if (force || distanceFromBottom < 120) {
+    if (force || distanceFromBottom < 140) {
       el.scrollTop = el.scrollHeight;
+      showScrollToBottom.value = false;
     }
   });
 }
@@ -102,6 +210,201 @@ function showError(msg: string): void {
       errorBanner.value = null;
     }
   }, 6000);
+}
+
+// Chronological block builder with Claude Code-style exploration tool grouping
+type RenderBlock =
+  | {
+      kind: 'thinking';
+      key: string;
+      text: string;
+      durationLabel: string;
+      isActive: boolean;
+    }
+  | {
+      kind: 'text';
+      key: string;
+      text: string;
+    }
+  | {
+      kind: 'tool';
+      key: string;
+      tool: ToolCallState;
+      fileChange?: FileChangeRecord;
+    }
+  | {
+      kind: 'toolGroup';
+      key: string;
+      tools: ToolCallState[];
+    };
+
+function findMatchingFileChange(
+  msg: ChatMessage,
+  tool: ToolCallState,
+): FileChangeRecord | undefined {
+  if (!msg.fileChanges?.length) return undefined;
+  const rawPath =
+    typeof tool.input?.file_path === 'string'
+      ? tool.input.file_path
+      : typeof tool.input?.path === 'string'
+        ? tool.input.path
+        : '';
+  if (!rawPath) return undefined;
+  const norm = rawPath.replace(/\\/g, '/');
+  return msg.fileChanges.find((c) => {
+    const rel = c.relativePath.replace(/\\/g, '/');
+    const abs = c.filePath.replace(/\\/g, '/');
+    return abs === norm || rel === norm || norm.endsWith(`/${rel}`) || abs.endsWith(`/${norm}`);
+  });
+}
+
+function isGroupableExplorationTool(tool: ToolCallState): boolean {
+  return (
+    EXPLORATION_TOOLS.has(tool.toolName) &&
+    (tool.status === 'completed' || tool.status === 'running')
+  );
+}
+
+function buildRenderBlocks(msg: ChatMessage): RenderBlock[] {
+  const toolById = new Map<string, ToolCallState>();
+  for (const t of msg.toolCalls ?? []) {
+    toolById.set(t.toolUseId, t);
+  }
+
+  // Use chronological segments when available; otherwise fall back cleanly for legacy sessions
+  const rawSegments: MessageSegment[] =
+    msg.segments && msg.segments.length > 0
+      ? msg.segments
+      : [
+          ...(msg.thinking ? [{ type: 'thinking' as const, text: msg.thinking }] : []),
+          ...(msg.toolCalls ?? []).map((t) => ({ type: 'tool' as const, toolUseId: t.toolUseId })),
+          ...(msg.content ? [{ type: 'text' as const, text: msg.content }] : []),
+        ];
+
+  const blocks: RenderBlock[] = [];
+  let pendingGroup: ToolCallState[] = [];
+
+  const flushGroup = () => {
+    if (pendingGroup.length === 0) return;
+    if (pendingGroup.length === 1) {
+      const only = pendingGroup[0];
+      blocks.push({
+        kind: 'tool',
+        key: `${msg.id}:tool:${only.toolUseId}`,
+        tool: only,
+        fileChange: findMatchingFileChange(msg, only),
+      });
+    } else {
+      blocks.push({
+        kind: 'toolGroup',
+        key: `${msg.id}:grp:${pendingGroup[0].toolUseId}`,
+        tools: [...pendingGroup],
+      });
+    }
+    pendingGroup = [];
+  };
+
+  rawSegments.forEach((seg, idx) => {
+    if (seg.type === 'tool') {
+      const tool = toolById.get(seg.toolUseId);
+      if (!tool) return;
+      if (isGroupableExplorationTool(tool)) {
+        pendingGroup.push(tool);
+      } else {
+        flushGroup();
+        blocks.push({
+          kind: 'tool',
+          key: `${msg.id}:tool:${tool.toolUseId}`,
+          tool,
+          fileChange: findMatchingFileChange(msg, tool),
+        });
+      }
+      return;
+    }
+
+    flushGroup();
+
+    if (seg.type === 'thinking') {
+      if (!seg.text.trim()) return;
+      const isLast = idx === rawSegments.length - 1;
+      const isActive = Boolean(msg.isStreaming && isLast);
+      let durationLabel = '';
+      if (seg.startedAt) {
+        const end = isActive ? nowTick.value : seg.endedAt ?? seg.startedAt;
+        const sec = Math.max(0.1, (end - seg.startedAt) / 1000);
+        if (sec >= 0.4) {
+          durationLabel = `${sec.toFixed(1)}s`;
+        }
+      }
+      blocks.push({
+        kind: 'thinking',
+        key: `${msg.id}:think:${idx}`,
+        text: seg.text,
+        durationLabel,
+        isActive,
+      });
+    } else if (seg.type === 'text') {
+      if (!seg.text.trim()) return;
+      blocks.push({
+        kind: 'text',
+        key: `${msg.id}:text:${idx}`,
+        text: seg.text,
+      });
+    }
+  });
+
+  flushGroup();
+  return blocks;
+}
+
+function getStreamingStatusLabel(msg: ChatMessage): string {
+  const tools = msg.toolCalls ?? [];
+  const awaiting = tools.find((t) => t.status === 'awaiting-approval');
+  if (awaiting) {
+    return `等待确认 ${awaiting.toolName}…`;
+  }
+  const running = [...tools].reverse().find((t) => t.status === 'running');
+  if (running) {
+    if (running.toolName === 'Bash') return '正在运行命令…';
+    if (running.toolName === 'Edit' || running.toolName === 'Write') return '正在修改文件…';
+    if (running.toolName === 'Read') return '正在阅读文件…';
+    if (running.toolName === 'Grep' || running.toolName === 'Glob') return '正在搜索代码…';
+    return `正在执行 ${running.toolName}…`;
+  }
+  const lastSeg = msg.segments?.[msg.segments.length - 1];
+  if (lastSeg?.type === 'thinking') {
+    return '思考中…';
+  }
+  if (msg.content) {
+    return '正在回复…';
+  }
+  return '思考与规划中…';
+}
+
+function formatElapsed(createdAt: number): string {
+  const sec = Math.max(0, (nowTick.value - createdAt) / 1000);
+  return `${sec.toFixed(1)}s`;
+}
+
+function formatTokens(n?: number): string {
+  if (!n) return '';
+  return n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n);
+}
+
+async function copyMessageContent(msg: ChatMessage): Promise<void> {
+  const text = msg.content?.trim();
+  if (!text) return;
+  try {
+    await navigator.clipboard.writeText(text);
+    copiedMsgId.value = msg.id;
+    setTimeout(() => {
+      if (copiedMsgId.value === msg.id) {
+        copiedMsgId.value = null;
+      }
+    }, 1400);
+  } catch {
+    // ignore clipboard failures
+  }
 }
 
 let unsubEvents: (() => void) | null = null;
@@ -125,6 +428,7 @@ onMounted(async () => {
           role: 'assistant',
           content: '',
           thinking: '',
+          segments: [],
           modelId: evt.payload.modelId,
           profileName: evt.payload.profileName,
           toolCalls: [],
@@ -147,6 +451,8 @@ onMounted(async () => {
         break;
       }
       case 'event:toolUpdate': {
+        // Flush any buffered text/thinking first to preserve exact chronological order
+        flushStreamBuffers();
         const msg = activeSession.value.messages.find((m) => m.id === evt.payload.messageId);
         if (!msg) break;
         if (!msg.toolCalls) msg.toolCalls = [];
@@ -163,10 +469,12 @@ onMounted(async () => {
         } else {
           msg.toolCalls.push(evt.payload.toolCall);
         }
+        ensureToolSegment(msg, evt.payload.toolCall.toolUseId);
         scrollToBottomIfNear();
         break;
       }
       case 'event:approvalRequest': {
+        flushStreamBuffers();
         const msg = activeSession.value.messages.find((m) => m.id === evt.payload.messageId);
         if (!msg) break;
         if (!msg.toolCalls) msg.toolCalls = [];
@@ -189,6 +497,7 @@ onMounted(async () => {
             approval: evt.payload.approval,
           });
         }
+        ensureToolSegment(msg, evt.payload.approval.toolUseId);
         scrollToBottomIfNear(true);
         break;
       }
@@ -213,10 +522,7 @@ onMounted(async () => {
         break;
       }
       case 'event:assistantDone': {
-        if (rafId !== null) {
-          cancelAnimationFrame(rafId);
-          flushStreamBuffers();
-        }
+        flushStreamBuffers();
         const msg = activeSession.value.messages.find((m) => m.id === evt.payload.messageId);
         if (msg) {
           msg.isStreaming = false;
@@ -264,6 +570,9 @@ onUnmounted(() => {
   if (rafId !== null) {
     cancelAnimationFrame(rafId);
   }
+  if (tickTimer) {
+    clearInterval(tickTimer);
+  }
 });
 
 async function handleSend(text: string, context: AttachedContext): Promise<void> {
@@ -273,6 +582,17 @@ async function handleSend(text: string, context: AttachedContext): Promise<void>
   } catch (err) {
     showError(err instanceof Error ? err.message : String(err));
   }
+}
+
+async function handleQuickPrompt(prompt: string): Promise<void> {
+  if (!hasActiveProfile.value) {
+    settingsOpen.value = true;
+    return;
+  }
+  await handleSend(prompt, {
+    includeActiveFile: Boolean(ideContext.value.activeFile),
+    includeDiagnostics: ideContext.value.diagnostics.some((d) => d.severity === 'error'),
+  });
 }
 
 async function handleAbort(): Promise<void> {
@@ -297,7 +617,11 @@ async function handleRevertFile(msg: ChatMessage, changeId: string): Promise<voi
   }
 }
 
-async function handleRewindTurn(msg: ChatMessage, turnId: string, checkpointUuid?: string): Promise<void> {
+async function handleRewindTurn(
+  msg: ChatMessage,
+  turnId: string,
+  checkpointUuid?: string,
+): Promise<void> {
   const res = await rpc('diff:rewindTurn', { turnId, checkpointUuid });
   if (res.rewound && msg.fileChanges) {
     for (const c of msg.fileChanges) {
@@ -338,6 +662,28 @@ async function handleToggleApprovalMode(): Promise<void> {
     securityPolicy.value.approvalMode === 'silent-safe' ? 'strict-confirm' : 'silent-safe';
   securityPolicy.value = await rpc('policy:update', { approvalMode: next });
 }
+
+async function handleSlashCommand(cmd: string): Promise<void> {
+  switch (cmd) {
+    case 'new':
+    case 'clear':
+      if (!isRunning.value) {
+        await handleNewSession();
+      }
+      break;
+    case 'fork':
+      if (!isRunning.value) {
+        await handleForkSession(activeSession.value.id);
+      }
+      break;
+    case 'settings':
+      settingsOpen.value = true;
+      break;
+    case 'mode':
+      await handleToggleApprovalMode();
+      break;
+  }
+}
 </script>
 
 <template>
@@ -346,13 +692,11 @@ async function handleToggleApprovalMode(): Promise<void> {
       :sessions="sessions"
       :active-session-id="activeSession.id"
       :active-session-title="activeSession.title"
-      :approval-mode="securityPolicy.approvalMode"
       :is-running="isRunning"
       @new-session="handleNewSession"
       @select-session="handleSelectSession"
       @fork-session="handleForkSession"
       @delete-session="handleDeleteSession"
-      @toggle-approval-mode="handleToggleApprovalMode"
       @open-settings="settingsOpen = true"
     />
 
@@ -361,121 +705,210 @@ async function handleToggleApprovalMode(): Promise<void> {
       v-if="errorBanner"
       class="px-3 py-1.5 text-xs border-b flex items-center justify-between gap-2 shrink-0"
       :style="{
-        backgroundColor: 'rgba(248, 113, 113, 0.14)',
+        backgroundColor: 'var(--vc-danger-soft)',
         borderColor: 'var(--vc-danger)',
         color: 'var(--vc-danger)',
       }"
     >
-      <span class="break-words">{{ errorBanner }}</span>
-      <button type="button" class="shrink-0 opacity-75 hover:opacity-100 cursor-pointer" @click="errorBanner = null">
+      <span class="break-words leading-snug">{{ errorBanner }}</span>
+      <button
+        type="button"
+        class="shrink-0 opacity-75 hover:opacity-100 cursor-pointer px-1"
+        @click="errorBanner = null"
+      >
         ✕
       </button>
     </div>
 
-    <!-- Main Chat Stream -->
-    <main ref="scrollContainerRef" class="flex-1 overflow-y-auto px-3 py-3 space-y-4">
-      <!-- Minimal Empty State -->
+    <!-- Main Chat Stream Wrapper (anchors jump-to-bottom cleanly above Composer) -->
+    <div class="relative flex-1 min-h-0 flex flex-col">
+      <main
+        ref="scrollContainerRef"
+        class="flex-1 overflow-y-auto px-3.5 py-4 space-y-5"
+        @scroll="onScroll"
+      >
+      <!-- Claude Code Minimal Welcome Canvas -->
       <div
         v-if="activeSession.messages.length === 0"
-        class="h-full flex flex-col items-center justify-center text-center px-4 space-y-3 opacity-85"
+        class="h-full flex flex-col items-center justify-center text-center px-3"
       >
-        <div
-          class="w-10 h-10 rounded-xl flex items-center justify-center border"
-          :style="{ borderColor: 'var(--vc-border)', backgroundColor: 'var(--vc-bg-elevated)' }"
-        >
-          <Sparkles class="w-5 h-5" :style="{ color: 'var(--vc-accent)' }" />
+        <div class="w-full max-w-[300px] space-y-5">
+          <div class="flex flex-col items-center space-y-2.5">
+            <div
+              class="w-10 h-10 rounded-xl flex items-center justify-center border"
+              :style="{
+                borderColor: 'var(--vc-brand-border)',
+                backgroundColor: 'var(--vc-brand-soft)',
+              }"
+            >
+              <Sparkles class="w-5 h-5" :style="{ color: 'var(--vc-brand)' }" />
+            </div>
+            <div class="space-y-1">
+              <div class="text-[14px] font-semibold tracking-tight">
+                VeloCode
+                <span
+                  v-if="ideContext.workspaceName"
+                  class="font-normal text-xs ml-1"
+                  :style="{ color: 'var(--vc-fg-muted)' }"
+                >
+                  · {{ ideContext.workspaceName }}
+                </span>
+              </div>
+              <p class="text-[12px] leading-relaxed" :style="{ color: 'var(--vc-fg-muted)' }">
+                直接描述你的目标，或输入 <code class="font-mono text-[11px]">@</code> 引用文件、<code class="font-mono text-[11px]">/</code> 执行快捷指令
+              </p>
+            </div>
+          </div>
+
+          <!-- Primary CTA if API not configured -->
+          <div v-if="!hasActiveProfile">
+            <button
+              type="button"
+              class="w-full py-2 px-3 rounded-lg text-xs font-medium cursor-pointer transition-opacity hover:opacity-90"
+              :style="{ backgroundColor: 'var(--vc-brand)', color: '#ffffff' }"
+              @click="settingsOpen = true"
+            >
+              配置 API Key 开始使用
+            </button>
+          </div>
+
+          <!-- Quick Suggested Prompts (Claude Code Style) -->
+          <div v-else class="space-y-1.5 text-left">
+            <button
+              v-for="item in starterPrompts"
+              :key="item.label"
+              type="button"
+              class="w-full px-3 py-2 rounded-lg border text-xs vc-hover cursor-pointer flex items-center justify-between gap-2 transition-colors"
+              :style="{
+                borderColor: 'var(--vc-border-subtle)',
+                backgroundColor: 'var(--vc-bg-subtle)',
+                color: 'var(--vc-fg)',
+              }"
+              @click="handleQuickPrompt(item.prompt)"
+            >
+              <span class="truncate">{{ item.label }}</span>
+              <ChevronRight class="w-3.5 h-3.5 shrink-0 opacity-45" />
+            </button>
+          </div>
         </div>
-        <div class="space-y-1">
-          <div class="text-sm font-semibold">VeloCode</div>
-          <p class="text-xs opacity-70 max-w-[260px] leading-relaxed">
-            基于 Pi Agent SDK · 原生多协议 · 免弹窗安全审批 · 原生分屏 Diff 回滚
-          </p>
-        </div>
-        <button
-          v-if="!hasActiveProfile"
-          type="button"
-          class="px-3 py-1.5 rounded-md text-xs font-medium cursor-pointer"
-          :style="{ backgroundColor: 'var(--vc-accent)', color: 'var(--vc-accent-fg)' }"
-          @click="settingsOpen = true"
-        >
-          配置 API Key 开始使用
-        </button>
       </div>
 
-      <!-- Messages -->
+      <!-- Messages Feed -->
       <template v-for="msg in activeSession.messages" :key="msg.id">
-        <!-- User Message -->
-        <div v-if="msg.role === 'user'" class="space-y-1">
+        <!-- User Turn -->
+        <div v-if="msg.role === 'user'" class="group">
           <div
-            class="rounded-lg px-3 py-2 text-[13px] border"
+            class="rounded-xl px-3.5 py-2.5 text-[13px] border relative"
             :style="{
-              backgroundColor: 'var(--vc-bg-elevated)',
-              borderColor: 'var(--vc-border)',
+              backgroundColor: 'var(--vc-bg-user)',
+              borderColor: 'var(--vc-border-subtle)',
             }"
           >
             <div v-if="msg.attachedContextLabel?.length" class="flex flex-wrap gap-1 mb-1.5">
               <span
                 v-for="label in msg.attachedContextLabel"
                 :key="label"
-                class="px-1.5 py-0.5 rounded text-[10px] font-mono opacity-80"
-                :style="{ backgroundColor: 'var(--vc-code-bg)' }"
+                class="px-1.5 py-0.5 rounded text-[10.5px] font-mono"
+                :style="{
+                  backgroundColor: 'var(--vc-code-bg)',
+                  color: 'var(--vc-fg-muted)',
+                }"
               >
                 {{ label }}
               </span>
             </div>
-            <div class="whitespace-pre-wrap break-words">{{ msg.content }}</div>
+            <div class="whitespace-pre-wrap break-words leading-relaxed">{{ msg.content }}</div>
+
+            <!-- Hover Copy Prompt Button -->
+            <button
+              type="button"
+              class="absolute right-2 top-2 p-1 rounded opacity-0 group-hover:opacity-75 hover:!opacity-100 vc-hover cursor-pointer"
+              title="复制提问"
+              @click="copyMessageContent(msg)"
+            >
+              <Check v-if="copiedMsgId === msg.id" class="w-3 h-3" :style="{ color: 'var(--vc-success)' }" />
+              <Copy v-else class="w-3 h-3" />
+            </button>
           </div>
         </div>
 
-        <!-- Assistant Message -->
-        <div v-else class="space-y-2">
-          <!-- Collapsible Thinking Block -->
-          <div
-            v-if="msg.thinking"
-            class="rounded-md border text-xs overflow-hidden"
-            :style="{ borderColor: 'var(--vc-border)', backgroundColor: 'rgba(128,128,128,0.05)' }"
-          >
-            <button
-              type="button"
-              class="w-full flex items-center gap-1.5 px-2.5 py-1 text-left opacity-75 hover:opacity-100 cursor-pointer"
-              @click="expandedThinking[msg.id] = !expandedThinking[msg.id]"
-            >
-              <component
-                :is="expandedThinking[msg.id] ? ChevronDown : ChevronRight"
-                class="w-3.5 h-3.5"
-              />
-              <Brain class="w-3.5 h-3.5" />
-              <span>思考过程</span>
-            </button>
-            <div
-              v-if="expandedThinking[msg.id]"
-              class="px-2.5 py-2 border-t text-[11px] opacity-80 whitespace-pre-wrap font-mono max-h-56 overflow-y-auto"
-              :style="{ borderColor: 'var(--vc-border)' }"
-            >
-              {{ msg.thinking }}
+        <!-- Assistant Turn (Interleaved Chronological Timeline) -->
+        <div v-else class="group/assistant space-y-2.5">
+          <template v-for="block in buildRenderBlocks(msg)" :key="block.key">
+            <!-- Minimal Collapsible Thinking Row -->
+            <div v-if="block.kind === 'thinking'" class="text-xs">
+              <button
+                type="button"
+                class="inline-flex items-center gap-1.5 px-1.5 py-0.5 rounded-md vc-hover cursor-pointer select-none"
+                :style="{ color: 'var(--vc-fg-muted)' }"
+                @click="expandedThinking[block.key] = !expandedThinking[block.key]"
+              >
+                <component
+                  :is="expandedThinking[block.key] ? ChevronDown : ChevronRight"
+                  class="w-3.5 h-3.5 opacity-60"
+                />
+                <span :class="{ 'vc-shimmer': block.isActive }">
+                  {{
+                    block.isActive
+                      ? '思考中…'
+                      : block.durationLabel
+                        ? `思考了 ${block.durationLabel}`
+                        : '思考过程'
+                  }}
+                </span>
+              </button>
+              <div
+                v-if="expandedThinking[block.key]"
+                class="ml-[9px] pl-3 mt-1 mb-1 border-l text-[11.5px] whitespace-pre-wrap leading-relaxed max-h-60 overflow-y-auto"
+                :style="{
+                  borderColor: 'var(--vc-border)',
+                  color: 'var(--vc-fg-muted)',
+                }"
+              >
+                {{ block.text }}
+              </div>
             </div>
-          </div>
 
-          <!-- Tool Calls & Inline Approvals -->
-          <div v-if="msg.toolCalls && msg.toolCalls.length > 0" class="space-y-1.5">
-            <ToolCallCard
-              v-for="tool in msg.toolCalls"
-              :key="tool.toolUseId"
-              :tool="tool"
+            <!-- Grouped Exploration Tools (Claude Code "Explored N files, M searches") -->
+            <ToolGroupRow
+              v-else-if="block.kind === 'toolGroup'"
+              :tools="block.tools"
               @respond-approval="handleRespondApproval"
+              @open-diff="handleOpenDiff"
             />
+
+            <!-- Single Tool Call Row (Edit/Write/Bash/Single Read) -->
+            <ToolCallCard
+              v-else-if="block.kind === 'tool'"
+              :tool="block.tool"
+              :file-change="block.fileChange"
+              @respond-approval="handleRespondApproval"
+              @open-diff="handleOpenDiff"
+            />
+
+            <!-- Interleaved Assistant Markdown Text -->
+            <div v-else-if="block.kind === 'text'" class="px-1">
+              <MarkdownView :content="block.text" />
+            </div>
+          </template>
+
+          <!-- Live Streaming Activity Indicator (Claude Code Working Line) -->
+          <div
+            v-if="msg.isStreaming"
+            class="flex items-center gap-2 px-1.5 pt-0.5 text-[11.5px] select-none"
+            :style="{ color: 'var(--vc-fg-muted)' }"
+          >
+            <span
+              class="w-2 h-2 rounded-full vc-dot-running shrink-0"
+              :style="{ backgroundColor: 'var(--vc-brand)' }"
+            />
+            <span class="vc-shimmer">{{ getStreamingStatusLabel(msg) }}</span>
+            <span class="font-mono text-[10.5px]" :style="{ color: 'var(--vc-fg-faint)' }">
+              {{ formatElapsed(msg.createdAt) }}
+            </span>
           </div>
 
-          <!-- Markdown Assistant Content -->
-          <div v-if="msg.content" class="px-0.5">
-            <MarkdownView :content="msg.content" />
-          </div>
-          <div v-else-if="msg.isStreaming" class="flex items-center gap-1.5 text-xs opacity-60 px-0.5">
-            <span class="inline-block w-2 h-2 rounded-full animate-pulse" :style="{ backgroundColor: 'var(--vc-accent)' }" />
-            <span>思考与执行中…</span>
-          </div>
-
-          <!-- Changed Files Diff & Rollback Bar -->
+          <!-- Changed Files Summary & Native Diff / Revert Bar -->
           <ChangedFilesBar
             v-if="msg.fileChanges && msg.fileChanges.length > 0"
             :changes="msg.fileChanges"
@@ -485,29 +918,71 @@ async function handleToggleApprovalMode(): Promise<void> {
             @rewind-turn="(turnId, cp) => handleRewindTurn(msg, turnId, cp)"
           />
 
-          <!-- Subtle Model & Usage Footer -->
+          <!-- Subtle Completed Turn Footer & Copy Action -->
           <div
-            v-if="!msg.isStreaming && (msg.modelId || msg.usage?.inputTokens || msg.usage?.outputTokens)"
-            class="text-[10px] opacity-45 px-0.5 flex flex-wrap items-center gap-2 font-mono"
+            v-if="!msg.isStreaming && (msg.content || msg.modelId || msg.usage)"
+            class="flex items-center justify-between gap-2 px-1 pt-0.5 text-[10.5px]"
+            :style="{ color: 'var(--vc-fg-faint)' }"
           >
-            <span v-if="msg.modelId">{{ msg.modelId }}</span>
-            <span v-if="msg.usage?.inputTokens">in {{ msg.usage.inputTokens }}</span>
-            <span v-if="msg.usage?.outputTokens">out {{ msg.usage.outputTokens }}</span>
-            <span v-if="msg.usage?.durationMs">{{ (msg.usage.durationMs / 1000).toFixed(1) }}s</span>
+            <div class="flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono min-w-0">
+              <span v-if="msg.modelId" class="truncate max-w-[160px]">{{ msg.modelId }}</span>
+              <span v-if="msg.usage?.inputTokens || msg.usage?.outputTokens">
+                {{ formatTokens(msg.usage?.inputTokens) || 0 }} in · {{ formatTokens(msg.usage?.outputTokens) || 0 }} out
+              </span>
+              <span v-if="msg.usage?.durationMs">
+                {{ (msg.usage.durationMs / 1000).toFixed(1) }}s
+              </span>
+            </div>
+            <button
+              v-if="msg.content"
+              type="button"
+              class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded vc-hover cursor-pointer opacity-0 group-hover/assistant:opacity-80 hover:!opacity-100 shrink-0"
+              :style="{ color: 'var(--vc-fg-muted)' }"
+              title="复制回答"
+              @click="copyMessageContent(msg)"
+            >
+              <Check v-if="copiedMsgId === msg.id" class="w-3 h-3" :style="{ color: 'var(--vc-success)' }" />
+              <Copy v-else class="w-3 h-3" />
+              <span>{{ copiedMsgId === msg.id ? '已复制' : '复制' }}</span>
+            </button>
           </div>
         </div>
       </template>
-    </main>
+      </main>
+
+      <!-- Floating Jump-to-Bottom Button -->
+      <div
+        v-if="showScrollToBottom"
+        class="pointer-events-none absolute left-0 right-0 bottom-3 flex justify-center z-10"
+      >
+        <button
+          type="button"
+          class="pointer-events-auto inline-flex items-center gap-1 px-2.5 py-1 rounded-full border shadow-lg text-[11px] cursor-pointer vc-hover"
+          :style="{
+            backgroundColor: 'var(--vc-bg-elevated)',
+            borderColor: 'var(--vc-border)',
+            color: 'var(--vc-fg)',
+          }"
+          @click="scrollToBottomIfNear(true)"
+        >
+          <ArrowDown class="w-3 h-3" />
+          <span>回到底部</span>
+        </button>
+      </div>
+    </div>
 
     <Composer
       ref="composerRef"
       :ide-context="ideContext"
       :profiles="profiles"
       :active-profile-id="activeProfileId"
+      :approval-mode="securityPolicy.approvalMode"
       :is-running="isRunning"
       :has-active-profile="hasActiveProfile"
       @send="handleSend"
       @abort="handleAbort"
+      @toggle-approval-mode="handleToggleApprovalMode"
+      @slash-command="handleSlashCommand"
       @profiles-updated="
         (p, active) => {
           profiles = p;
