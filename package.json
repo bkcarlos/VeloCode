@@ -2,7 +2,7 @@
   "name": "velocode",
   "displayName": "VeloCode",
   "description": "Lightweight VS Code AI coding assistant powered by Pi Agent SDK with multi-protocol APIs, zero-popup programmatic approval, and split-friendly diff workflow.",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "publisher": "velocode",
   "repository": {
     "type": "git",
