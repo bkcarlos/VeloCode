@@ -5,6 +5,7 @@ import type {
   RpcMethodMap,
   RpcRequestMessage,
 } from '@shared/protocol';
+import { t } from '../i18n';
 
 interface VsCodeWebviewApi {
   postMessage(message: unknown): void;
@@ -76,7 +77,14 @@ export function rpc<M extends RpcMethod>(
         ? window.setTimeout(() => {
             if (pending.has(id)) {
               pending.delete(id);
-              reject(new Error(`请求超时 (${Math.round(timeoutMs / 1000)}s): ${method}`));
+              reject(
+                new Error(
+                  t('common.requestTimeout', {
+                    sec: Math.round(timeoutMs / 1000),
+                    method,
+                  }),
+                ),
+              );
             }
           }, timeoutMs)
         : null;

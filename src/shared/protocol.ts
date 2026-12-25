@@ -5,6 +5,7 @@ import type {
   ChatMessage,
   FileChangeRecord,
   IdeContextState,
+  Locale,
   ModelOption,
   ModelProfilePublic,
   PendingApproval,
@@ -78,6 +79,10 @@ export interface RpcMethodMap {
     params: Partial<SecurityPolicyConfig>;
     result: SecurityPolicyConfig;
   };
+  'locale:update': {
+    params: { locale: Locale };
+    result: { locale: Locale };
+  };
   'session:new': {
     params: undefined;
     result: { sessions: SessionSummary[]; activeSession: SessionDetail };
@@ -134,6 +139,7 @@ export type ExtensionEventMessage =
   | { kind: 'event:assistantDone'; payload: { messageId: string; usage?: TokenUsageSummary; error?: string } }
   | { kind: 'event:sessionsUpdated'; payload: { sessions: SessionSummary[]; activeSessionId: string } }
   | { kind: 'event:profilesUpdated'; payload: { profiles: ModelProfilePublic[]; activeProfileId: string | null } }
+  | { kind: 'event:localeUpdated'; payload: { locale: Locale } }
   | { kind: 'event:openSettings'; payload: undefined }
   | { kind: 'event:attachSelection'; payload: undefined };
 

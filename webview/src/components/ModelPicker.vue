@@ -10,6 +10,9 @@ import {
 } from 'lucide-vue-next';
 import type { ModelOption, ModelProfilePublic } from '@shared/types';
 import { rpc } from '../bridge/vscodeApi';
+import { useI18n } from '../i18n';
+
+const { t } = useI18n();
 
 const props = defineProps<{
   profiles: ModelProfilePublic[];
@@ -89,7 +92,7 @@ async function refreshModels(profileId: string): Promise<void> {
     fetchStatusMsg.value = {
       profileId,
       ok: res.ok,
-      text: res.ok ? `已同步 ${res.models.length} 个模型` : res.message,
+      text: res.ok ? t('modelPicker.syncedModels', { count: res.models.length }) : res.message,
     };
   } finally {
     refreshingProfileId.value = null;
@@ -146,14 +149,17 @@ onUnmounted(() => {
       :disabled="disabled"
       :title="
         activeProfile
-          ? `当前配置: ${activeProfile.name}\n当前模型: ${activeProfile.modelId}\n点击在会话中切换模型`
-          : '点击配置 API Key 与模型'
+          ? t('modelPicker.triggerTooltip', {
+              profile: activeProfile.name,
+              model: activeProfile.modelId,
+            })
+          : t('modelPicker.configureTooltip')
       "
       @click.stop="toggleOpen"
     >
       <Cpu class="w-3.5 h-3.5 shrink-0 opacity-75" />
       <span class="truncate font-mono">
-        {{ activeProfile ? activeProfile.modelId : '配置模型 API' }}
+        {{ activeProfile ? activeProfile.modelId : t('modelPicker.configureApi') }}
       </span>
       <ChevronDown class="w-3 h-3 shrink-0 opacity-55" />
     </button>
@@ -175,7 +181,7 @@ onUnmounted(() => {
           v-model="searchQuery"
           type="text"
           class="flex-1 bg-transparent text-xs outline-none"
-          placeholder="搜索模型或配置源..."
+          :placeholder="t('modelPicker.searchPlaceholder')"
         />
       </div>
 
@@ -190,7 +196,7 @@ onUnmounted(() => {
             <button
               type="button"
               class="inline-flex items-center gap-0.5 px-1 py-0.5 rounded vc-hover cursor-pointer shrink-0"
-              title="从上游接口重新拉取模型列表"
+              :title="t('modelPicker.refreshTooltip')"
               :disabled="refreshingProfileId === group.profile.id"
               @click="refreshModels(group.profile.id)"
             >
@@ -198,7 +204,7 @@ onUnmounted(() => {
                 class="w-3 h-3"
                 :class="{ 'animate-spin': refreshingProfileId === group.profile.id }"
               />
-              <span>刷新</span>
+              <span>{{ t('common.refresh') }}</span>
             </button>
           </div>
 
@@ -240,7 +246,7 @@ onUnmounted(() => {
         </div>
 
         <div v-if="filteredGroups.length === 0" class="px-2 py-4 text-center text-xs opacity-60">
-          未匹配到模型
+          {{ t('modelPicker.noMatches') }}
         </div>
       </div>
 
@@ -255,7 +261,7 @@ onUnmounted(() => {
             type="text"
             class="flex-1 px-2 py-1 rounded-md border text-[11px] font-mono outline-none"
             :style="{ backgroundColor: 'var(--vc-bg-input)', borderColor: 'var(--vc-border)' }"
-            placeholder="手动输入模型 ID 回车切换..."
+            :placeholder="t('modelPicker.customModelPlaceholder')"
           />
           <button
             type="submit"
@@ -263,7 +269,7 @@ onUnmounted(() => {
             :style="{ backgroundColor: 'var(--vc-brand)', color: '#ffffff' }"
             :disabled="!customModelInput.trim()"
           >
-            切换
+            {{ t('common.switch') }}
           </button>
         </form>
         <button
@@ -275,7 +281,7 @@ onUnmounted(() => {
           "
         >
           <Settings2 class="w-3.5 h-3.5" />
-          <span>管理账号与 API 配置</span>
+          <span>{{ t('modelPicker.manageProfiles') }}</span>
         </button>
       </div>
     </div>

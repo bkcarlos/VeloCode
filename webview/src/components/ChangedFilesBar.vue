@@ -2,6 +2,9 @@
 import { computed, ref } from 'vue';
 import { ChevronDown, ChevronRight, FileDiff, RotateCcw, Undo2 } from 'lucide-vue-next';
 import type { FileChangeRecord } from '@shared/types';
+import { useI18n } from '../i18n';
+
+const { t } = useI18n();
 
 const props = defineProps<{
   changes: FileChangeRecord[];
@@ -67,7 +70,11 @@ function splitPath(relPath: string): { name: string; dir: string } {
         />
         <FileDiff class="w-3.5 h-3.5 shrink-0 opacity-75" />
         <span class="font-medium truncate">
-          {{ changes.length }} 个文件已变更
+          {{
+            changes.length === 1
+              ? t('changes.fileChangedOne')
+              : t('changes.fileChangedMany', { count: changes.length })
+          }}
         </span>
         <span
           v-if="totals.added > 0 || totals.removed > 0"
@@ -87,11 +94,11 @@ function splitPath(relPath: string): { name: string; dir: string } {
         type="button"
         class="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] border vc-hover cursor-pointer shrink-0"
         :style="{ borderColor: 'var(--vc-border)', color: 'var(--vc-fg-muted)' }"
-        title="将本轮所有文件改动回滚到执行前状态"
+        :title="t('changes.revertAllTitle')"
         @click="emit('rewindTurn', turnId, checkpointUuid)"
       >
         <RotateCcw class="w-3 h-3" />
-        <span>全部撤销</span>
+        <span>{{ t('changes.revertAll') }}</span>
       </button>
     </div>
 
@@ -106,7 +113,7 @@ function splitPath(relPath: string): { name: string; dir: string } {
         <button
           type="button"
           class="flex items-center gap-2 min-w-0 flex-1 text-left cursor-pointer"
-          title="点击在编辑器中打开原生分屏 Diff"
+          :title="t('changes.openDiffTitle')"
           @click="emit('openDiff', change.id)"
         >
           <span
@@ -160,7 +167,7 @@ function splitPath(relPath: string): { name: string; dir: string } {
             v-if="!change.reverted"
             type="button"
             class="p-1 rounded vc-hover cursor-pointer opacity-60 group-hover:opacity-100"
-            title="撤销此文件改动"
+            :title="t('changes.revertFileTitle')"
             @click="emit('revertFile', change.id)"
           >
             <Undo2 class="w-3 h-3" />

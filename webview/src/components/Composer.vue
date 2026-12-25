@@ -19,7 +19,10 @@ import type {
   ModelProfilePublic,
 } from '@shared/types';
 import { rpc } from '../bridge/vscodeApi';
+import { useI18n } from '../i18n';
 import ModelPicker from './ModelPicker.vue';
+
+const { t } = useI18n();
 
 const props = defineProps<{
   ideContext: IdeContextState;
@@ -45,12 +48,13 @@ interface SlashCommandItem {
   desc: string;
 }
 
-const SLASH_COMMANDS: SlashCommandItem[] = [
-  { cmd: 'new', label: '/new', desc: '开启新对话' },
-  { cmd: 'fork', label: '/fork', desc: '从当前会话创建分支' },
-  { cmd: 'mode', label: '/mode', desc: '切换权限审批模式（免打扰 / 修改前询问）' },
-  { cmd: 'settings', label: '/settings', desc: '打开模型与安全策略设置' },
-];
+const slashCommands = computed<SlashCommandItem[]>(() => [
+  { cmd: 'new', label: '/new', desc: t('composer.slashNewDesc') },
+  { cmd: 'fork', label: '/fork', desc: t('composer.slashForkDesc') },
+  { cmd: 'mode', label: '/mode', desc: t('composer.slashModeDesc') },
+  { cmd: 'lang', label: '/lang', desc: t('composer.slashLangDesc') },
+  { cmd: 'settings', label: '/settings', desc: t('composer.slashSettingsDesc') },
+]);
 
 const draft = ref('');
 const textareaRef = ref<HTMLTextAreaElement | null>(null);
@@ -71,8 +75,8 @@ const activeSlashIdx = ref(0);
 
 const filteredSlashCommands = computed(() => {
   const q = slashQuery.value.trim().toLowerCase();
-  if (!q) return SLASH_COMMANDS;
-  return SLASH_COMMANDS.filter(
+  if (!q) return slashCommands.value;
+  return slashCommands.value.filter(
     (c) => c.cmd.includes(q) || c.desc.toLowerCase().includes(q),
   );
 });
@@ -199,7 +203,12 @@ function submit(): void {
   // Direct slash command execution on Enter
   if (text.startsWith('/')) {
     const cmdName = text.slice(1).trim().toLowerCase();
-    const matched = SLASH_COMMANDS.find((c) => c.cmd === cmdName || (cmdName === 'clear' && c.cmd === 'new'));
+    const matched = slashCommands.value.find(
+      (c) =>
+        c.cmd === cmdName ||
+        (cmdName === 'clear' && c.cmd === 'new') ||
+        (cmdName === 'language' && c.cmd === 'lang'),
+    );
     if (matched) {
       selectSlashCommand(matched);
       return;
@@ -295,7 +304,7 @@ function onKeydown(e: KeyboardEvent): void {
         :style="{ color: 'var(--vc-fg-muted)' }"
       >
         <Slash class="w-3 h-3" />
-        <span>快捷命令</span>
+        <span>{{ t('composer.slashHeader') }}</span>
       </div>
       <button
         v-for="(item, idx) in filteredSlashCommands"
@@ -325,7 +334,7 @@ function onKeydown(e: KeyboardEvent): void {
       :style="{ backgroundColor: 'var(--vc-bg-elevated)', borderColor: 'var(--vc-border)' }"
     >
       <div class="px-2 py-1 text-[10px] font-medium" :style="{ color: 'var(--vc-fg-muted)' }">
-        引用工作区文件
+        {{ t('composer.atHeader') }}
       </div>
       <button
         v-for="(file, idx) in fileCandidates"
@@ -376,7 +385,7 @@ function onKeydown(e: KeyboardEvent): void {
                   opacity: 0.6,
                 }
           "
-          title="点击切换是否自动附带当前编辑器文件"
+          :title="t('composer.toggleActiveFileTitle')"
           @click="includeActiveFile = !includeActiveFile"
         >
           <FileText class="w-3 h-3 shrink-0 opacity-80" />
@@ -402,7 +411,7 @@ function onKeydown(e: KeyboardEvent): void {
                   opacity: 0.6,
                 }
           "
-          title="点击切换是否带入选中代码段"
+          :title="t('composer.toggleSelectionTitle')"
           @click="includeSelection = !includeSelection"
         >
           <Code2 class="w-3 h-3 shrink-0" />
@@ -427,11 +436,17 @@ function onKeydown(e: KeyboardEvent): void {
                   color: 'var(--vc-fg-muted)',
                 }
           "
-          title="点击将当前文件的报错/警告带入对话"
+          :title="t('composer.toggleDiagnosticsTitle')"
           @click="includeDiagnostics = !includeDiagnostics"
         >
           <AlertTriangle class="w-3 h-3 shrink-0" />
-          <span>{{ errorCount > 0 ? `${errorCount} 错误` : `${ideContext.diagnostics.length} 诊断` }}</span>
+          <span>
+            {{
+              errorCount > 0
+                ? t('composer.errorsCount', { count: errorCount })
+                : t('composer.diagnosticsCount', { count: ideContext.diagnostics.length })
+            }}
+          </span>
         </button>
 
         <span
@@ -464,8 +479,8 @@ function onKeydown(e: KeyboardEvent): void {
           class="w-full bg-transparent resize-none outline-none text-[13px] leading-5 max-h-44 block"
           :placeholder="
             hasActiveProfile
-              ? '输入需求，@ 引用文件，/ 快捷命令…'
-              : '请先配置 API Key 或切换可用模型…'
+              ? t('composer.placeholderReady')
+              : t('composer.placeholderNoProfile')
           "
           @input="handleInput"
           @keydown="onKeydown"
@@ -487,8 +502,8 @@ function onKeydown(e: KeyboardEvent): void {
             }"
             :title="
               approvalMode === 'silent-safe'
-                ? '当前：免打扰模式（常规操作自动执行，仅拦截或确认高危操作）\n点击切换为修改前询问'
-                : '当前：修改前询问（每次文件编辑与命令执行前均需内联确认）\n点击切换为免打扰模式'
+                ? t('composer.modeSilentTooltip')
+                : t('composer.modeStrictTooltip')
             "
             @click="emit('toggleApprovalMode')"
           >
@@ -498,7 +513,13 @@ function onKeydown(e: KeyboardEvent): void {
               :style="{ color: 'var(--vc-success)' }"
             />
             <Shield v-else class="w-3.5 h-3.5 shrink-0" />
-            <span class="truncate">{{ approvalMode === 'silent-safe' ? '免打扰' : '修改前询问' }}</span>
+            <span class="truncate">
+              {{
+                approvalMode === 'silent-safe'
+                  ? t('composer.modeSilentLabel')
+                  : t('composer.modeStrictLabel')
+              }}
+            </span>
           </button>
 
           <span class="opacity-25 text-[10px] select-none">|</span>
@@ -518,7 +539,7 @@ function onKeydown(e: KeyboardEvent): void {
           <button
             type="button"
             class="p-1.5 rounded-md vc-hover cursor-pointer opacity-65 hover:opacity-100"
-            title="引用工作区文件 (@)"
+            :title="t('composer.atButtonTitle')"
             :disabled="isRunning"
             @click="triggerAtPicker"
           >
@@ -531,7 +552,7 @@ function onKeydown(e: KeyboardEvent): void {
             type="button"
             class="w-7 h-7 rounded-lg flex items-center justify-center cursor-pointer shrink-0 transition-opacity hover:opacity-90"
             :style="{ backgroundColor: 'var(--vc-danger)', color: '#ffffff' }"
-            title="停止生成"
+            :title="t('composer.stopTitle')"
             @click="emit('abort')"
           >
             <Square class="w-3 h-3 fill-current" />
@@ -542,7 +563,7 @@ function onKeydown(e: KeyboardEvent): void {
             class="w-7 h-7 rounded-lg flex items-center justify-center cursor-pointer shrink-0 transition-opacity disabled:opacity-35"
             :style="{ backgroundColor: 'var(--vc-brand)', color: '#ffffff' }"
             :disabled="!draft.trim() || (!draft.trim().startsWith('/') && !hasActiveProfile)"
-            title="发送 (Enter)"
+            :title="t('composer.sendTitle')"
             @click="submit"
           >
             <ArrowUp class="w-4 h-4 stroke-[2.25]" />

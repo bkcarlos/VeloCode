@@ -1,3 +1,5 @@
+export type Locale = 'en' | 'zh-CN';
+
 export type ProtocolType =
   | 'anthropic'
   | 'openai-chat'
@@ -182,6 +184,7 @@ export interface SessionDetail extends SessionSummary {
 }
 
 export interface BootstrapState {
+  locale: Locale;
   profiles: ModelProfilePublic[];
   activeProfileId: string | null;
   securityPolicy: SecurityPolicyConfig;

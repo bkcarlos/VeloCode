@@ -2,7 +2,10 @@
 import { computed, ref } from 'vue';
 import { ChevronDown, ChevronRight } from 'lucide-vue-next';
 import type { ApprovalDecision, ToolCallState } from '@shared/types';
+import { useI18n } from '../i18n';
 import ToolCallCard from './ToolCallCard.vue';
+
+const { t } = useI18n();
 
 const props = defineProps<{
   tools: ToolCallState[];
@@ -40,14 +43,26 @@ const summaryLabel = computed(() => {
           ? `"${input.pattern}"`
           : '';
     return target
-      ? `正在探索 ${target} (${props.tools.length})`
-      : `正在探索代码库 (${props.tools.length})`;
+      ? t('toolGroup.exploringTarget', { target, count: props.tools.length })
+      : t('toolGroup.exploringGeneric', { count: props.tools.length });
   }
 
   const parts: string[] = [];
-  if (readCount > 0) parts.push(`阅读 ${readCount} 个文件`);
-  if (searchCount > 0) parts.push(`${searchCount} 次搜索`);
-  return parts.length > 0 ? `已${parts.join('，')}` : `已执行 ${props.tools.length} 项探索`;
+  if (readCount > 0) {
+    parts.push(
+      readCount === 1 ? t('toolGroup.readOne') : t('toolGroup.readMany', { count: readCount }),
+    );
+  }
+  if (searchCount > 0) {
+    parts.push(
+      searchCount === 1
+        ? t('toolGroup.searchOne')
+        : t('toolGroup.searchMany', { count: searchCount }),
+    );
+  }
+  return parts.length > 0
+    ? parts.join(t('toolGroup.exploredJoin'))
+    : t('toolGroup.exploredFallback', { count: props.tools.length });
 });
 </script>
 

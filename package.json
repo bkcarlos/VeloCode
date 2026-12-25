@@ -77,6 +77,19 @@
     "configuration": {
       "title": "VeloCode",
       "properties": {
+        "velocode.locale": {
+          "type": "string",
+          "enum": [
+            "en",
+            "zh-CN"
+          ],
+          "enumDescriptions": [
+            "English (Default)",
+            "简体中文 (Simplified Chinese)"
+          ],
+          "default": "en",
+          "description": "Display language for the VeloCode interface."
+        },
         "velocode.approvalMode": {
           "type": "string",
           "enum": [

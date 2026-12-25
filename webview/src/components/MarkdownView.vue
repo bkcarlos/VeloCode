@@ -2,6 +2,9 @@
 import { computed, ref } from 'vue';
 import MarkdownIt from 'markdown-it';
 import hljs from 'highlight.js/lib/common';
+import { useI18n } from '../i18n';
+
+const { locale, t } = useI18n();
 
 const props = defineProps<{
   content: string;
@@ -31,7 +34,7 @@ const md = new MarkdownIt({
     }
     const label = cleanLang || 'text';
     const encodedRaw = encodeURIComponent(str);
-    return `<div class="vc-code-block"><div class="vc-code-header"><span>${escapeHtml(label)}</span><button type="button" class="vc-code-copy" data-code="${encodedRaw}">Copy</button></div><pre><code class="hljs language-${escapeHtml(label)}">${highlighted}</code></pre></div>`;
+    return `<div class="vc-code-block"><div class="vc-code-header"><span>${escapeHtml(label)}</span><button type="button" class="vc-code-copy" data-code="${encodedRaw}">${escapeHtml(t('common.copy'))}</button></div><pre><code class="hljs language-${escapeHtml(label)}">${highlighted}</code></pre></div>`;
   },
 });
 
@@ -43,7 +46,11 @@ md.renderer.rules.table_open = (tokens, idx, options, env, self) =>
 md.renderer.rules.table_close = (tokens, idx, options, env, self) =>
   `${defaultTableClose ? defaultTableClose(tokens, idx, options, env, self) : self.renderToken(tokens, idx, options)}</div>`;
 
-const renderedHtml = computed(() => md.render(props.content || ''));
+// Reference locale.value so code block "Copy" buttons re-render when language switches
+const renderedHtml = computed(() => {
+  void locale.value;
+  return md.render(props.content || '');
+});
 const containerRef = ref<HTMLElement | null>(null);
 
 async function handleClick(event: MouseEvent): Promise<void> {
@@ -57,10 +64,9 @@ async function handleClick(event: MouseEvent): Promise<void> {
   }
   try {
     await navigator.clipboard.writeText(decodeURIComponent(encoded));
-    const original = target.textContent;
-    target.textContent = 'Copied';
+    target.textContent = t('common.copied');
     setTimeout(() => {
-      target.textContent = original || 'Copy';
+      target.textContent = t('common.copy');
     }, 1200);
   } catch {
     // Clipboard unavailable in some restricted contexts

@@ -15,6 +15,7 @@ import type {
   ChatMessage,
   FileChangeRecord,
   IdeContextState,
+  Locale,
   MessageSegment,
   ModelProfilePublic,
   SecurityPolicyConfig,
@@ -23,6 +24,7 @@ import type {
   ToolCallState,
 } from '@shared/types';
 import { onExtensionEvent, rpc } from './bridge/vscodeApi';
+import { useI18n } from './i18n';
 import ChangedFilesBar from './components/ChangedFilesBar.vue';
 import Composer from './components/Composer.vue';
 import MarkdownView from './components/MarkdownView.vue';
@@ -32,6 +34,7 @@ import ToolGroupRow from './components/ToolGroupRow.vue';
 import TopBar from './components/TopBar.vue';
 
 const EXPLORATION_TOOLS = new Set(['Read', 'Glob', 'Grep']);
+const { locale, setLocale, t } = useI18n();
 
 const profiles = ref<ModelProfilePublic[]>([]);
 const activeProfileId = ref<string | null>(null);
@@ -85,25 +88,26 @@ const starterPrompts = computed(() => {
   const errCount = ideContext.value.diagnostics.filter((d) => d.severity === 'error').length;
   if (errCount > 0) {
     prompts.push({
-      label: `修复当前文件的 ${errCount} 个错误`,
-      prompt: '请检查当前文件的诊断报错并帮我修复。',
+      label: t('welcome.promptFixErrorsLabel', { count: errCount }),
+      prompt: t('welcome.promptFixErrorsText'),
     });
   }
   if (ideContext.value.activeFile) {
-    const fileName = ideContext.value.activeFile.relativePath.split('/').pop() || '当前文件';
+    const fileName =
+      ideContext.value.activeFile.relativePath.split('/').pop() || t('welcome.currentFileFallback');
     prompts.push({
-      label: `解释 ${fileName}`,
-      prompt: `请简明解释 ${fileName} 的核心职责与关键逻辑。`,
+      label: t('welcome.promptExplainFileLabel', { file: fileName }),
+      prompt: t('welcome.promptExplainFileText', { file: fileName }),
     });
   }
   prompts.push(
     {
-      label: '梳理项目结构',
-      prompt: '请帮我快速梳理当前项目的目录结构、技术栈和核心模块。',
+      label: t('welcome.promptProjectOverviewLabel'),
+      prompt: t('welcome.promptProjectOverviewText'),
     },
     {
-      label: '审查代码可优化点',
-      prompt: '请检查当前代码是否存在潜在 bug 或可以优化的地方。',
+      label: t('welcome.promptCodeReviewLabel'),
+      prompt: t('welcome.promptCodeReviewText'),
     },
   );
   return prompts.slice(0, 3);
@@ -361,24 +365,24 @@ function getStreamingStatusLabel(msg: ChatMessage): string {
   const tools = msg.toolCalls ?? [];
   const awaiting = tools.find((t) => t.status === 'awaiting-approval');
   if (awaiting) {
-    return `等待确认 ${awaiting.toolName}…`;
+    return t('status.waitingApproval', { tool: awaiting.toolName });
   }
   const running = [...tools].reverse().find((t) => t.status === 'running');
   if (running) {
-    if (running.toolName === 'Bash') return '正在运行命令…';
-    if (running.toolName === 'Edit' || running.toolName === 'Write') return '正在修改文件…';
-    if (running.toolName === 'Read') return '正在阅读文件…';
-    if (running.toolName === 'Grep' || running.toolName === 'Glob') return '正在搜索代码…';
-    return `正在执行 ${running.toolName}…`;
+    if (running.toolName === 'Bash') return t('status.runningBash');
+    if (running.toolName === 'Edit' || running.toolName === 'Write') return t('status.editingFile');
+    if (running.toolName === 'Read') return t('status.readingFile');
+    if (running.toolName === 'Grep' || running.toolName === 'Glob') return t('status.searchingCode');
+    return t('status.runningTool', { tool: running.toolName });
   }
   const lastSeg = msg.segments?.[msg.segments.length - 1];
   if (lastSeg?.type === 'thinking') {
-    return '思考中…';
+    return t('status.thinking');
   }
   if (msg.content) {
-    return '正在回复…';
+    return t('status.responding');
   }
-  return '思考与规划中…';
+  return t('status.planning');
 }
 
 function formatElapsed(createdAt: number): string {
@@ -541,6 +545,9 @@ onMounted(async () => {
         profiles.value = evt.payload.profiles;
         activeProfileId.value = evt.payload.activeProfileId;
         break;
+      case 'event:localeUpdated':
+        setLocale(evt.payload.locale);
+        break;
       case 'event:openSettings':
         settingsOpen.value = true;
         break;
@@ -552,6 +559,7 @@ onMounted(async () => {
 
   try {
     const state = await rpc('bootstrap');
+    setLocale(state.locale ?? 'en');
     profiles.value = state.profiles;
     activeProfileId.value = state.activeProfileId;
     securityPolicy.value = state.securityPolicy;
@@ -663,6 +671,15 @@ async function handleToggleApprovalMode(): Promise<void> {
   securityPolicy.value = await rpc('policy:update', { approvalMode: next });
 }
 
+async function handleUpdateLocale(nextLocale: Locale): Promise<void> {
+  setLocale(nextLocale);
+  try {
+    await rpc('locale:update', { locale: nextLocale });
+  } catch (err) {
+    showError(err instanceof Error ? err.message : String(err));
+  }
+}
+
 async function handleSlashCommand(cmd: string): Promise<void> {
   switch (cmd) {
     case 'new':
@@ -681,6 +698,10 @@ async function handleSlashCommand(cmd: string): Promise<void> {
       break;
     case 'mode':
       await handleToggleApprovalMode();
+      break;
+    case 'lang':
+    case 'language':
+      await handleUpdateLocale(locale.value === 'en' ? 'zh-CN' : 'en');
       break;
   }
 }
@@ -755,7 +776,11 @@ async function handleSlashCommand(cmd: string): Promise<void> {
                 </span>
               </div>
               <p class="text-[12px] leading-relaxed" :style="{ color: 'var(--vc-fg-muted)' }">
-                直接描述你的目标，或输入 <code class="font-mono text-[11px]">@</code> 引用文件、<code class="font-mono text-[11px]">/</code> 执行快捷指令
+                {{ t('welcome.subtitlePrefix') }}
+                <code class="font-mono text-[11px]">@</code>
+                {{ t('welcome.subtitleMid') }}
+                <code class="font-mono text-[11px]">/</code>
+                {{ t('welcome.subtitleSuffix') }}
               </p>
             </div>
           </div>
@@ -768,7 +793,7 @@ async function handleSlashCommand(cmd: string): Promise<void> {
               :style="{ backgroundColor: 'var(--vc-brand)', color: '#ffffff' }"
               @click="settingsOpen = true"
             >
-              配置 API Key 开始使用
+              {{ t('welcome.configureCta') }}
             </button>
           </div>
 
@@ -823,7 +848,7 @@ async function handleSlashCommand(cmd: string): Promise<void> {
             <button
               type="button"
               class="absolute right-2 top-2 p-1 rounded opacity-0 group-hover:opacity-75 hover:!opacity-100 vc-hover cursor-pointer"
-              title="复制提问"
+              :title="t('chat.copyPrompt')"
               @click="copyMessageContent(msg)"
             >
               <Check v-if="copiedMsgId === msg.id" class="w-3 h-3" :style="{ color: 'var(--vc-success)' }" />
@@ -850,10 +875,10 @@ async function handleSlashCommand(cmd: string): Promise<void> {
                 <span :class="{ 'vc-shimmer': block.isActive }">
                   {{
                     block.isActive
-                      ? '思考中…'
+                      ? t('chat.thinkingActive')
                       : block.durationLabel
-                        ? `思考了 ${block.durationLabel}`
-                        : '思考过程'
+                        ? t('chat.thoughtFor', { duration: block.durationLabel })
+                        : t('chat.thoughtProcess')
                   }}
                 </span>
               </button>
@@ -938,12 +963,12 @@ async function handleSlashCommand(cmd: string): Promise<void> {
               type="button"
               class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded vc-hover cursor-pointer opacity-0 group-hover/assistant:opacity-80 hover:!opacity-100 shrink-0"
               :style="{ color: 'var(--vc-fg-muted)' }"
-              title="复制回答"
+              :title="t('chat.copyResponse')"
               @click="copyMessageContent(msg)"
             >
               <Check v-if="copiedMsgId === msg.id" class="w-3 h-3" :style="{ color: 'var(--vc-success)' }" />
               <Copy v-else class="w-3 h-3" />
-              <span>{{ copiedMsgId === msg.id ? '已复制' : '复制' }}</span>
+              <span>{{ copiedMsgId === msg.id ? t('common.copied') : t('common.copy') }}</span>
             </button>
           </div>
         </div>
@@ -966,7 +991,7 @@ async function handleSlashCommand(cmd: string): Promise<void> {
           @click="scrollToBottomIfNear(true)"
         >
           <ArrowDown class="w-3 h-3" />
-          <span>回到底部</span>
+          <span>{{ t('chat.jumpToBottom') }}</span>
         </button>
       </div>
     </div>
@@ -994,10 +1019,12 @@ async function handleSlashCommand(cmd: string): Promise<void> {
 
     <SettingsDrawer
       :open="settingsOpen"
+      :locale="locale"
       :profiles="profiles"
       :active-profile-id="activeProfileId"
       :security-policy="securityPolicy"
       @close="settingsOpen = false"
+      @locale-change="handleUpdateLocale"
       @profiles-updated="
         (p, active) => {
           profiles = p;

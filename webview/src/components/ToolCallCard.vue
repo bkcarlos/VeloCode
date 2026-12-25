@@ -7,6 +7,9 @@ import {
   ShieldAlert,
 } from 'lucide-vue-next';
 import type { ApprovalDecision, FileChangeRecord, ToolCallState } from '@shared/types';
+import { useI18n } from '../i18n';
+
+const { t } = useI18n();
 
 const props = defineProps<{
   tool: ToolCallState;
@@ -44,18 +47,18 @@ const filePathStr = computed(() => {
 const toolVerb = computed(() => {
   switch (props.tool.toolName) {
     case 'Read':
-      return 'Read';
+      return t('tool.verb.read');
     case 'Edit':
     case 'MultiEdit':
-      return 'Update';
+      return t('tool.verb.update');
     case 'Write':
-      return 'Write';
+      return t('tool.verb.write');
     case 'Bash':
-      return 'Bash';
+      return t('tool.verb.bash');
     case 'Glob':
-      return 'Search files';
+      return t('tool.verb.searchFiles');
     case 'Grep':
-      return 'Search';
+      return t('tool.verb.search');
     default:
       return props.tool.toolName;
   }
@@ -97,7 +100,7 @@ const secondaryTarget = computed(() => {
     return dirname(filePathStr.value);
   }
   if ((props.tool.toolName === 'Grep' || props.tool.toolName === 'Glob') && typeof input.path === 'string') {
-    return `in ${input.path}`;
+    return t('tool.inDir', { dir: input.path });
   }
   return '';
 });
@@ -278,14 +281,14 @@ function onDecision(decision: ApprovalDecision): void {
           class="px-1.5 py-0.2 rounded text-[10px] shrink-0"
           :style="{ backgroundColor: 'var(--vc-danger-soft)', color: 'var(--vc-danger)' }"
         >
-          已拒绝
+          {{ t('tool.status.denied') }}
         </span>
         <span
           v-else-if="tool.status === 'error'"
           class="px-1.5 py-0.2 rounded text-[10px] shrink-0"
           :style="{ backgroundColor: 'var(--vc-danger-soft)', color: 'var(--vc-danger)' }"
         >
-          失败
+          {{ t('tool.status.failed') }}
         </span>
       </button>
 
@@ -304,17 +307,17 @@ function onDecision(decision: ApprovalDecision): void {
           type="button"
           class="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] vc-hover cursor-pointer opacity-75 hover:opacity-100"
           :style="{ color: 'var(--vc-link)' }"
-          title="在编辑器中打开原生分屏 Diff"
+          :title="t('tool.openDiffTitle')"
           @click.stop="emit('openDiff', fileChange.id)"
         >
           <ExternalLink class="w-3 h-3" />
-          <span>Diff</span>
+          <span>{{ t('tool.openDiff') }}</span>
         </button>
 
         <button
           type="button"
           class="p-0.5 rounded cursor-pointer opacity-45 group-hover:opacity-90"
-          :title="expanded ? '收起详情' : '展开详情'"
+          :title="expanded ? t('tool.collapseDetails') : t('tool.expandDetails')"
           @click="expanded = !expanded"
         >
           <component :is="expanded ? ChevronDown : ChevronRight" class="w-3.5 h-3.5" />
@@ -341,7 +344,7 @@ function onDecision(decision: ApprovalDecision): void {
         <ShieldAlert class="w-4 h-4 shrink-0 mt-0.5" :style="{ color: 'var(--vc-brand)' }" />
         <div class="min-w-0 flex-1">
           <div class="font-semibold text-[12px]" :style="{ color: 'var(--vc-fg)' }">
-            是否允许执行 {{ tool.toolName }}？
+            {{ t('tool.approval.title', { tool: tool.toolName }) }}
           </div>
           <div class="text-[11px] mt-0.5" :style="{ color: 'var(--vc-fg-muted)' }">
             {{ tool.approval.reason }}
@@ -403,7 +406,7 @@ function onDecision(decision: ApprovalDecision): void {
             @click="onDecision('allow')"
           >
             <span class="font-mono text-[10px] opacity-80 w-3.5">1</span>
-            <span>允许一次</span>
+            <span>{{ t('tool.approval.allowOnce') }}</span>
           </button>
           <button
             type="button"
@@ -412,7 +415,7 @@ function onDecision(decision: ApprovalDecision): void {
             @click="onDecision('allow-session')"
           >
             <span class="font-mono text-[10px] opacity-60 w-3.5">2</span>
-            <span>本会话自动放行同类操作</span>
+            <span>{{ t('tool.approval.allowSession') }}</span>
           </button>
           <button
             type="button"
@@ -421,7 +424,7 @@ function onDecision(decision: ApprovalDecision): void {
             @click="onDecision('deny')"
           >
             <span class="font-mono text-[10px] opacity-70 w-3.5">3</span>
-            <span>拒绝并告知模型</span>
+            <span>{{ t('tool.approval.deny') }}</span>
           </button>
         </div>
       </div>
@@ -513,7 +516,7 @@ function onDecision(decision: ApprovalDecision): void {
           :style="{ color: 'var(--vc-fg-faint)' }"
           @click="showRawJson = !showRawJson"
         >
-          {{ showRawJson ? '隐藏原始参数' : '查看原始参数' }}
+          {{ showRawJson ? t('tool.hideRawArgs') : t('tool.showRawArgs') }}
         </button>
         <pre
           v-if="showRawJson"

@@ -7,7 +7,7 @@ import type {
   RpcRequestMessage,
   RpcResponseMessage,
 } from '../../shared/protocol.js';
-import type { SecurityPolicyConfig } from '../../shared/types.js';
+import type { Locale, SecurityPolicyConfig } from '../../shared/types.js';
 import type { AgentRunner } from '../agent/AgentRunner.js';
 import type { PolicyEngine } from '../agent/PolicyEngine.js';
 import type { SnapshotManager } from '../agent/SnapshotManager.js';
@@ -97,6 +97,11 @@ export class VeloCodeViewProvider implements vscode.WebviewViewProvider, vscode.
     }
   }
 
+  private readLocale(): Locale {
+    const raw = vscode.workspace.getConfiguration('velocode').get<string>('locale', 'en');
+    return raw === 'zh-CN' ? 'zh-CN' : 'en';
+  }
+
   private async dispatchRpc<M extends RpcMethod>(
     method: M,
     params: RpcMethodMap[M]['params'],
@@ -128,6 +133,7 @@ export class VeloCodeViewProvider implements vscode.WebviewViewProvider, vscode.
         }
 
         return {
+          locale: this.readLocale(),
           profiles,
           activeProfileId: this.profileManager.getActiveProfileId(),
           securityPolicy: this.policyEngine.getConfig(),
@@ -250,6 +256,16 @@ export class VeloCodeViewProvider implements vscode.WebviewViewProvider, vscode.
           await cfg.update('sensitiveFilePatterns', p.sensitiveFilePatterns, vscode.ConfigurationTarget.Global);
         }
         return updated as RpcMethodMap[M]['result'];
+      }
+
+      case 'locale:update': {
+        const p = params as RpcMethodMap['locale:update']['params'];
+        const nextLocale: Locale = p.locale === 'zh-CN' ? 'zh-CN' : 'en';
+        await vscode.workspace
+          .getConfiguration('velocode')
+          .update('locale', nextLocale, vscode.ConfigurationTarget.Global);
+        this.postEvent({ kind: 'event:localeUpdated', payload: { locale: nextLocale } });
+        return { locale: nextLocale } as RpcMethodMap[M]['result'];
       }
 
       case 'session:new': {

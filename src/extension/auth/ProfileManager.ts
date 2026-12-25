@@ -351,7 +351,7 @@ export class ProfileManager {
       const proxySupport = vscode.workspace?.getConfiguration?.('http')?.get<string>('proxySupport');
       const hint =
         msg.includes('while connecting to ') && proxySupport === 'override'
-          ? '（检测到 VS Code 当前 http.proxySupport="override" 在创建 Socket 前阻塞，请在 VS Code 设置中将 http.proxySupport 改为 "off" 并重载窗口）'
+          ? ' (Detected VS Code http.proxySupport="override" blocking socket creation; set http.proxySupport to "off" in VS Code Settings and reload the window.)'
           : '';
       this.logger?.error(`fetchModels error for ${url}`, error);
       return {
@@ -519,7 +519,7 @@ export class ProfileManager {
       const errText = response.bodyText.slice(0, 260);
       const hint =
         protocol === 'anthropic' && (response.status === 404 || response.status === 405)
-          ? '（提示：该网关可能仅支持 OpenAI 协议，请尝试将协议类型切换为 OpenAI Chat Completions）'
+          ? ' (Hint: this gateway may only support the OpenAI protocol; try switching to OpenAI Chat Completions.)'
           : '';
       this.logger?.warn(`Connection test failed: HTTP ${response.status} (${url})`);
       return {
@@ -533,7 +533,7 @@ export class ProfileManager {
       const proxySupport = vscode.workspace?.getConfiguration?.('http')?.get<string>('proxySupport');
       const hint =
         msg.includes('while connecting to ') && proxySupport === 'override'
-          ? '（检测到 VS Code 当前 http.proxySupport="override" 在创建 Socket 前阻塞，请在 VS Code 设置中将 http.proxySupport 改为 "off" 并重载窗口）'
+          ? ' (Detected VS Code http.proxySupport="override" blocking socket creation; set http.proxySupport to "off" in VS Code Settings and reload the window.)'
           : '';
       this.logger?.error(`Connection test error for ${url}`, error);
       return { ok: false, latencyMs, message: `Connection failed: ${msg}${hint}` };

@@ -2,6 +2,7 @@
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue';
 import {
   Check,
+  Globe,
   KeyRound,
   Loader2,
   Plus,
@@ -12,15 +13,20 @@ import {
   Zap,
 } from 'lucide-vue-next';
 import type {
+  Locale,
   ModelProfilePublic,
   ProtocolType,
   SaveProfileInput,
   SecurityPolicyConfig,
 } from '@shared/types';
 import { rpc } from '../bridge/vscodeApi';
+import { useI18n } from '../i18n';
+
+const { t, LOCALE_OPTIONS } = useI18n();
 
 const props = defineProps<{
   open: boolean;
+  locale: Locale;
   profiles: ModelProfilePublic[];
   activeProfileId: string | null;
   securityPolicy: SecurityPolicyConfig;
@@ -28,6 +34,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   close: [];
+  localeChange: [locale: Locale];
   profilesUpdated: [profiles: ModelProfilePublic[], activeProfileId: string | null];
   policyUpdated: [policy: SecurityPolicyConfig];
 }>();
@@ -64,7 +71,7 @@ const editingProfile = computed(() =>
 
 function startCreateProfile(): void {
   editingId.value = undefined;
-  form.name = 'API 配置';
+  form.name = t('settings.defaultProfileName');
   form.protocol = 'anthropic';
   form.baseUrl = 'https://api.anthropic.com';
   form.modelId = '';
@@ -138,7 +145,7 @@ async function saveProfile(): Promise<void> {
     savingProfile.value = false;
 
     if (saved && saved.hasApiKey) {
-      saveFeedback.value = { ok: true, text: '配置已保存，正在拉取模型列表…' };
+      saveFeedback.value = { ok: true, text: t('settings.feedbackSavedFetching') };
       fetchingModelsId.value = saved.id;
       try {
         const fetched = await rpc('profile:fetchModels', { id: saved.id }, 20000);
@@ -155,23 +162,27 @@ async function saveProfile(): Promise<void> {
           form.modelId = selected.modelId;
         }
         saveFeedback.value = fetched.ok
-          ? { ok: true, text: `已保存并自动获取到 ${fetched.models.length} 个可用模型` }
-          : { ok: false, text: `配置已保存，但拉取模型列表失败：${fetched.message}` };
+          ? { ok: true, text: t('settings.feedbackSavedSynced', { count: fetched.models.length }) }
+          : { ok: false, text: t('settings.feedbackSavedFetchFailed', { message: fetched.message }) };
       } catch (err) {
         saveFeedback.value = {
           ok: false,
-          text: `配置已保存，但拉取模型列表超时/异常：${err instanceof Error ? err.message : String(err)}`,
+          text: t('settings.feedbackSavedFetchError', {
+            message: err instanceof Error ? err.message : String(err),
+          }),
         };
       } finally {
         fetchingModelsId.value = null;
       }
     } else {
-      saveFeedback.value = { ok: true, text: '配置已保存' };
+      saveFeedback.value = { ok: true, text: t('settings.feedbackSaved') };
     }
   } catch (err) {
     saveFeedback.value = {
       ok: false,
-      text: `保存失败：${err instanceof Error ? err.message : String(err)}`,
+      text: t('settings.feedbackSaveFailed', {
+        message: err instanceof Error ? err.message : String(err),
+      }),
     };
   } finally {
     savingProfile.value = false;
@@ -187,13 +198,15 @@ async function fetchModelsForProfile(id: string): Promise<void> {
     testResult.value = {
       id,
       ok: res.ok,
-      message: res.ok ? `已拉取 ${res.models.length} 个可用模型` : res.message,
+      message: res.ok ? t('settings.fetchedModelsOk', { count: res.models.length }) : res.message,
     };
   } catch (err) {
     testResult.value = {
       id,
       ok: false,
-      message: `拉取模型失败：${err instanceof Error ? err.message : String(err)}`,
+      message: t('settings.fetchedModelsError', {
+        message: err instanceof Error ? err.message : String(err),
+      }),
     };
   } finally {
     fetchingModelsId.value = null;
@@ -223,7 +236,9 @@ async function testProfile(id: string): Promise<void> {
     testResult.value = {
       id,
       ok: false,
-      message: `测试异常：${err instanceof Error ? err.message : String(err)}`,
+      message: t('settings.testError', {
+        message: err instanceof Error ? err.message : String(err),
+      }),
     };
   } finally {
     testingId.value = null;
@@ -305,11 +320,40 @@ onUnmounted(() => {
       :style="{ borderColor: 'var(--vc-border)' }"
     >
       <div class="flex items-center gap-2 text-xs font-semibold">
-        <span>VeloCode 设置</span>
+        <span>{{ t('settings.title') }}</span>
       </div>
-      <button type="button" class="p-1 rounded-md vc-hover cursor-pointer" @click="emit('close')">
-        <X class="w-4 h-4" />
-      </button>
+      <div class="flex items-center gap-2">
+        <!-- Quick Language Switcher -->
+        <div
+          class="inline-flex items-center rounded-md border p-0.5 text-[10.5px]"
+          :style="{ borderColor: 'var(--vc-border)', backgroundColor: 'var(--vc-bg-elevated)' }"
+          :title="t('settings.languageLabel')"
+        >
+          <Globe class="w-3 h-3 mx-1 opacity-60 shrink-0" />
+          <button
+            v-for="opt in LOCALE_OPTIONS"
+            :key="opt.value"
+            type="button"
+            class="px-1.5 py-0.5 rounded cursor-pointer transition-colors"
+            :style="
+              locale === opt.value
+                ? { backgroundColor: 'var(--vc-brand)', color: '#ffffff' }
+                : { color: 'var(--vc-fg-muted)' }
+            "
+            @click="emit('localeChange', opt.value)"
+          >
+            {{ opt.label }}
+          </button>
+        </div>
+        <button
+          type="button"
+          class="p-1 rounded-md vc-hover cursor-pointer"
+          :title="t('common.close')"
+          @click="emit('close')"
+        >
+          <X class="w-4 h-4" />
+        </button>
+      </div>
     </div>
 
     <!-- Tabs -->
@@ -325,7 +369,7 @@ onUnmounted(() => {
         @click="activeTab = 'profiles'"
       >
         <KeyRound class="w-3.5 h-3.5" />
-        <span>模型与 API</span>
+        <span>{{ t('settings.tabProfiles') }}</span>
       </button>
       <button
         type="button"
@@ -338,7 +382,7 @@ onUnmounted(() => {
         @click="activeTab = 'security'"
       >
         <Shield class="w-3.5 h-3.5" />
-        <span>免弹窗审批规则</span>
+        <span>{{ t('settings.tabSecurity') }}</span>
       </button>
     </div>
 
@@ -348,7 +392,7 @@ onUnmounted(() => {
       <template v-if="activeTab === 'profiles'">
         <div class="space-y-1.5">
           <div class="flex items-center justify-between">
-            <span class="text-xs font-medium opacity-80">已保存配置（Key 存于 SecretStorage）</span>
+            <span class="text-xs font-medium opacity-80">{{ t('settings.savedProfilesTitle') }}</span>
             <button
               type="button"
               class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] border vc-hover cursor-pointer"
@@ -356,12 +400,12 @@ onUnmounted(() => {
               @click="startCreateProfile"
             >
               <Plus class="w-3 h-3" />
-              <span>新增</span>
+              <span>{{ t('common.new') }}</span>
             </button>
           </div>
 
           <div v-if="profiles.length === 0" class="text-xs opacity-60 py-2">
-            暂无配置，请在下方添加你的第一个 API 配置（原生支持 Anthropic / OpenAI / Gemini）。
+            {{ t('settings.noProfiles') }}
           </div>
 
           <div
@@ -383,7 +427,7 @@ onUnmounted(() => {
                     class="ml-1 px-1.5 py-0.2 rounded text-[10px]"
                     :style="{ backgroundColor: 'var(--vc-brand)', color: '#ffffff' }"
                   >
-                    当前
+                    {{ t('settings.activeBadge') }}
                   </span>
                 </div>
                 <div class="text-[11px] opacity-65 font-mono truncate">
@@ -398,12 +442,12 @@ onUnmounted(() => {
                   :style="{ borderColor: 'var(--vc-border)' }"
                   @click.stop="setActiveProfile(p.id)"
                 >
-                  启用
+                  {{ t('common.enable') }}
                 </button>
                 <button
                   type="button"
                   class="p-1 rounded vc-hover cursor-pointer"
-                  title="拉取可用模型列表"
+                  :title="t('settings.fetchModelsTooltip')"
                   :disabled="fetchingModelsId === p.id"
                   @click.stop="fetchModelsForProfile(p.id)"
                 >
@@ -415,7 +459,7 @@ onUnmounted(() => {
                 <button
                   type="button"
                   class="p-1 rounded vc-hover cursor-pointer"
-                  title="测试连通性"
+                  :title="t('settings.testConnTooltip')"
                   :disabled="testingId === p.id"
                   @click.stop="testProfile(p.id)"
                 >
@@ -425,7 +469,7 @@ onUnmounted(() => {
                 <button
                   type="button"
                   class="p-1 rounded vc-hover cursor-pointer"
-                  title="删除配置"
+                  :title="t('settings.deleteProfileTooltip')"
                   @click.stop="deleteProfile(p.id)"
                 >
                   <Trash2 class="w-3.5 h-3.5" :style="{ color: 'var(--vc-danger)' }" />
@@ -435,12 +479,12 @@ onUnmounted(() => {
 
             <div class="text-[10px] opacity-60 flex items-center justify-between">
               <span>
-                协议: {{ p.protocol }}
+                {{ t('settings.protocolLabel') }}: {{ p.protocol }}
                 <template v-if="p.availableModels?.length">
-                  · {{ p.availableModels.length }} 个模型
+                  · {{ t('settings.modelsCount', { count: p.availableModels.length }) }}
                 </template>
               </span>
-              <span>Key: {{ p.hasApiKey ? p.maskedApiKey : '未设置' }}</span>
+              <span>{{ t('settings.keyLabel') }}: {{ p.hasApiKey ? p.maskedApiKey : t('common.notSet') }}</span>
             </div>
 
             <div
@@ -462,38 +506,40 @@ onUnmounted(() => {
           :style="{ borderColor: 'var(--vc-border)', backgroundColor: 'var(--vc-bg-elevated)' }"
           @submit.prevent="saveProfile"
         >
-          <div class="font-medium">{{ editingId ? '编辑配置' : '新建配置' }}</div>
+          <div class="font-medium">
+            {{ editingId ? t('settings.editProfileHeading') : t('settings.newProfileHeading') }}
+          </div>
 
           <label class="block space-y-1">
-            <span class="opacity-75">配置名称</span>
+            <span class="opacity-75">{{ t('settings.fieldName') }}</span>
             <input
               v-model="form.name"
               type="text"
               required
               class="w-full px-2 py-1.5 rounded border outline-none"
               :style="{ backgroundColor: 'var(--vc-bg-input)', borderColor: 'var(--vc-border)' }"
-              placeholder="例如：公司 Claude 网关"
+              :placeholder="t('settings.fieldNamePlaceholder')"
             />
           </label>
 
           <label class="block space-y-1">
-            <span class="opacity-75">协议类型（Pi Agent 原生直连，无协议转译）</span>
+            <span class="opacity-75">{{ t('settings.fieldProtocol') }}</span>
             <select
               v-model="form.protocol"
               class="w-full px-2 py-1.5 rounded border outline-none"
               :style="{ backgroundColor: 'var(--vc-bg-input)', borderColor: 'var(--vc-border)' }"
             >
-              <option value="anthropic">Anthropic 协议（/v1/messages · 原生支持）</option>
-              <option value="openai-chat">OpenAI Chat Completions（/v1/chat/completions · 原生支持）</option>
-              <option value="openai-responses">OpenAI Responses（/v1/responses · 原生支持）</option>
-              <option value="google-gemini">Google Gemini（/v1beta · 原生支持）</option>
-              <option value="oauth-gemini">Gemini OAuth 登录（Phase 3 规划）</option>
-              <option value="oauth-chatgpt">ChatGPT OAuth 登录（Phase 3 规划）</option>
+              <option value="anthropic">{{ t('settings.protoAnthropic') }}</option>
+              <option value="openai-chat">{{ t('settings.protoOpenAiChat') }}</option>
+              <option value="openai-responses">{{ t('settings.protoOpenAiResponses') }}</option>
+              <option value="google-gemini">{{ t('settings.protoGemini') }}</option>
+              <option value="oauth-gemini">{{ t('settings.protoOAuthGemini') }}</option>
+              <option value="oauth-chatgpt">{{ t('settings.protoOAuthChatGpt') }}</option>
             </select>
           </label>
 
           <label class="block space-y-1">
-            <span class="opacity-75">Base URL</span>
+            <span class="opacity-75">{{ t('settings.fieldBaseUrl') }}</span>
             <input
               v-model="form.baseUrl"
               type="url"
@@ -502,7 +548,7 @@ onUnmounted(() => {
               :style="{ backgroundColor: 'var(--vc-bg-input)', borderColor: 'var(--vc-border)' }"
               :placeholder="
                 form.protocol === 'openai-chat' || form.protocol === 'openai-responses'
-                  ? 'https://api.openai.com/v1 或兼容网关地址'
+                  ? t('settings.baseUrlPlaceholderOpenAi')
                   : form.protocol === 'google-gemini'
                     ? 'https://generativelanguage.googleapis.com/v1beta'
                     : 'https://api.anthropic.com'
@@ -511,7 +557,7 @@ onUnmounted(() => {
           </label>
 
           <label class="block space-y-1">
-            <span class="opacity-75">默认 Model ID（留空保存时自动从接口拉取）</span>
+            <span class="opacity-75">{{ t('settings.fieldModelId') }}</span>
             <input
               v-model="form.modelId"
               type="text"
@@ -520,10 +566,10 @@ onUnmounted(() => {
               :style="{ backgroundColor: 'var(--vc-bg-input)', borderColor: 'var(--vc-border)' }"
               :placeholder="
                 form.protocol === 'openai-chat' || form.protocol === 'openai-responses'
-                  ? '留空自动获取，或输入如 gpt-4o / deepseek-chat'
+                  ? t('settings.modelPlaceholderOpenAi')
                   : form.protocol === 'google-gemini'
-                    ? '留空自动获取，或输入如 gemini-2.5-pro'
-                    : '留空自动获取，或输入如 claude-sonnet-4-5'
+                    ? t('settings.modelPlaceholderGemini')
+                    : t('settings.modelPlaceholderAnthropic')
               "
             />
             <datalist id="velocode-fetched-models">
@@ -537,7 +583,7 @@ onUnmounted(() => {
 
           <label class="block space-y-1">
             <span class="opacity-75">
-              API Key {{ editingId ? '（留空保持已加密存储的 Key 不变）' : '' }}
+              {{ t('settings.fieldApiKey') }}{{ editingId ? t('settings.fieldApiKeyKeepHint') : '' }}
             </span>
             <input
               v-model="form.apiKey"
@@ -556,7 +602,7 @@ onUnmounted(() => {
             :disabled="savingProfile"
           >
             <Loader2 v-if="savingProfile" class="w-3.5 h-3.5 animate-spin" />
-            <span>{{ editingId ? '更新配置并同步模型' : '保存并自动获取模型列表' }}</span>
+            <span>{{ editingId ? t('settings.btnUpdateProfile') : t('settings.btnSaveProfile') }}</span>
           </button>
 
           <div
@@ -579,37 +625,36 @@ onUnmounted(() => {
             class="rounded-md border p-2.5 space-y-1"
             :style="{ borderColor: 'var(--vc-border)', backgroundColor: 'var(--vc-bg-elevated)' }"
           >
-            <div class="font-medium">beforeToolCall 编程式审批说明</div>
+            <div class="font-medium">{{ t('security.introTitle') }}</div>
             <p class="opacity-75 text-[11px] leading-relaxed">
-              常规工作区文件读写与测试命令静默放行；内置硬黑名单（如 <code>rm -rf /</code>、<code>curl | sh</code>）直接拦截并告知模型；
-              高危命令（<code>git push --force</code>、<code>rm -rf</code>）与敏感文件修改在对话内弹出轻量确认卡片。
+              {{ t('security.introDesc') }}
             </p>
           </div>
 
           <label class="block space-y-1">
-            <span class="font-medium">自定义硬拦截 Shell 正则（每行一条，直接拒绝）</span>
+            <span class="font-medium">{{ t('security.denyPatternsLabel') }}</span>
             <textarea
               v-model="denyPatternsText"
               rows="3"
               class="w-full p-2 rounded border font-mono text-[11px] outline-none"
               :style="{ backgroundColor: 'var(--vc-bg-input)', borderColor: 'var(--vc-border)' }"
-              placeholder="例如：&#10;drop\s+database&#10;docker\s+system\s+prune"
+              :placeholder="t('security.denyPatternsPlaceholder')"
             />
           </label>
 
           <label class="block space-y-1">
-            <span class="font-medium">自定义需确认 Shell 正则（每行一条，弹内联确认卡）</span>
+            <span class="font-medium">{{ t('security.askPatternsLabel') }}</span>
             <textarea
               v-model="askPatternsText"
               rows="3"
               class="w-full p-2 rounded border font-mono text-[11px] outline-none"
               :style="{ backgroundColor: 'var(--vc-bg-input)', borderColor: 'var(--vc-border)' }"
-              placeholder="例如：&#10;git\s+push&#10;npm\s+install\s+-g"
+              :placeholder="t('security.askPatternsPlaceholder')"
             />
           </label>
 
           <label class="block space-y-1">
-            <span class="font-medium">敏感文件 Glob 规则（每行一条，写入前需确认）</span>
+            <span class="font-medium">{{ t('security.sensitiveFilesLabel') }}</span>
             <textarea
               v-model="sensitiveFilesText"
               rows="4"
@@ -626,7 +671,7 @@ onUnmounted(() => {
             @click="savePolicy"
           >
             <Check v-if="policySavedToast" class="w-3.5 h-3.5" />
-            <span>{{ policySavedToast ? '已保存规则' : '保存安全策略' }}</span>
+            <span>{{ policySavedToast ? t('security.btnSaved') : t('security.btnSave') }}</span>
           </button>
         </div>
       </template>

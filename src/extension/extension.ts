@@ -1,6 +1,6 @@
 import * as vscode from 'vscode';
 import { DEFAULT_SECURITY_POLICY } from '../shared/defaults.js';
-import type { ApprovalMode, SecurityPolicyConfig } from '../shared/types.js';
+import type { ApprovalMode, Locale, SecurityPolicyConfig } from '../shared/types.js';
 import { AgentRunner } from './agent/AgentRunner.js';
 import { PolicyEngine } from './agent/PolicyEngine.js';
 import { SnapshotManager } from './agent/SnapshotManager.js';
@@ -75,6 +75,14 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     vscode.workspace.onDidChangeConfiguration((e) => {
       if (e.affectsConfiguration('velocode')) {
         policyEngine.updateConfig(readPolicyFromSettings());
+      }
+      if (e.affectsConfiguration('velocode.locale')) {
+        const raw = vscode.workspace.getConfiguration('velocode').get<string>('locale', 'en');
+        const nextLocale: Locale = raw === 'zh-CN' ? 'zh-CN' : 'en';
+        viewProvider?.postEvent({
+          kind: 'event:localeUpdated',
+          payload: { locale: nextLocale },
+        });
       }
     }),
     vscode.workspace.onDidChangeWorkspaceFolders(() => {

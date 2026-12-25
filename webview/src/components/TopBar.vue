@@ -11,6 +11,9 @@ import {
   Trash2,
 } from 'lucide-vue-next';
 import type { SessionSummary } from '@shared/types';
+import { useI18n } from '../i18n';
+
+const { t } = useI18n();
 
 const props = defineProps<{
   sessions: SessionSummary[];
@@ -31,7 +34,11 @@ const showSessions = ref(false);
 const searchQuery = ref('');
 const headerRef = ref<HTMLElement | null>(null);
 
-const displayTitle = computed(() => props.activeSessionTitle || 'New Chat');
+const displayTitle = computed(() =>
+  !props.activeSessionTitle || props.activeSessionTitle === 'New Chat'
+    ? t('topbar.newChat')
+    : props.activeSessionTitle,
+);
 
 const filteredSessions = computed(() => {
   const q = searchQuery.value.trim().toLowerCase();
@@ -41,14 +48,14 @@ const filteredSessions = computed(() => {
 
 function formatRelativeTime(ts: number): string {
   const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
-  if (diffSec < 60) return '刚刚';
+  if (diffSec < 60) return t('time.justNow');
   const diffMin = Math.floor(diffSec / 60);
-  if (diffMin < 60) return `${diffMin}分钟前`;
+  if (diffMin < 60) return t('time.minutesAgo', { n: diffMin });
   const diffHour = Math.floor(diffMin / 60);
-  if (diffHour < 24) return `${diffHour}小时前`;
+  if (diffHour < 24) return t('time.hoursAgo', { n: diffHour });
   const diffDay = Math.floor(diffHour / 24);
-  if (diffDay === 1) return '昨天';
-  if (diffDay < 7) return `${diffDay}天前`;
+  if (diffDay === 1) return t('time.yesterday');
+  if (diffDay < 7) return t('time.daysAgo', { n: diffDay });
   const d = new Date(ts);
   return `${d.getMonth() + 1}/${d.getDate()}`;
 }
@@ -96,7 +103,7 @@ onUnmounted(() => {
     <button
       type="button"
       class="flex items-center gap-1.5 px-2 py-1 rounded-md vc-hover cursor-pointer text-xs min-w-0 max-w-[75%]"
-      title="查看或切换历史会话"
+      :title="t('topbar.switchSessionTitle')"
       @click.stop="toggleSessions"
     >
       <span class="truncate font-medium" :style="{ color: 'var(--vc-fg)' }">
@@ -110,7 +117,7 @@ onUnmounted(() => {
       <button
         type="button"
         class="p-1.5 rounded-md vc-hover cursor-pointer disabled:opacity-40"
-        title="新建对话 (/new)"
+        :title="t('topbar.newSessionTitle')"
         :disabled="isRunning"
         @click="emit('newSession')"
       >
@@ -119,7 +126,7 @@ onUnmounted(() => {
       <button
         type="button"
         class="p-1.5 rounded-md vc-hover cursor-pointer"
-        title="模型与安全设置 (/settings)"
+        :title="t('topbar.settingsTitle')"
         @click="emit('openSettings')"
       >
         <Settings class="w-3.5 h-3.5 opacity-85" />
@@ -137,7 +144,7 @@ onUnmounted(() => {
         class="px-2.5 py-1.5 border-b flex items-center justify-between text-[11px]"
         :style="{ borderColor: 'var(--vc-border-subtle)', color: 'var(--vc-fg-muted)' }"
       >
-        <span class="font-medium">历史会话 ({{ sessions.length }})</span>
+        <span class="font-medium">{{ t('topbar.pastConversations', { count: sessions.length }) }}</span>
         <button
           type="button"
           class="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded vc-hover cursor-pointer text-[11px]"
@@ -149,7 +156,7 @@ onUnmounted(() => {
           "
         >
           <Plus class="w-3 h-3" />
-          <span>新建</span>
+          <span>{{ t('common.new') }}</span>
         </button>
       </div>
 
@@ -164,7 +171,7 @@ onUnmounted(() => {
           v-model="searchQuery"
           type="text"
           class="flex-1 bg-transparent text-xs outline-none"
-          placeholder="搜索会话标题..."
+          :placeholder="t('topbar.searchSessions')"
         />
       </div>
 
@@ -185,11 +192,13 @@ onUnmounted(() => {
         >
           <MessageSquare class="w-3.5 h-3.5 shrink-0 opacity-50" />
           <div class="min-w-0 flex-1">
-            <div class="truncate font-medium">{{ s.title }}</div>
+            <div class="truncate font-medium">
+              {{ s.title === 'New Chat' ? t('topbar.newChat') : s.title }}
+            </div>
             <div class="text-[10px] flex items-center gap-1.5" :style="{ color: 'var(--vc-fg-faint)' }">
               <span>{{ formatRelativeTime(s.updatedAt) }}</span>
               <span>·</span>
-              <span>{{ s.messageCount }} 条消息</span>
+              <span>{{ t('topbar.messagesCount', { count: s.messageCount }) }}</span>
             </div>
           </div>
 
@@ -202,7 +211,7 @@ onUnmounted(() => {
             <button
               type="button"
               class="opacity-0 group-hover:opacity-80 hover:!opacity-100 p-1 rounded vc-hover cursor-pointer"
-              title="从此会话分支 (Fork)"
+              :title="t('topbar.forkSession')"
               :disabled="isRunning"
               @click.stop="
                 emit('forkSession', s.id);
@@ -215,7 +224,7 @@ onUnmounted(() => {
               v-if="sessions.length > 1"
               type="button"
               class="opacity-0 group-hover:opacity-80 hover:!opacity-100 p-1 rounded vc-hover cursor-pointer"
-              title="删除会话"
+              :title="t('topbar.deleteSession')"
               @click.stop="emit('deleteSession', s.id)"
             >
               <Trash2 class="w-3 h-3" :style="{ color: 'var(--vc-danger)' }" />
@@ -228,7 +237,7 @@ onUnmounted(() => {
           class="py-4 text-center text-xs"
           :style="{ color: 'var(--vc-fg-muted)' }"
         >
-          未找到匹配的会话
+          {{ t('topbar.noMatchingSessions') }}
         </div>
       </div>
     </div>
