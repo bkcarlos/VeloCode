@@ -14,6 +14,7 @@ import type {
   ExecutionBudgetConfig,
   FileChangeRecord,
   MessageQueueState,
+  MemoryNotice,
   MessageSegment,
   ModelProfile,
   PendingApproval,
@@ -30,6 +31,7 @@ import type {
 import type { ExtensionEventMessage } from '../../shared/protocol.js';
 import type { ProfileManager } from '../auth/ProfileManager.js';
 import type { IdeContextService } from '../ide/IdeContextService.js';
+import type { MemoryManager } from '../memory/MemoryManager.js';
 import type { SessionManager } from '../session/SessionManager.js';
 import { runWithDirectFetch } from '../utils/httpClient.js';
 import type { Logger } from '../utils/Logger.js';
@@ -262,13 +264,17 @@ export function buildPiModel(profile: ModelProfile): Model<Api> {
   }
 }
 
-function buildSystemPrompt(cwd: string): string {
-  return [
+function buildSystemPrompt(cwd: string, toolNames?: string[], memoryBlock?: string): string {
+  const names =
+    toolNames && toolNames.length > 0
+      ? toolNames.join(', ')
+      : 'Read, Write, Edit, Glob, Grep, Bash, TodoWrite, UpdatePlan';
+  const lines = [
     'You are VeloCode, an expert AI coding assistant running inside VS Code.',
     `Workspace root: ${cwd}`,
     `Platform: ${process.platform} (${process.arch})`,
     '',
-    'Available tools: Read, Write, Edit, Glob, Grep, Bash, TodoWrite, UpdatePlan.',
+    `Available tools: ${names}.`,
     'Guidelines:',
     '- Pre-Action Intent (MANDATORY): Before EVERY tool call or batch of tool calls, first output 1-2 concise sentences explaining what you are about to inspect, change, or run and why (in the same language as the user). Never emit bare tool calls without a preceding intent statement.',
     '- Dynamic Task Checklist: For multi-step tasks (3+ steps, refactors, bug fixes, or multi-file changes), call `TodoWrite` (or `UpdatePlan`) early to publish a concise checklist (`pending` / `in_progress` / `completed`) and keep statuses updated in real time as each step progresses or finishes.',
@@ -276,7 +282,19 @@ function buildSystemPrompt(cwd: string): string {
     '- Prefer Edit for targeted modifications to existing files; use Write for new files.',
     '- Keep explanations concise, accurate, and formatted cleanly in Markdown.',
     '- Respond in the same language as the user.',
-  ].join('\n');
+  ];
+  if (toolNames?.includes('Remember')) {
+    lines.push(
+      '- Memory: when the user says "remember ..." / "记住：..." (or states a lasting project convention/preference), call `Remember` (scope "project" for repo conventions, "user" for personal preferences). Do not save secrets or one-off task details.',
+    );
+  }
+  if (toolNames?.includes('RecallSessions')) {
+    lines.push('- Use `RecallSessions` when the user references earlier conversations or prior fixes.');
+  }
+  if (memoryBlock) {
+    lines.push('', memoryBlock);
+  }
+  return lines.join('\n');
 }
 
 function extractResultText(result: unknown): string {
@@ -342,6 +360,8 @@ export class AgentRunner {
   private readonly steerByMessage = new Map<AgentMessage, PendingSteer>();
   /** REQ-03: steering messages submitted before the Pi Agent instance was created */
   private readonly unsubmittedSteers: AgentMessage[] = [];
+  /** REQ-13: cross-session memory (optional; injected by the extension host) */
+  private memoryManager: MemoryManager | null = null;
 
   constructor(
     private readonly profileManager: ProfileManager,
@@ -372,6 +392,22 @@ export class AgentRunner {
 
   isRunning(): boolean {
     return this.running;
+  }
+
+  setMemoryManager(manager: MemoryManager | null): void {
+    this.memoryManager = manager;
+  }
+
+  async emitMemoryState(): Promise<void> {
+    if (!this.memoryManager) return;
+    try {
+      const state = await this.memoryManager.getState(
+        this.sessionManager.getActiveSession()?.memoryExcluded ?? [],
+      );
+      this.emitEvent({ kind: 'event:memoryUpdated', payload: state });
+    } catch (err) {
+      this.logger.warn(`[memory] Failed to emit memory state: ${err instanceof Error ? err.message : String(err)}`);
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -907,6 +943,7 @@ export class AgentRunner {
     const compactions: CompactionNotice[] = [];
 
     let latestPlan: TaskPlanState | undefined;
+    const memoryNotices: MemoryNotice[] = [];
     let accumulatedText = '';
     let accumulatedThinking = '';
     let streamedTextLen = 0;
@@ -1013,6 +1050,8 @@ export class AgentRunner {
         thinkingPrefs.reasoningEffort,
         model.reasoning,
       );
+      const memoryManager = this.memoryManager;
+      const sessionForTools = this.sessionManager.getActiveSession();
       const tools = createCodingTools(cwd, ai.Type, {
         onPlanUpdate: (plan) => {
           latestPlan = plan;
@@ -1020,6 +1059,37 @@ export class AgentRunner {
             kind: 'event:planUpdate',
             payload: { messageId: assistantMsgId, plan },
           });
+        },
+        onRemember: memoryManager
+          ? async (toolCallId, content, scope) => {
+              const item = await memoryManager.add(scope, content);
+              const notice: MemoryNotice = {
+                toolUseId: toolCallId,
+                itemId: item.id,
+                scope: item.scope,
+                content: item.content,
+                createdAt: Date.now(),
+              };
+              memoryNotices.push(notice);
+              this.emitEvent({ kind: 'event:memorySaved', payload: { messageId: assistantMsgId, notice } });
+              await this.emitMemoryState();
+              return { id: item.id, source: item.source };
+            }
+          : undefined,
+        onRecall: async (query, limit) => {
+          const hits = await this.sessionManager.searchSessions(query, {
+            limit,
+            excludeId: sessionForTools?.id,
+          });
+          if (hits.length === 0) {
+            return `No earlier conversations matched "${query}".`;
+          }
+          return hits
+            .map(
+              (h, idx) =>
+                `${idx + 1}. "${h.title}" (${new Date(h.updatedAt).toISOString().slice(0, 10)})\n${h.snippets.map((s) => `   - ${s}`).join('\n')}`,
+            )
+            .join('\n\n');
         },
       });
 
@@ -1048,12 +1118,24 @@ export class AgentRunner {
         ? (activeSession.agentMessages as AgentMessage[])
         : [];
 
+      // REQ-13: rebuild the memory block every turn so toggles/exclusions take effect immediately
+      let memoryBlock = '';
+      if (memoryManager) {
+        try {
+          memoryManager.invalidate();
+          const built = await memoryManager.buildPromptBlock(activeSession?.memoryExcluded ?? []);
+          memoryBlock = built.block;
+        } catch (err) {
+          this.logger.warn(`[memory] Failed to load memory: ${err instanceof Error ? err.message : String(err)}`);
+        }
+      }
+
       const agent = new core.Agent({
         sessionId: activeSession?.id,
         toolExecution: 'sequential',
         steeringMode: 'all',
         initialState: {
-          systemPrompt: buildSystemPrompt(cwd),
+          systemPrompt: buildSystemPrompt(cwd, tools.map((t) => t.name), memoryBlock),
           model,
           thinkingLevel: effectiveThinkingLevel,
           tools,
@@ -1564,6 +1646,7 @@ export class AgentRunner {
         msg.usage = finalUsage;
         msg.pauseNotice = pauseNotice;
         msg.compactions = compactions.length > 0 ? compactions : undefined;
+        msg.memoryNotices = memoryNotices.length > 0 ? memoryNotices : undefined;
         msg.isStreaming = false;
       });
 
@@ -1609,6 +1692,7 @@ export class AgentRunner {
         msg.usage = fallbackUsage;
         msg.pauseNotice = pauseNotice;
         msg.compactions = compactions.length > 0 ? compactions : undefined;
+        msg.memoryNotices = memoryNotices.length > 0 ? memoryNotices : undefined;
         msg.isStreaming = false;
       });
       this.emitEvent({

@@ -9,6 +9,14 @@ export type TypeBoxFactory = typeof import('@mariozechner/pi-ai').Type;
 
 export interface CodingToolsHooks {
   onPlanUpdate?: (plan: TaskPlanState) => void;
+  /** REQ-13: persist a memory entry (project rule or personal preference) */
+  onRemember?: (
+    toolCallId: string,
+    content: string,
+    scope: 'project' | 'user',
+  ) => Promise<{ id: string; source: string }>;
+  /** REQ-13: search summaries/snippets of past conversations in this workspace */
+  onRecall?: (query: string, limit: number) => Promise<string>;
 }
 
 const MAX_READ_CHARS = 30_000;
@@ -661,5 +669,66 @@ export function createCodingTools(
     },
   };
 
-  return [readTool, writeTool, editTool, globTool, grepTool, bashTool, todoWriteTool, updatePlanTool];
+  const tools: AgentTool<TSchema>[] = [
+    readTool,
+    writeTool,
+    editTool,
+    globTool,
+    grepTool,
+    bashTool,
+    todoWriteTool,
+    updatePlanTool,
+  ];
+
+  if (hooks?.onRemember) {
+    const onRemember = hooks.onRemember;
+    tools.push({
+      name: 'Remember',
+      label: 'Save Memory',
+      description:
+        'Persist a durable rule or preference across future sessions. Use when the user explicitly asks you to remember something (e.g. "remember: ...", "记住：...") or when you discover a stable project convention worth keeping. scope="project" saves to the repo MEMORY.md (shared with the team); scope="user" saves a personal preference across all workspaces. Keep each entry to one concise, actionable sentence.',
+      parameters: Type.Object({
+        content: Type.String({ description: 'One concise, self-contained rule or preference.' }),
+        scope: Type.Optional(
+          Type.Union([Type.Literal('project'), Type.Literal('user')], {
+            description: 'project (default): repo convention; user: personal preference.',
+          }),
+        ),
+      }),
+      async execute(toolCallId, rawParams) {
+        const params = rawParams as { content: string; scope?: 'project' | 'user' };
+        const content = String(params.content ?? '').trim();
+        if (!content) {
+          throw new Error('content must not be empty.');
+        }
+        const scope = params.scope === 'user' ? 'user' : 'project';
+        const saved = await onRemember(toolCallId, content, scope);
+        return textResult(`Saved ${scope} memory to ${saved.source}: ${content}`, {
+          memoryId: saved.id,
+          scope,
+        });
+      },
+    });
+  }
+
+  if (hooks?.onRecall) {
+    const onRecall = hooks.onRecall;
+    tools.push({
+      name: 'RecallSessions',
+      label: 'Recall Past Sessions',
+      description:
+        'Search earlier conversations in this workspace by keywords (error messages, file names, feature names) and return matching snippets. Use when the user refers to previous work or when past context would help.',
+      parameters: Type.Object({
+        query: Type.String({ description: 'Keywords to search for.' }),
+        limit: Type.Optional(Type.Number({ description: 'Max sessions to return (default 5).', minimum: 1, maximum: 10 })),
+      }),
+      async execute(_toolCallId, rawParams) {
+        const params = rawParams as { query: string; limit?: number };
+        const text = await onRecall(String(params.query ?? ''), Math.floor(params.limit ?? 5));
+        return textResult(text, { query: params.query });
+      },
+    });
+  }
+
+  return tools;
 }

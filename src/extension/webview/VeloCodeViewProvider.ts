@@ -1,4 +1,6 @@
 import * as crypto from 'node:crypto';
+import * as fs from 'node:fs/promises';
+import * as path from 'node:path';
 import * as vscode from 'vscode';
 import type {
   ExtensionEventMessage,
@@ -10,6 +12,7 @@ import type {
 import type {
   ExecutionBudgetConfig,
   Locale,
+  MemoryState,
   SecurityPolicyConfig,
   ThinkingPreferences,
 } from '../../shared/types.js';
@@ -23,6 +26,7 @@ import type { SnapshotManager } from '../agent/SnapshotManager.js';
 import type { ProfileManager } from '../auth/ProfileManager.js';
 import type { IdeContextService } from '../ide/IdeContextService.js';
 import { WorkspaceLinkService } from '../ide/WorkspaceLinkService.js';
+import type { MemoryManager } from '../memory/MemoryManager.js';
 import type { SessionManager } from '../session/SessionManager.js';
 import type { Logger } from '../utils/Logger.js';
 
@@ -42,6 +46,7 @@ export class VeloCodeViewProvider implements vscode.WebviewViewProvider, vscode.
     private readonly ideContextService: IdeContextService,
     private readonly agentRunner: AgentRunner,
     private readonly logger: Logger,
+    private readonly memoryManager?: MemoryManager,
   ) {
     this.linkService = new WorkspaceLinkService(() => this.ideContextService.getWorkspaceRoots());
     this.disposables.push(
@@ -58,6 +63,42 @@ export class VeloCodeViewProvider implements vscode.WebviewViewProvider, vscode.
       }),
       this.snapshotManager.startWatching(),
     );
+    this.watchMemoryFiles();
+  }
+
+  /** REQ-13: live-refresh memory when MEMORY.md / CLAUDE.md / AGENTS.md / .velo/rules change */
+  private watchMemoryFiles(): void {
+    if (!this.memoryManager || !vscode.workspace.createFileSystemWatcher) return;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const refresh = () => {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => {
+        this.memoryManager?.invalidate();
+        void this.agentRunner.emitMemoryState();
+      }, 200);
+    };
+    for (const glob of ['**/{MEMORY.md,CLAUDE.md,AGENTS.md}', '**/.velo/rules/*.md']) {
+      const w = vscode.workspace.createFileSystemWatcher(glob);
+      this.disposables.push(w, w.onDidChange(refresh), w.onDidCreate(refresh), w.onDidDelete(refresh));
+    }
+  }
+
+  private async memoryState(): Promise<MemoryState> {
+    if (!this.memoryManager) {
+      return { items: [], sessionExcluded: [] };
+    }
+    return this.memoryManager.getState(this.sessionManager.getActiveSession()?.memoryExcluded ?? []);
+  }
+
+  private async broadcastMemory(): Promise<MemoryState> {
+    const state = await this.memoryState();
+    this.postEvent({ kind: 'event:memoryUpdated', payload: state });
+    return state;
+  }
+
+  private requireMemory(): MemoryManager {
+    if (!this.memoryManager) throw new Error('Memory is unavailable.');
+    return this.memoryManager;
   }
 
   postEvent(event: ExtensionEventMessage): void {
@@ -165,6 +206,7 @@ export class VeloCodeViewProvider implements vscode.WebviewViewProvider, vscode.
           activeSession,
           isRunning: this.agentRunner.isRunning(),
           messageQueue: this.agentRunner.getQueueState(),
+          memory: await this.memoryState().catch(() => undefined),
         } as RpcMethodMap[M]['result'];
       }
 
@@ -448,6 +490,93 @@ export class VeloCodeViewProvider implements vscode.WebviewViewProvider, vscode.
         const p = params as RpcMethodMap['ide:openFile']['params'];
         const res = await this.linkService.openFile(p);
         return res as RpcMethodMap[M]['result'];
+      }
+
+      case 'memory:list': {
+        this.memoryManager?.invalidate();
+        return (await this.memoryState()) as RpcMethodMap[M]['result'];
+      }
+
+      case 'memory:add': {
+        const p = params as RpcMethodMap['memory:add']['params'];
+        await this.requireMemory().add(p.scope, p.content);
+        return (await this.broadcastMemory()) as RpcMethodMap[M]['result'];
+      }
+
+      case 'memory:update': {
+        const p = params as RpcMethodMap['memory:update']['params'];
+        await this.requireMemory().update(p.id, { content: p.content, enabled: p.enabled });
+        return (await this.broadcastMemory()) as RpcMethodMap[M]['result'];
+      }
+
+      case 'memory:delete': {
+        const p = params as RpcMethodMap['memory:delete']['params'];
+        await this.requireMemory().remove(p.id);
+        return (await this.broadcastMemory()) as RpcMethodMap[M]['result'];
+      }
+
+      case 'memory:setSessionExcluded': {
+        const p = params as RpcMethodMap['memory:setSessionExcluded']['params'];
+        const current = new Set(this.sessionManager.getActiveSession()?.memoryExcluded ?? []);
+        if (p.excluded) current.add(p.id);
+        else current.delete(p.id);
+        await this.sessionManager.setMemoryExcluded(Array.from(current));
+        return (await this.broadcastMemory()) as RpcMethodMap[M]['result'];
+      }
+
+      case 'memory:openSource': {
+        const p = params as RpcMethodMap['memory:openSource']['params'];
+        const mm = this.requireMemory();
+        let target: { path: string; line?: number } | undefined;
+        if (p.id) {
+          target = await mm.resolveSourcePath(p.id);
+        } else {
+          const file = p.scope === 'user' ? mm.getUserMemoryPath() : mm.getProjectMemoryPath();
+          if (file) {
+            try {
+              await fs.access(file);
+            } catch {
+              await fs.mkdir(path.dirname(file), { recursive: true });
+              await fs.writeFile(
+                file,
+                p.scope === 'user' ? '# Personal Preferences\n\n' : '# Project Memory\n\n',
+                'utf8',
+              );
+            }
+            target = { path: file };
+          }
+        }
+        if (!target) return { opened: false } as RpcMethodMap[M]['result'];
+        const line = Math.max(0, (target.line ?? 1) - 1);
+        await vscode.window.showTextDocument(vscode.Uri.file(target.path), {
+          preview: true,
+          selection: new vscode.Range(line, 0, line, 0),
+        });
+        return { opened: true } as RpcMethodMap[M]['result'];
+      }
+
+      case 'memory:undoNotice': {
+        const p = params as RpcMethodMap['memory:undoNotice']['params'];
+        await this.requireMemory().remove(p.itemId);
+        await this.sessionManager.updateMessage(p.messageId, (msg) => {
+          const notice = msg.memoryNotices?.find((n) => n.itemId === p.itemId);
+          if (notice) notice.undone = true;
+        });
+        return (await this.broadcastMemory()) as RpcMethodMap[M]['result'];
+      }
+
+      case 'memory:editNotice': {
+        const p = params as RpcMethodMap['memory:editNotice']['params'];
+        const updated = await this.requireMemory().update(p.itemId, { content: p.content });
+        await this.sessionManager.updateMessage(p.messageId, (msg) => {
+          const notice = msg.memoryNotices?.find((n) => n.itemId === p.itemId);
+          if (notice && updated) {
+            notice.itemId = updated.id;
+            notice.content = updated.content;
+          }
+        });
+        const state = await this.broadcastMemory();
+        return { state, itemId: updated?.id } as RpcMethodMap[M]['result'];
       }
 
       default:

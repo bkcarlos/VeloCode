@@ -303,6 +303,8 @@ export interface ChatMessage {
   usage?: TokenUsageSummary;
   pauseNotice?: TurnPauseNotice;
   compactions?: CompactionNotice[];
+  /** REQ-13: memory entries saved during this turn (inline Edit / Undo notice) */
+  memoryNotices?: MemoryNotice[];
   isStreaming?: boolean;
 }
 
@@ -323,6 +325,8 @@ export interface SessionDetail extends SessionSummary {
   agentMessages?: unknown[];
   /** Latest task checklist state for this session */
   activePlan?: TaskPlanState;
+  /** REQ-13: memory item ids temporarily unchecked for this session only */
+  memoryExcluded?: string[];
 }
 
 export interface BootstrapState {
@@ -337,4 +341,49 @@ export interface BootstrapState {
   activeSession: SessionDetail;
   isRunning: boolean;
   messageQueue?: MessageQueueState;
+  memory?: MemoryState;
+}
+
+// ---------------------------------------------------------------------------
+// REQ-13: Cross-session memory
+// ---------------------------------------------------------------------------
+
+export type MemoryScope = 'project' | 'user';
+
+export interface MemoryItem {
+  id: string;
+  scope: MemoryScope;
+  /** `entry`: single bullet (editable); `rule-file`: whole file such as CLAUDE.md / AGENTS.md */
+  kind: 'entry' | 'rule-file';
+  /** Source file (workspace-relative for project items, `preferences.md` for user items) */
+  source: string;
+  title: string;
+  content: string;
+  enabled: boolean;
+  editable: boolean;
+  line?: number;
+  /** Sub-directory scope for nested rule files */
+  appliesTo?: string;
+}
+
+export interface MemoryState {
+  items: MemoryItem[];
+  sessionExcluded: string[];
+  projectFile?: string;
+  userFile?: string;
+}
+
+export interface MemoryPromptSummary {
+  projectCount: number;
+  userCount: number;
+  loadedIds: string[];
+}
+
+export interface MemoryNotice {
+  toolUseId?: string;
+  itemId: string;
+  scope: MemoryScope;
+  content: string;
+  undone?: boolean;
+  createdAt: number;
 }

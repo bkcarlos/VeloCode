@@ -10,6 +10,9 @@ import type {
   FileDiffDetail,
   IdeContextState,
   Locale,
+  MemoryNotice,
+  MemoryScope,
+  MemoryState,
   MessageQueueState,
   MessageSegment,
   QueuedMessage,
@@ -172,6 +175,22 @@ export interface RpcMethodMap {
     params: { path: string; line?: number; column?: number; endLine?: number; split?: boolean };
     result: { opened: boolean; message?: string };
   };
+  'memory:list': { params: undefined; result: MemoryState };
+  'memory:add': { params: { scope: MemoryScope; content: string }; result: MemoryState };
+  'memory:update': {
+    params: { id: string; content?: string; enabled?: boolean };
+    result: MemoryState;
+  };
+  'memory:delete': { params: { id: string }; result: MemoryState };
+  'memory:setSessionExcluded': { params: { id: string; excluded: boolean }; result: MemoryState };
+  'memory:openSource': { params: { id?: string; scope?: MemoryScope }; result: { opened: boolean } };
+  /** Undo an inline "memory saved" notice (deletes the entry and marks the notice undone) */
+  'memory:undoNotice': { params: { messageId: string; itemId: string }; result: MemoryState };
+  /** Edit the content behind an inline "memory saved" notice */
+  'memory:editNotice': {
+    params: { messageId: string; itemId: string; content: string };
+    result: { state: MemoryState; itemId?: string };
+  };
 }
 
 export type RpcMethod = keyof RpcMethodMap;
@@ -205,6 +224,8 @@ export type ExtensionEventMessage =
   | { kind: 'event:toolUpdate'; payload: { messageId: string; toolCall: ToolCallState } }
   | { kind: 'event:planUpdate'; payload: { messageId: string; plan: TaskPlanState } }
   | { kind: 'event:queueUpdated'; payload: MessageQueueState }
+  | { kind: 'event:memoryUpdated'; payload: MemoryState }
+  | { kind: 'event:memorySaved'; payload: { messageId: string; notice: MemoryNotice } }
   | {
       kind: 'event:steerInjected';
       payload: { messageId: string; segment: Extract<MessageSegment, { type: 'steer' }> };

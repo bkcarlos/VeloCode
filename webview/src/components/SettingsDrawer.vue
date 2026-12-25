@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue';
 import {
+  Brain,
   Check,
   Gauge,
   Globe,
@@ -17,6 +18,7 @@ import type {
   BudgetMode,
   ExecutionBudgetConfig,
   Locale,
+  MemoryState,
   ModelProfilePublic,
   ProtocolType,
   ReasoningEffort,
@@ -27,18 +29,20 @@ import type {
 } from '@shared/types';
 import { rpc } from '../bridge/vscodeApi';
 import { useI18n } from '../i18n';
+import MemoryPanel from './MemoryPanel.vue';
 
 const { t, LOCALE_OPTIONS } = useI18n();
 
 const props = defineProps<{
   open: boolean;
-  initialTab?: 'profiles' | 'execution' | 'security';
+  initialTab?: 'profiles' | 'execution' | 'security' | 'memory';
   locale: Locale;
   profiles: ModelProfilePublic[];
   activeProfileId: string | null;
   securityPolicy: SecurityPolicyConfig;
   executionBudget: ExecutionBudgetConfig;
   thinkingPreferences: ThinkingPreferences;
+  memoryState?: MemoryState;
 }>();
 
 const emit = defineEmits<{
@@ -48,9 +52,10 @@ const emit = defineEmits<{
   policyUpdated: [policy: SecurityPolicyConfig];
   budgetUpdated: [budget: ExecutionBudgetConfig];
   thinkingPrefsUpdated: [prefs: ThinkingPreferences];
+  memoryUpdated: [state: MemoryState];
 }>();
 
-const activeTab = ref<'profiles' | 'execution' | 'security'>('profiles');
+const activeTab = ref<'profiles' | 'execution' | 'security' | 'memory'>('profiles');
 
 // Profile Editor Form
 const editingId = ref<string | undefined>(undefined);
@@ -487,6 +492,19 @@ onUnmounted(() => {
       >
         <Shield class="w-3.5 h-3.5" />
         <span>{{ t('settings.tabSecurity') }}</span>
+      </button>
+      <button
+        type="button"
+        class="flex items-center gap-1.5 px-2.5 py-1.5 text-xs border-b-2 cursor-pointer"
+        :style="
+          activeTab === 'memory'
+            ? { borderColor: 'var(--vc-brand)', color: 'var(--vc-fg)' }
+            : { borderColor: 'transparent', color: 'var(--vc-fg-muted)' }
+        "
+        @click="activeTab = 'memory'"
+      >
+        <Brain class="w-3.5 h-3.5" />
+        <span>{{ t('settings.tabMemory') }}</span>
       </button>
     </div>
 
@@ -953,7 +971,7 @@ onUnmounted(() => {
       </template>
 
       <!-- Security Tab -->
-      <template v-else>
+      <template v-else-if="activeTab === 'security'">
         <div class="space-y-3 text-xs">
           <div
             class="rounded-md border p-2.5 space-y-1"
@@ -1008,6 +1026,14 @@ onUnmounted(() => {
             <span>{{ policySavedToast ? t('security.btnSaved') : t('security.btnSave') }}</span>
           </button>
         </div>
+      </template>
+
+      <!-- Memory Tab (REQ-13 /memory) -->
+      <template v-else-if="activeTab === 'memory'">
+        <MemoryPanel
+          :state="memoryState ?? { items: [], sessionExcluded: [] }"
+          @updated="(s) => emit('memoryUpdated', s)"
+        />
       </template>
     </div>
   </div>

@@ -35,6 +35,8 @@ import type {
   FileChangeRecord,
   IdeContextState,
   Locale,
+  MemoryNotice,
+  MemoryState,
   MessageQueueState,
   MessageSegment,
   ModelProfilePublic,
@@ -51,6 +53,8 @@ import { useI18n } from './i18n';
 import Composer from './components/Composer.vue';
 import DiffReviewCard from './components/DiffReviewCard.vue';
 import MarkdownView from './components/MarkdownView.vue';
+import MemoryBanner from './components/MemoryBanner.vue';
+import MemoryNoticeRow from './components/MemoryNoticeRow.vue';
 import MessageQueuePanel from './components/MessageQueuePanel.vue';
 import SettingsDrawer from './components/SettingsDrawer.vue';
 import TaskChecklist from './components/TaskChecklist.vue';
@@ -79,9 +83,10 @@ const activeSession = ref<SessionDetail>({
 });
 const isRunning = ref(false);
 const messageQueue = ref<MessageQueueState>({ items: [], pendingSteers: [], paused: false });
+const memoryState = ref<MemoryState>({ items: [], sessionExcluded: [] });
 const isCompacting = ref(false);
 const settingsOpen = ref(false);
-const settingsInitialTab = ref<'profiles' | 'execution' | 'security'>('profiles');
+const settingsInitialTab = ref<'profiles' | 'execution' | 'security' | 'memory'>('profiles');
 const errorBanner = ref<string | null>(null);
 const expandedCompactions = ref<Record<string, boolean>>({});
 const copiedMsgId = ref<string | null>(null);
@@ -292,6 +297,11 @@ type RenderBlock =
       text: string;
     }
   | {
+      kind: 'memory';
+      key: string;
+      notice: MemoryNotice;
+    }
+  | {
       kind: 'tool';
       key: string;
       tool: ToolCallState;
@@ -415,6 +425,15 @@ function buildRenderBlocks(msg: ChatMessage): RenderBlock[] {
       if (PLAN_TOOL_NAMES.has(tool.toolName) && msg.plan && tool.status !== 'error') {
         return;
       }
+      // Remember tool renders as an inline memory notice with Edit / Undo (REQ-13)
+      if (tool.toolName === 'Remember') {
+        const notice = msg.memoryNotices?.find((n) => n.toolUseId === tool.toolUseId);
+        if (notice) {
+          flushGroup();
+          blocks.push({ kind: 'memory', key: `${msg.id}:mem:${tool.toolUseId}`, notice });
+          return;
+        }
+      }
       if (isGroupableTrajectoryTool(tool)) {
         pendingGroup.push(tool);
       } else {
@@ -534,7 +553,7 @@ function formatCompactionDelta(notice: CompactionNotice): string {
   });
 }
 
-function openSettingsTab(tab: 'profiles' | 'execution' | 'security' = 'profiles'): void {
+function openSettingsTab(tab: 'profiles' | 'execution' | 'security' | 'memory' = 'profiles'): void {
   settingsInitialTab.value = tab;
   settingsOpen.value = true;
 }
@@ -733,6 +752,19 @@ onMounted(async () => {
         }
         break;
       }
+      case 'event:memoryUpdated':
+        memoryState.value = evt.payload;
+        break;
+      case 'event:memorySaved': {
+        const msg = activeSession.value.messages.find((m) => m.id === evt.payload.messageId);
+        if (msg) {
+          if (!msg.memoryNotices) msg.memoryNotices = [];
+          if (!msg.memoryNotices.some((n) => n.itemId === evt.payload.notice.itemId && n.toolUseId === evt.payload.notice.toolUseId)) {
+            msg.memoryNotices.push(evt.payload.notice);
+          }
+        }
+        break;
+      }
       case 'event:queueUpdated':
         messageQueue.value = evt.payload;
         break;
@@ -792,6 +824,9 @@ onMounted(async () => {
     isRunning.value = state.isRunning;
     if (state.messageQueue) {
       messageQueue.value = state.messageQueue;
+    }
+    if (state.memory) {
+      memoryState.value = state.memory;
     }
     scrollToBottomIfNear(true);
   } catch (err) {
@@ -904,6 +939,63 @@ function handleAskAboutDiff(prompt: string): void {
   composerRef.value?.setDraft(prompt);
 }
 
+async function handleMemorySessionToggle(id: string, excluded: boolean): Promise<void> {
+  try {
+    memoryState.value = await rpc('memory:setSessionExcluded', { id, excluded });
+    activeSession.value.memoryExcluded = memoryState.value.sessionExcluded;
+  } catch (err) {
+    showError(err instanceof Error ? err.message : String(err));
+  }
+}
+
+async function handleMemoryOpenSource(id: string): Promise<void> {
+  try {
+    await rpc('memory:openSource', { id });
+  } catch (err) {
+    showError(err instanceof Error ? err.message : String(err));
+  }
+}
+
+function findNotice(itemId: string): MemoryNotice | undefined {
+  for (const m of activeSession.value.messages) {
+    const n = m.memoryNotices?.find((x) => x.itemId === itemId);
+    if (n) return n;
+  }
+  return undefined;
+}
+
+function findNoticeMessageId(itemId: string): string | undefined {
+  return activeSession.value.messages.find((m) => m.memoryNotices?.some((x) => x.itemId === itemId))?.id;
+}
+
+async function handleMemoryUndo(itemId: string): Promise<void> {
+  const messageId = findNoticeMessageId(itemId);
+  if (!messageId) return;
+  try {
+    memoryState.value = await rpc('memory:undoNotice', { messageId, itemId });
+    const notice = findNotice(itemId);
+    if (notice) notice.undone = true;
+  } catch (err) {
+    showError(err instanceof Error ? err.message : String(err));
+  }
+}
+
+async function handleMemoryEdit(itemId: string, content: string): Promise<void> {
+  const messageId = findNoticeMessageId(itemId);
+  if (!messageId) return;
+  try {
+    const res = await rpc('memory:editNotice', { messageId, itemId, content });
+    memoryState.value = res.state;
+    const notice = findNotice(itemId);
+    if (notice) {
+      notice.content = content;
+      if (res.itemId) notice.itemId = res.itemId;
+    }
+  } catch (err) {
+    showError(err instanceof Error ? err.message : String(err));
+  }
+}
+
 async function handleNewSession(): Promise<void> {
   const res = await rpc('session:new');
   sessions.value = res.sessions;
@@ -993,6 +1085,9 @@ async function handleSlashCommand(cmd: string, arg?: string): Promise<void> {
     case 'settings':
       openSettingsTab('profiles');
       break;
+    case 'memory':
+      openSettingsTab('memory');
+      break;
     case 'mode':
       await handleToggleApprovalMode();
       break;
@@ -1059,6 +1154,14 @@ async function handleSlashCommand(cmd: string, arg?: string): Promise<void> {
         class="flex-1 overflow-y-auto px-3.5 py-4 space-y-5"
         @scroll="onScroll"
       >
+      <!-- Loaded Memory Indicator (REQ-13) -->
+      <MemoryBanner
+        :state="memoryState"
+        :excluded="activeSession.memoryExcluded ?? []"
+        @toggle-session="handleMemorySessionToggle"
+        @manage="openSettingsTab('memory')"
+        @open-source="handleMemoryOpenSource"
+      />
       <!-- Claude Code Minimal Welcome Canvas -->
       <div
         v-if="activeSession.messages.length === 0"
@@ -1273,6 +1376,14 @@ async function handleSlashCommand(cmd: string, arg?: string): Promise<void> {
             <div v-else-if="block.kind === 'text'" class="px-1">
               <MarkdownView :content="block.text" />
             </div>
+
+            <!-- Inline Memory Saved Notice with Edit / Undo (REQ-13) -->
+            <MemoryNoticeRow
+              v-else-if="block.kind === 'memory'"
+              :notice="block.notice"
+              @undo="handleMemoryUndo"
+              @edit="handleMemoryEdit"
+            />
 
             <!-- Real-time Steering Injection Node (REQ-03) -->
             <div
@@ -1539,6 +1650,7 @@ async function handleSlashCommand(cmd: string, arg?: string): Promise<void> {
       :security-policy="securityPolicy"
       :execution-budget="executionBudget"
       :thinking-preferences="thinkingPreferences"
+      :memory-state="memoryState"
       @close="settingsOpen = false"
       @locale-change="handleUpdateLocale"
       @profiles-updated="
@@ -1550,6 +1662,7 @@ async function handleSlashCommand(cmd: string, arg?: string): Promise<void> {
       @policy-updated="(pol) => (securityPolicy = pol)"
       @budget-updated="(b) => (executionBudget = b)"
       @thinking-prefs-updated="(tp) => (thinkingPreferences = tp)"
+      @memory-updated="(s) => (memoryState = s)"
     />
   </div>
 </template>

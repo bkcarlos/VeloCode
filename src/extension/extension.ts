@@ -10,6 +10,7 @@ import { PolicyEngine } from './agent/PolicyEngine.js';
 import { SnapshotManager } from './agent/SnapshotManager.js';
 import { ProfileManager } from './auth/ProfileManager.js';
 import { IdeContextService } from './ide/IdeContextService.js';
+import { MemoryManager } from './memory/MemoryManager.js';
 import { SessionManager } from './session/SessionManager.js';
 import { installScopedDirectFetch, uninstallScopedDirectFetch } from './utils/httpClient.js';
 import { Logger } from './utils/Logger.js';
@@ -43,6 +44,12 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   const policyEngine = new PolicyEngine(readPolicyFromSettings());
   const snapshotManager = new SnapshotManager();
   const sessionManager = new SessionManager(context, ideContextService.getWorkspaceRoot());
+  const memoryManager = new MemoryManager({
+    getRoots: () => ideContextService.getWorkspaceRoots(),
+    userDir: vscode.Uri.joinPath(context.globalStorageUri, 'memory').fsPath,
+    projectStore: context.workspaceState,
+    userStore: context.globalState,
+  });
 
   let viewProvider: VeloCodeViewProvider | null = null;
 
@@ -55,6 +62,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     logger,
     (event) => viewProvider?.postEvent(event),
   );
+  agentRunner.setMemoryManager(memoryManager);
 
   viewProvider = new VeloCodeViewProvider(
     context.extensionUri,
@@ -65,6 +73,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     ideContextService,
     agentRunner,
     logger,
+    memoryManager,
   );
 
   context.subscriptions.push(
@@ -111,6 +120,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     }),
     vscode.workspace.onDidChangeWorkspaceFolders(() => {
       sessionManager.setWorkspaceRoot(ideContextService.getWorkspaceRoot());
+      memoryManager.invalidate();
     }),
     vscode.commands.registerCommand('velocode.openChat', async () => {
       await viewProvider?.reveal();

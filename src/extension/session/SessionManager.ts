@@ -206,6 +206,75 @@ export class SessionManager {
     return found;
   }
 
+  async setMemoryExcluded(ids: string[]): Promise<void> {
+    if (!this.activeSession) {
+      return;
+    }
+    this.activeSession.memoryExcluded = ids.length > 0 ? Array.from(new Set(ids)) : undefined;
+    this.activeSession.updatedAt = Date.now();
+    await this.persistSession(this.activeSession);
+  }
+
+  /**
+   * Lightweight keyword search across past sessions of this workspace (REQ-13 cross-session recall).
+   * Reads session files directly (does not change the active session).
+   */
+  async searchSessions(
+    query: string,
+    opts: { limit?: number; excludeId?: string } = {},
+  ): Promise<Array<{ sessionId: string; title: string; updatedAt: number; score: number; snippets: string[] }>> {
+    const terms = Array.from(
+      new Set(
+        query
+          .toLowerCase()
+          .split(/[\s,;，；、]+/)
+          .map((t) => t.trim())
+          .filter((t) => t.length >= 2),
+      ),
+    );
+    if (terms.length === 0) return [];
+    const limit = Math.max(1, Math.min(10, opts.limit ?? 5));
+    const sessions = (await this.listSessions()).filter((s) => s.id !== opts.excludeId).slice(0, 300);
+    const results: Array<{ sessionId: string; title: string; updatedAt: number; score: number; snippets: string[] }> = [];
+
+    for (const summary of sessions) {
+      let detail: SessionDetail;
+      try {
+        detail = JSON.parse(await fs.readFile(this.getSessionPath(summary.id), 'utf8')) as SessionDetail;
+      } catch {
+        continue;
+      }
+      let score = 0;
+      const snippets: string[] = [];
+      const titleLower = detail.title.toLowerCase();
+      for (const term of terms) {
+        if (titleLower.includes(term)) score += 3;
+      }
+      for (const msg of detail.messages) {
+        if (msg.role === 'system' || !msg.content) continue;
+        const lower = msg.content.toLowerCase();
+        let hit = -1;
+        for (const term of terms) {
+          const idx = lower.indexOf(term);
+          if (idx >= 0) {
+            score += 1;
+            if (hit < 0) hit = idx;
+          }
+        }
+        if (hit >= 0 && snippets.length < 3) {
+          const start = Math.max(0, hit - 80);
+          const end = Math.min(msg.content.length, hit + 160);
+          const snippet = msg.content.slice(start, end).replace(/\s+/g, ' ').trim();
+          snippets.push(`${msg.role === 'user' ? 'User' : 'Assistant'}: ${start > 0 ? '…' : ''}${snippet}${end < msg.content.length ? '…' : ''}`);
+        }
+      }
+      if (score > 0) {
+        results.push({ sessionId: detail.id, title: detail.title, updatedAt: detail.updatedAt, score, snippets });
+      }
+    }
+    return results.sort((a, b) => b.score - a.score || b.updatedAt - a.updatedAt).slice(0, limit);
+  }
+
   async bindSdkSessionId(sdkSessionId: string): Promise<void> {
     if (!this.activeSession) {
       return;
@@ -260,6 +329,7 @@ export class SessionManager {
       agentMessages: source.agentMessages
         ? JSON.parse(JSON.stringify(source.agentMessages))
         : undefined,
+      memoryExcluded: source.memoryExcluded ? [...source.memoryExcluded] : undefined,
     };
     this.activeSession = forked;
     await this.persistSession(forked);

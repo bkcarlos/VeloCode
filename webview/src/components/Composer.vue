@@ -103,6 +103,7 @@ const slashCommands = computed<SlashCommandItem[]>(() => [
   { cmd: 'fork', label: '/fork', desc: t('composer.slashForkDesc') },
   { cmd: 'mode', label: '/mode', desc: t('composer.slashModeDesc') },
   { cmd: 'lang', label: '/lang', desc: t('composer.slashLangDesc') },
+  { cmd: 'memory', label: '/memory', desc: t('composer.slashMemoryDesc') },
   { cmd: 'settings', label: '/settings', desc: t('composer.slashSettingsDesc') },
 ]);
 
