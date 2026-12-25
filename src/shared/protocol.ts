@@ -8,6 +8,9 @@ import type {
   FileChangeRecord,
   IdeContextState,
   Locale,
+  MessageQueueState,
+  MessageSegment,
+  QueuedMessage,
   ModelOption,
   ModelProfilePublic,
   PendingApproval,
@@ -26,8 +29,29 @@ export interface RpcMethodMap {
   'bootstrap': { params: undefined; result: BootstrapState };
   'chat:send': {
     params: { text: string; context?: AttachedContext };
-    result: { started: boolean; turnId: string };
+    /** When a turn is already running the message is queued instead (`queued: true`). */
+    result: { started: boolean; turnId: string; queued?: boolean; queueItemId?: string };
   };
+  'chat:steer': {
+    params: { text: string; context?: AttachedContext };
+    /** `steered`: injected into the running turn; `started`: no turn was running so a new turn started. */
+    result: { mode: 'steered' | 'started'; steerId?: string; turnId?: string };
+  };
+  'queue:update': {
+    params: { id: string; text: string };
+    result: MessageQueueState;
+  };
+  'queue:remove': {
+    params: { id: string };
+    result: { removed?: QueuedMessage; state: MessageQueueState };
+  };
+  'queue:reorder': {
+    params: { orderedIds: string[] };
+    result: MessageQueueState;
+  };
+  'queue:resume': { params: undefined; result: MessageQueueState };
+  'queue:pause': { params: undefined; result: MessageQueueState };
+  'queue:clear': { params: undefined; result: MessageQueueState };
   'chat:abort': { params: undefined; result: { aborted: boolean } };
   'chat:compact': {
     params: { focus?: string } | undefined;
@@ -157,6 +181,11 @@ export type ExtensionEventMessage =
   | { kind: 'event:thinkingEnd'; payload: { messageId: string } }
   | { kind: 'event:toolUpdate'; payload: { messageId: string; toolCall: ToolCallState } }
   | { kind: 'event:planUpdate'; payload: { messageId: string; plan: TaskPlanState } }
+  | { kind: 'event:queueUpdated'; payload: MessageQueueState }
+  | {
+      kind: 'event:steerInjected';
+      payload: { messageId: string; segment: Extract<MessageSegment, { type: 'steer' }> };
+    }
   | { kind: 'event:approvalRequest'; payload: { messageId: string; approval: PendingApproval } }
   | { kind: 'event:fileChange'; payload: { messageId: string; change: FileChangeRecord } }
   | { kind: 'event:checkpointReady'; payload: { messageId: string; checkpointUuid: string } }

@@ -13,9 +13,11 @@ import type {
   CompactionNotice,
   ExecutionBudgetConfig,
   FileChangeRecord,
+  MessageQueueState,
   MessageSegment,
   ModelProfile,
   PendingApproval,
+  PendingSteer,
   ProtocolType,
   ReasoningEffort,
   TaskPlanState,
@@ -44,6 +46,7 @@ import {
   isContextOverflowError,
 } from './ContextCompactor.js';
 import { LoopBreaker } from './LoopBreaker.js';
+import { MessageQueue, type QueuedEntry } from './MessageQueue.js';
 import { extractTargetFilePath, PolicyEngine } from './PolicyEngine.js';
 import type { SnapshotManager } from './SnapshotManager.js';
 import { createCodingTools } from './tools.js';
@@ -99,6 +102,32 @@ function getHostname(rawUrl: string): string {
   } catch {
     return '';
   }
+}
+
+export const STEERING_PROMPT_PREFIX =
+  '[Real-time steering from the user — apply this guidance to your very next decisions without discarding prior progress]';
+
+export function formatSteeringPrompt(text: string): string {
+  return `${STEERING_PROMPT_PREFIX}\n${text}`;
+}
+
+function firstUserText(message: unknown): string | undefined {
+  const rec = message as { role?: string; content?: unknown };
+  if (!rec || rec.role !== 'user') return undefined;
+  if (typeof rec.content === 'string') return rec.content;
+  if (Array.isArray(rec.content)) {
+    const block = rec.content.find(
+      (b: unknown) => (b as { type?: string })?.type === 'text',
+    ) as { text?: string } | undefined;
+    return block?.text;
+  }
+  return undefined;
+}
+
+interface TurnOutcome {
+  aborted: boolean;
+  error?: string;
+  pauseNotice?: TurnPauseNotice;
 }
 
 export function readThinkingPreferencesConfig(): ThinkingPreferences {
@@ -307,6 +336,12 @@ export class AgentRunner {
   private readonly pendingApprovals = new Map<string, PendingApprovalEntry>();
   private readonly emitEvent: (event: ExtensionEventMessage) => void;
   private readonly hooks?: AgentRunnerTestHooks;
+  /** REQ-03: follow-up queue state machine (drained when the active turn settles) */
+  private readonly queue: MessageQueue;
+  /** REQ-03: steering AgentMessages submitted to the active agent, awaiting consumption */
+  private readonly steerByMessage = new Map<AgentMessage, PendingSteer>();
+  /** REQ-03: steering messages submitted before the Pi Agent instance was created */
+  private readonly unsubmittedSteers: AgentMessage[] = [];
 
   constructor(
     private readonly profileManager: ProfileManager,
@@ -320,6 +355,9 @@ export class AgentRunner {
   ) {
     this.emitEvent = emitEvent;
     this.hooks = hooks;
+    this.queue = new MessageQueue((state) => {
+      this.emitEvent({ kind: 'event:queueUpdated', payload: state });
+    });
   }
 
   private getExecutionBudget(): ExecutionBudgetConfig {
@@ -336,6 +374,179 @@ export class AgentRunner {
     return this.running;
   }
 
+  // ---------------------------------------------------------------------------
+  // REQ-03: Queue & Steering
+  // ---------------------------------------------------------------------------
+
+  getQueueState(): MessageQueueState {
+    return this.queue.getState();
+  }
+
+  /**
+   * Submits a user message: starts a new turn when idle, or appends it to the visible
+   * follow-up queue when a turn is already running (auto-drained after the turn settles).
+   */
+  async submitMessage(
+    userText: string,
+    attachedContext?: AttachedContext,
+  ): Promise<{ started: boolean; turnId: string; queued?: boolean; queueItemId?: string }> {
+    if (this.running) {
+      const snapshot = this.ideContextService.buildPromptWithContext('', attachedContext);
+      const entry = this.queue.enqueue(userText, attachedContext, snapshot.prompt, snapshot.labels);
+      this.logger.info(`[queue] Queued follow-up message ${entry.id} (queue size=${this.queue.size()})`);
+      return { started: false, turnId: '', queued: true, queueItemId: entry.id };
+    }
+    return this.sendMessage(userText, attachedContext);
+  }
+
+  /**
+   * Injects a real-time steering instruction into the running turn via Pi Agent `agent.steer()`.
+   * The message is consumed between tool calls without interrupting execution state.
+   * When no turn is running, it simply starts a new turn.
+   */
+  async steer(
+    userText: string,
+    attachedContext?: AttachedContext,
+  ): Promise<{ mode: 'steered' | 'started'; steerId?: string; turnId?: string }> {
+    const text = userText.trim();
+    if (!text) {
+      throw new Error('Steering message is empty.');
+    }
+    if (!this.running) {
+      const res = await this.sendMessage(text, attachedContext);
+      return { mode: 'started', turnId: res.turnId };
+    }
+    const pending: PendingSteer = {
+      id: `steer_${crypto.randomUUID().slice(0, 10)}`,
+      text,
+      createdAt: Date.now(),
+    };
+    const agentMessage = {
+      role: 'user',
+      content: [{ type: 'text', text: formatSteeringPrompt(text) }],
+      timestamp: Date.now(),
+    } as AgentMessage;
+    this.steerByMessage.set(agentMessage, pending);
+    this.queue.addPendingSteer(pending);
+    if (this.activeAgent) {
+      this.activeAgent.steer(agentMessage);
+    } else {
+      this.unsubmittedSteers.push(agentMessage);
+    }
+    this.logger.info(`[steer] Submitted real-time steering ${pending.id}`);
+    return { mode: 'steered', steerId: pending.id };
+  }
+
+  updateQueuedMessage(id: string, text: string): MessageQueueState {
+    if (!this.queue.update(id, text)) {
+      throw new Error('Queued message not found or text is empty.');
+    }
+    return this.queue.getState();
+  }
+
+  removeQueuedMessage(id: string): { removed?: QueuedEntry; state: MessageQueueState } {
+    const removed = this.queue.remove(id);
+    return { removed, state: this.queue.getState() };
+  }
+
+  reorderQueue(orderedIds: string[]): MessageQueueState {
+    this.queue.reorder(orderedIds);
+    return this.queue.getState();
+  }
+
+  pauseQueue(): MessageQueueState {
+    this.queue.pause('manual');
+    return this.queue.getState();
+  }
+
+  async resumeQueue(): Promise<MessageQueueState> {
+    this.queue.resume();
+    if (!this.running) {
+      await this.startNextQueued();
+    }
+    return this.queue.getState();
+  }
+
+  clearQueue(): MessageQueueState {
+    this.queue.clear();
+    return this.queue.getState();
+  }
+
+  private takeSteerForMessage(message: unknown): PendingSteer | undefined {
+    const direct = this.steerByMessage.get(message as AgentMessage);
+    if (direct) {
+      this.steerByMessage.delete(message as AgentMessage);
+      return direct;
+    }
+    const text = firstUserText(message);
+    if (!text || !text.startsWith(STEERING_PROMPT_PREFIX)) return undefined;
+    for (const [key, pending] of this.steerByMessage.entries()) {
+      if (firstUserText(key) === text) {
+        this.steerByMessage.delete(key);
+        return pending;
+      }
+    }
+    return undefined;
+  }
+
+  /** Moves steering messages that never got injected back to the head of the follow-up queue. */
+  private recoverUnconsumedSteers(): void {
+    const leftovers = Array.from(this.steerByMessage.values());
+    this.steerByMessage.clear();
+    this.unsubmittedSteers.length = 0;
+    if (leftovers.length === 0) return;
+    for (const steer of leftovers) {
+      this.queue.removePendingSteer(steer.id);
+    }
+    this.queue.prepend(
+      leftovers.map((s) => ({
+        id: s.id.replace(/^steer_/, 'q_'),
+        text: s.text,
+        createdAt: s.createdAt,
+        contextPrefix: '',
+      })),
+    );
+    this.logger.info(`[steer] Recovered ${leftovers.length} un-injected steering message(s) into queue`);
+  }
+
+  private async startNextQueued(): Promise<boolean> {
+    if (this.running || this.queue.isPaused()) return false;
+    const next = this.queue.shift();
+    if (!next) return false;
+    try {
+      await this.sendMessage(next.text, next.context, {
+        contextPrefix: next.contextPrefix,
+        labels: next.contextLabels ?? [],
+      });
+      return true;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.queue.prepend([next]);
+      this.queue.pause('error', msg);
+      this.logger.warn(`[queue] Failed to start queued message: ${msg}`);
+      return false;
+    }
+  }
+
+  private async drainQueueAfterTurn(outcome: TurnOutcome): Promise<void> {
+    if (this.queue.isEmpty()) return;
+    if (outcome.aborted) {
+      this.queue.pause('aborted');
+      return;
+    }
+    if (outcome.pauseNotice) {
+      this.queue.pause('paused', outcome.pauseNotice.reason);
+      return;
+    }
+    if (outcome.error) {
+      this.queue.pause('error', outcome.error);
+      return;
+    }
+    // An approval checkpoint pause is meaningless once the turn has settled
+    this.queue.releaseApprovalPause();
+    await this.startNextQueued();
+  }
+
   respondApproval(requestId: string, decision: ApprovalDecision): boolean {
     const entry = this.pendingApprovals.get(requestId);
     if (!entry) {
@@ -346,6 +557,9 @@ export class AgentRunner {
       this.policyEngine.allowForSession(entry.toolName, entry.matchedRule);
     }
     entry.resolve(decision);
+    if (this.pendingApprovals.size === 0) {
+      this.queue.releaseApprovalPause();
+    }
     return true;
   }
 
@@ -392,6 +606,11 @@ export class AgentRunner {
       payload: { messageId, approval },
     });
 
+    // Queued follow-ups must not race past a permission checkpoint
+    if (!this.queue.isEmpty() && !this.queue.isPaused()) {
+      this.queue.pause('approval', toolName);
+    }
+
     return new Promise<ApprovalDecision>((resolve) => {
       if (signal?.aborted) {
         resolve('deny');
@@ -420,6 +639,7 @@ export class AgentRunner {
   async sendMessage(
     userText: string,
     attachedContext?: AttachedContext,
+    contextSnapshot?: { contextPrefix: string; labels: string[] },
   ): Promise<{ started: boolean; turnId: string }> {
     if (this.running) {
       throw new Error('An agent turn is already running. Please wait or click Stop first.');
@@ -436,7 +656,9 @@ export class AgentRunner {
     }
 
     const turnId = `turn_${crypto.randomUUID().slice(0, 10)}`;
-    const { prompt, labels } = this.ideContextService.buildPromptWithContext(userText, attachedContext);
+    const { prompt, labels } = contextSnapshot
+      ? { prompt: `${contextSnapshot.contextPrefix}${userText}`, labels: contextSnapshot.labels }
+      : this.ideContextService.buildPromptWithContext(userText, attachedContext);
 
     const userMsg: ChatMessage = {
       id: `msg_u_${crypto.randomUUID().slice(0, 8)}`,
@@ -829,6 +1051,7 @@ export class AgentRunner {
       const agent = new core.Agent({
         sessionId: activeSession?.id,
         toolExecution: 'sequential',
+        steeringMode: 'all',
         initialState: {
           systemPrompt: buildSystemPrompt(cwd),
           model,
@@ -1061,6 +1284,10 @@ export class AgentRunner {
       });
 
       this.activeAgent = agent;
+      // Flush steering messages submitted while the agent was still being constructed
+      for (const pendingMsg of this.unsubmittedSteers.splice(0)) {
+        agent.steer(pendingMsg);
+      }
 
       const unsubscribe = agent.subscribe((event: AgentEvent) => {
         switch (event.type) {
@@ -1076,6 +1303,28 @@ export class AgentRunner {
 
           case 'message_start': {
             const msg = event.message;
+            if (msg && typeof msg === 'object' && 'role' in msg && msg.role === 'user') {
+              const steer = this.takeSteerForMessage(msg);
+              if (steer) {
+                markThinkingComplete();
+                const segment = {
+                  type: 'steer' as const,
+                  id: steer.id,
+                  text: steer.text,
+                  injectedAt: Date.now(),
+                };
+                segments.push(segment);
+                if (accumulatedText.length > 0) {
+                  needsTextBreak = true;
+                }
+                this.queue.removePendingSteer(steer.id);
+                this.emitEvent({
+                  kind: 'event:steerInjected',
+                  payload: { messageId: assistantMsgId, segment },
+                });
+                this.logger.info(`[steer] Injected real-time steering ${steer.id}`);
+              }
+            }
             if (msg && typeof msg === 'object' && 'role' in msg && msg.role === 'assistant') {
               streamedTextLen = 0;
               streamedThinkingLen = 0;
@@ -1368,6 +1617,12 @@ export class AgentRunner {
         },
       });
     } finally {
+      const outcome: TurnOutcome = {
+        aborted: this.abortedByUser,
+        error: turnError,
+        pauseNotice,
+      };
+      this.recoverUnconsumedSteers();
       this.activeAgent = null;
       this.running = false;
       this.emitEvent({ kind: 'event:runningState', payload: { isRunning: false } });
@@ -1379,6 +1634,7 @@ export class AgentRunner {
           payload: { sessions, activeSessionId: active.id },
         });
       }
+      await this.drainQueueAfterTurn(outcome);
     }
   }
 

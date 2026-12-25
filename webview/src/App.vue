@@ -9,6 +9,7 @@ import {
   Copy,
   Layers,
   Loader2,
+  Navigation,
   Play,
   Settings2,
   Sparkles,
@@ -34,8 +35,10 @@ import type {
   FileChangeRecord,
   IdeContextState,
   Locale,
+  MessageQueueState,
   MessageSegment,
   ModelProfilePublic,
+  QueuedMessage,
   ReasoningEffort,
   SecurityPolicyConfig,
   SessionDetail,
@@ -48,6 +51,7 @@ import { useI18n } from './i18n';
 import ChangedFilesBar from './components/ChangedFilesBar.vue';
 import Composer from './components/Composer.vue';
 import MarkdownView from './components/MarkdownView.vue';
+import MessageQueuePanel from './components/MessageQueuePanel.vue';
 import SettingsDrawer from './components/SettingsDrawer.vue';
 import TaskChecklist from './components/TaskChecklist.vue';
 import ThinkingBlock from './components/ThinkingBlock.vue';
@@ -74,6 +78,7 @@ const activeSession = ref<SessionDetail>({
   messages: [],
 });
 const isRunning = ref(false);
+const messageQueue = ref<MessageQueueState>({ items: [], pendingSteers: [], paused: false });
 const isCompacting = ref(false);
 const settingsOpen = ref(false);
 const settingsInitialTab = ref<'profiles' | 'execution' | 'security'>('profiles');
@@ -282,6 +287,11 @@ type RenderBlock =
       text: string;
     }
   | {
+      kind: 'steer';
+      key: string;
+      text: string;
+    }
+  | {
       kind: 'tool';
       key: string;
       tool: ToolCallState;
@@ -455,6 +465,14 @@ function buildRenderBlocks(msg: ChatMessage): RenderBlock[] {
       blocks.push({
         kind: 'text',
         key: `${msg.id}:text:${idx}`,
+        text: seg.text,
+      });
+    } else if (seg.type === 'steer') {
+      hasPrecedingTextIntent = false;
+      precedingThinkingText = undefined;
+      blocks.push({
+        kind: 'steer',
+        key: `${msg.id}:steer:${seg.id}`,
         text: seg.text,
       });
     }
@@ -704,6 +722,26 @@ onMounted(async () => {
         }
         break;
       }
+      case 'event:queueUpdated':
+        messageQueue.value = evt.payload;
+        break;
+      case 'event:steerInjected': {
+        flushStreamBuffers();
+        const msg = activeSession.value.messages.find((m) => m.id === evt.payload.messageId);
+        if (msg) {
+          if (!msg.segments) msg.segments = [];
+          const last = msg.segments[msg.segments.length - 1];
+          if (last && last.type === 'thinking' && !last.isComplete) {
+            last.isComplete = true;
+            last.endedAt = Date.now();
+          }
+          if (!msg.segments.some((s) => s.type === 'steer' && s.id === evt.payload.segment.id)) {
+            msg.segments.push(evt.payload.segment);
+          }
+        }
+        scrollToBottomIfNear(true);
+        break;
+      }
       case 'event:budgetUpdated':
         executionBudget.value = evt.payload;
         break;
@@ -741,6 +779,9 @@ onMounted(async () => {
     sessions.value = state.sessions;
     activeSession.value = state.activeSession;
     isRunning.value = state.isRunning;
+    if (state.messageQueue) {
+      messageQueue.value = state.messageQueue;
+    }
     scrollToBottomIfNear(true);
   } catch (err) {
     showError(err instanceof Error ? err.message : String(err));
@@ -764,6 +805,65 @@ async function handleSend(text: string, context: AttachedContext): Promise<void>
   } catch (err) {
     showError(err instanceof Error ? err.message : String(err));
   }
+}
+
+async function handleSteer(text: string, context: AttachedContext): Promise<void> {
+  errorBanner.value = null;
+  try {
+    await rpc('chat:steer', { text, context });
+  } catch (err) {
+    showError(err instanceof Error ? err.message : String(err));
+  }
+}
+
+async function runQueueRpc<T>(fn: () => Promise<T>): Promise<T | undefined> {
+  try {
+    return await fn();
+  } catch (err) {
+    showError(err instanceof Error ? err.message : String(err));
+    return undefined;
+  }
+}
+
+async function handleQueueUpdate(id: string, text: string): Promise<void> {
+  const state = await runQueueRpc(() => rpc('queue:update', { id, text }));
+  if (state) messageQueue.value = state;
+}
+
+async function handleQueueRemove(item: QueuedMessage): Promise<void> {
+  const res = await runQueueRpc(() => rpc('queue:remove', { id: item.id }));
+  if (!res) return;
+  messageQueue.value = res.state;
+  // Cancelled queue items are back-filled into the input box so nothing typed is lost
+  if (res.removed) {
+    composerRef.value?.setDraft(res.removed.text);
+  }
+}
+
+async function handleQueueReorder(orderedIds: string[]): Promise<void> {
+  // Optimistic local reorder for snappy drag & drop
+  const byId = new Map(messageQueue.value.items.map((i) => [i.id, i]));
+  messageQueue.value = {
+    ...messageQueue.value,
+    items: orderedIds.map((id) => byId.get(id)).filter((i): i is QueuedMessage => Boolean(i)),
+  };
+  const state = await runQueueRpc(() => rpc('queue:reorder', { orderedIds }));
+  if (state) messageQueue.value = state;
+}
+
+async function handleQueueResume(): Promise<void> {
+  const state = await runQueueRpc(() => rpc('queue:resume'));
+  if (state) messageQueue.value = state;
+}
+
+async function handleQueuePause(): Promise<void> {
+  const state = await runQueueRpc(() => rpc('queue:pause'));
+  if (state) messageQueue.value = state;
+}
+
+async function handleQueueClear(): Promise<void> {
+  const state = await runQueueRpc(() => rpc('queue:clear'));
+  if (state) messageQueue.value = state;
 }
 
 async function handleQuickPrompt(prompt: string): Promise<void> {
@@ -1183,6 +1283,24 @@ async function handleSlashCommand(cmd: string, arg?: string): Promise<void> {
             <div v-else-if="block.kind === 'text'" class="px-1">
               <MarkdownView :content="block.text" />
             </div>
+
+            <!-- Real-time Steering Injection Node (REQ-03) -->
+            <div
+              v-else-if="block.kind === 'steer'"
+              class="flex items-start gap-1.5 rounded-md border-l-2 px-2 py-1.5 text-[12px] leading-snug"
+              :style="{
+                borderColor: 'var(--vc-brand)',
+                backgroundColor: 'var(--vc-brand-soft)',
+                color: 'var(--vc-fg)',
+              }"
+              data-testid="steer-node"
+            >
+              <Navigation class="w-3.5 h-3.5 shrink-0 mt-0.5" :style="{ color: 'var(--vc-brand)' }" />
+              <span class="break-words whitespace-pre-wrap">
+                <span class="font-medium" :style="{ color: 'var(--vc-brand)' }">{{ t('queue.steerInjected') }}</span>
+                {{ block.text }}
+              </span>
+            </div>
           </template>
 
           <!-- Auto-Compaction Inline Notices (L1 / L2 Keep-Alive) -->
@@ -1386,6 +1504,17 @@ async function handleSlashCommand(cmd: string, arg?: string): Promise<void> {
       </div>
     </div>
 
+    <MessageQueuePanel
+      :queue="messageQueue"
+      :is-running="isRunning"
+      @update="handleQueueUpdate"
+      @remove="handleQueueRemove"
+      @reorder="handleQueueReorder"
+      @resume="handleQueueResume"
+      @pause="handleQueuePause"
+      @clear="handleQueueClear"
+    />
+
     <Composer
       ref="composerRef"
       :ide-context="ideContext"
@@ -1397,6 +1526,7 @@ async function handleSlashCommand(cmd: string, arg?: string): Promise<void> {
       :is-running="isRunning"
       :has-active-profile="hasActiveProfile"
       @send="handleSend"
+      @steer="handleSteer"
       @abort="handleAbort"
       @toggle-approval-mode="handleToggleApprovalMode"
       @change-reasoning-effort="handleChangeReasoningEffort"

@@ -206,7 +206,41 @@ export type MessageSegment =
   | {
       type: 'tool';
       toolUseId: string;
+    }
+  | {
+      /** Real-time steering message injected mid-run (REQ-03) */
+      type: 'steer';
+      id: string;
+      text: string;
+      injectedAt: number;
     };
+
+/** A follow-up message waiting in the extension-side queue (REQ-03). */
+export interface QueuedMessage {
+  id: string;
+  text: string;
+  context?: AttachedContext;
+  /** Display labels of the IDE context snapshot captured at enqueue time */
+  contextLabels?: string[];
+  createdAt: number;
+}
+
+/** A steering message submitted mid-run that has not yet been consumed by the agent loop. */
+export interface PendingSteer {
+  id: string;
+  text: string;
+  createdAt: number;
+}
+
+export type QueuePauseReason = 'error' | 'aborted' | 'paused' | 'approval' | 'manual';
+
+export interface MessageQueueState {
+  items: QueuedMessage[];
+  pendingSteers: PendingSteer[];
+  paused: boolean;
+  pauseReason?: QueuePauseReason;
+  pauseDetail?: string;
+}
 
 export interface ChatMessage {
   id: string;
@@ -258,4 +292,5 @@ export interface BootstrapState {
   sessions: SessionSummary[];
   activeSession: SessionDetail;
   isRunning: boolean;
+  messageQueue?: MessageQueueState;
 }

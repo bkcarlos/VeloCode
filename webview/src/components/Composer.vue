@@ -8,6 +8,8 @@ import {
   Check,
   Code2,
   FileText,
+  ListPlus,
+  Navigation,
   Shield,
   ShieldCheck,
   Slash,
@@ -40,6 +42,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   send: [text: string, context: AttachedContext];
+  steer: [text: string, context: AttachedContext];
   abort: [];
   toggleApprovalMode: [];
   changeReasoningEffort: [effort: ReasoningEffort];
@@ -157,7 +160,21 @@ function focusAndAttachSelection(): void {
   textareaRef.value?.focus();
 }
 
-defineExpose({ focusAndAttachSelection, focusInput });
+/** Back-fills the input (e.g. when a queued message is removed) without clobbering an existing draft. */
+function setDraft(text: string): void {
+  const current = draft.value.trim();
+  draft.value = current ? `${text}\n${draft.value}` : text;
+  void nextTick(() => {
+    autoResize();
+    const el = textareaRef.value;
+    if (el) {
+      el.focus();
+      el.setSelectionRange(el.value.length, el.value.length);
+    }
+  });
+}
+
+defineExpose({ focusAndAttachSelection, focusInput, setDraft });
 
 function autoResize(): void {
   const el = textareaRef.value;
@@ -247,7 +264,7 @@ function removeExtraFile(file: string): void {
   extraFiles.value = extraFiles.value.filter((f) => f !== file);
 }
 
-function submit(): void {
+function submit(mode: 'send' | 'steer' = 'send'): void {
   const text = draft.value.trim();
   if (!text) return;
 
@@ -276,7 +293,7 @@ function submit(): void {
     }
   }
 
-  if (props.isRunning || !props.hasActiveProfile) {
+  if (!props.hasActiveProfile) {
     return;
   }
   const ctx: AttachedContext = {
@@ -285,7 +302,11 @@ function submit(): void {
     includeDiagnostics: includeDiagnostics.value && props.ideContext.diagnostics.length > 0,
     extraFiles: extraFiles.value.length > 0 ? [...extraFiles.value] : undefined,
   };
-  emit('send', text, ctx);
+  if (mode === 'steer' && props.isRunning) {
+    emit('steer', text, ctx);
+  } else {
+    emit('send', text, ctx);
+  }
   draft.value = '';
   extraFiles.value = [];
   includeDiagnostics.value = false;
@@ -344,7 +365,8 @@ function onKeydown(e: KeyboardEvent): void {
 
   if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
     e.preventDefault();
-    submit();
+    // While running: Enter queues a follow-up, Cmd/Ctrl+Enter steers the running turn in real time
+    submit(props.isRunning && (e.metaKey || e.ctrlKey) ? 'steer' : 'send');
   }
 }
 </script>
@@ -539,9 +561,11 @@ function onKeydown(e: KeyboardEvent): void {
           rows="2"
           class="w-full bg-transparent resize-none outline-none text-[13px] leading-5 max-h-44 block"
           :placeholder="
-            hasActiveProfile
-              ? t('composer.placeholderReady')
-              : t('composer.placeholderNoProfile')
+            !hasActiveProfile
+              ? t('composer.placeholderNoProfile')
+              : isRunning
+                ? t('composer.placeholderRunning')
+                : t('composer.placeholderReady')
           "
           @input="handleInput"
           @keydown="onKeydown"
@@ -664,23 +688,46 @@ function onKeydown(e: KeyboardEvent): void {
             type="button"
             class="p-1.5 rounded-md vc-hover cursor-pointer opacity-65 hover:opacity-100"
             :title="t('composer.atButtonTitle')"
-            :disabled="isRunning"
             @click="triggerAtPicker"
           >
             <AtSign class="w-3.5 h-3.5" />
           </button>
 
-          <!-- Stop / Send Action Button -->
-          <button
-            v-if="isRunning"
-            type="button"
-            class="w-7 h-7 rounded-lg flex items-center justify-center cursor-pointer shrink-0 transition-opacity hover:opacity-90"
-            :style="{ backgroundColor: 'var(--vc-danger)', color: '#ffffff' }"
-            :title="t('composer.stopTitle')"
-            @click="emit('abort')"
-          >
-            <Square class="w-3 h-3 fill-current" />
-          </button>
+          <!-- Running: Steer (Cmd/Ctrl+Enter) + Queue (Enter) + Stop -->
+          <template v-if="isRunning">
+            <button
+              type="button"
+              class="h-7 px-1.5 rounded-lg flex items-center gap-1 cursor-pointer shrink-0 border text-[11px] transition-opacity disabled:opacity-35"
+              :style="{ borderColor: 'var(--vc-brand-border)', color: 'var(--vc-brand)' }"
+              :disabled="!draft.trim() || draft.trim().startsWith('/') || !hasActiveProfile"
+              :title="t('composer.steerTitle')"
+              data-testid="composer-steer"
+              @click="submit('steer')"
+            >
+              <Navigation class="w-3 h-3" />
+              <span>{{ t('composer.steerLabel') }}</span>
+            </button>
+            <button
+              type="button"
+              class="w-7 h-7 rounded-lg flex items-center justify-center cursor-pointer shrink-0 transition-opacity disabled:opacity-35"
+              :style="{ backgroundColor: 'var(--vc-brand)', color: '#ffffff' }"
+              :disabled="!draft.trim() || (!draft.trim().startsWith('/') && !hasActiveProfile)"
+              :title="t('composer.queueTitle')"
+              data-testid="composer-queue"
+              @click="submit('send')"
+            >
+              <ListPlus class="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              class="w-7 h-7 rounded-lg flex items-center justify-center cursor-pointer shrink-0 transition-opacity hover:opacity-90"
+              :style="{ backgroundColor: 'var(--vc-danger)', color: '#ffffff' }"
+              :title="t('composer.stopTitle')"
+              @click="emit('abort')"
+            >
+              <Square class="w-3 h-3 fill-current" />
+            </button>
+          </template>
           <button
             v-else
             type="button"
@@ -688,11 +735,18 @@ function onKeydown(e: KeyboardEvent): void {
             :style="{ backgroundColor: 'var(--vc-brand)', color: '#ffffff' }"
             :disabled="!draft.trim() || (!draft.trim().startsWith('/') && !hasActiveProfile)"
             :title="t('composer.sendTitle')"
-            @click="submit"
+            @click="submit('send')"
           >
             <ArrowUp class="w-4 h-4 stroke-[2.25]" />
           </button>
         </div>
+      </div>
+      <div
+        v-if="isRunning"
+        class="px-3 pb-1.5 -mt-1 text-[10px] select-none"
+        :style="{ color: 'var(--vc-fg-faint)' }"
+      >
+        {{ t('composer.runningHint') }}
       </div>
     </div>
   </div>

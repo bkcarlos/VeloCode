@@ -152,13 +152,57 @@ export class VeloCodeViewProvider implements vscode.WebviewViewProvider, vscode.
           sessions,
           activeSession,
           isRunning: this.agentRunner.isRunning(),
+          messageQueue: this.agentRunner.getQueueState(),
         } as RpcMethodMap[M]['result'];
       }
 
       case 'chat:send': {
         const p = params as RpcMethodMap['chat:send']['params'];
-        const result = await this.agentRunner.sendMessage(p.text, p.context);
+        const result = await this.agentRunner.submitMessage(p.text, p.context);
         return result as RpcMethodMap[M]['result'];
+      }
+
+      case 'chat:steer': {
+        const p = params as RpcMethodMap['chat:steer']['params'];
+        const result = await this.agentRunner.steer(p.text, p.context);
+        return result as RpcMethodMap[M]['result'];
+      }
+
+      case 'queue:update': {
+        const p = params as RpcMethodMap['queue:update']['params'];
+        return this.agentRunner.updateQueuedMessage(p.id, p.text) as RpcMethodMap[M]['result'];
+      }
+
+      case 'queue:remove': {
+        const p = params as RpcMethodMap['queue:remove']['params'];
+        const { removed, state } = this.agentRunner.removeQueuedMessage(p.id);
+        const publicRemoved = removed
+          ? {
+              id: removed.id,
+              text: removed.text,
+              context: removed.context,
+              contextLabels: removed.contextLabels,
+              createdAt: removed.createdAt,
+            }
+          : undefined;
+        return { removed: publicRemoved, state } as RpcMethodMap[M]['result'];
+      }
+
+      case 'queue:reorder': {
+        const p = params as RpcMethodMap['queue:reorder']['params'];
+        return this.agentRunner.reorderQueue(p.orderedIds) as RpcMethodMap[M]['result'];
+      }
+
+      case 'queue:resume': {
+        return (await this.agentRunner.resumeQueue()) as RpcMethodMap[M]['result'];
+      }
+
+      case 'queue:pause': {
+        return this.agentRunner.pauseQueue() as RpcMethodMap[M]['result'];
+      }
+
+      case 'queue:clear': {
+        return this.agentRunner.clearQueue() as RpcMethodMap[M]['result'];
       }
 
       case 'chat:abort': {
@@ -329,6 +373,7 @@ export class VeloCodeViewProvider implements vscode.WebviewViewProvider, vscode.
 
       case 'session:new': {
         this.policyEngine.clearSessionApprovals();
+        this.agentRunner.clearQueue();
         const activeSession = await this.sessionManager.createSession();
         const sessions = await this.sessionManager.listSessions();
         return { sessions, activeSession } as RpcMethodMap[M]['result'];
@@ -337,6 +382,7 @@ export class VeloCodeViewProvider implements vscode.WebviewViewProvider, vscode.
       case 'session:select': {
         const p = params as RpcMethodMap['session:select']['params'];
         this.policyEngine.clearSessionApprovals();
+        this.agentRunner.clearQueue();
         const activeSession = await this.sessionManager.selectSession(p.id);
         return { activeSession } as RpcMethodMap[M]['result'];
       }
@@ -344,6 +390,7 @@ export class VeloCodeViewProvider implements vscode.WebviewViewProvider, vscode.
       case 'session:fork': {
         const p = params as RpcMethodMap['session:fork']['params'];
         this.policyEngine.clearSessionApprovals();
+        this.agentRunner.clearQueue();
         const res = await this.sessionManager.forkSession(p?.id);
         return res as RpcMethodMap[M]['result'];
       }
