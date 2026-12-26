@@ -376,10 +376,34 @@ export interface SessionSummary {
   sdkSessionId?: string;
   title: string;
   workspaceKey: string;
+  workspaceName?: string;
+  workspaceRoot?: string;
   createdAt: number;
   updatedAt: number;
   messageCount: number;
   parentSessionId?: string;
+  /** REQ-14: user-pinned session (floats to top group) */
+  pinned?: boolean;
+  /** REQ-14: archived session (hidden from default list unless toggled) */
+  archived?: boolean;
+  /** REQ-14: detected Git branch when last updated */
+  gitBranch?: string;
+  /** REQ-14: cumulative distinct non-reverted files modified in this session */
+  changedFilesCount?: number;
+}
+
+export interface SessionSearchSnippet {
+  messageId?: string;
+  role?: 'user' | 'assistant' | 'tool' | 'title';
+  text: string;
+  /** Inclusive-start, exclusive-end highlight ranges inside `text` */
+  highlights: Array<[number, number]>;
+}
+
+export interface SessionSearchResult {
+  session: SessionSummary;
+  score: number;
+  snippets: SessionSearchSnippet[];
 }
 
 export interface SessionDetail extends SessionSummary {

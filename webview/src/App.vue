@@ -7,6 +7,7 @@ import {
   ChevronRight,
   Compass,
   Copy,
+  GitBranch,
   Layers,
   Loader2,
   Navigation,
@@ -1151,21 +1152,33 @@ async function handleNewSession(): Promise<void> {
   activeSession.value = res.activeSession;
 }
 
-async function handleSelectSession(id: string): Promise<void> {
-  const res = await rpc('session:select', { id });
+async function handleSelectSession(id: string, workspaceKey?: string): Promise<void> {
+  const res = await rpc('session:select', { id, workspaceKey });
   activeSession.value = res.activeSession;
   scrollToBottomIfNear(true);
 }
 
-async function handleForkSession(id: string): Promise<void> {
-  const res = await rpc('session:fork', { id });
+async function handleForkSession(
+  id: string,
+  workspaceKey?: string,
+  upToMessageId?: string,
+): Promise<void> {
+  const res = await rpc('session:fork', { id, workspaceKey, upToMessageId });
   sessions.value = res.sessions;
   activeSession.value = res.activeSession;
   scrollToBottomIfNear(true);
 }
 
-async function handleDeleteSession(id: string): Promise<void> {
-  const res = await rpc('session:delete', { id });
+async function handleDeleteSession(id: string, workspaceKey?: string): Promise<void> {
+  const res = await rpc('session:delete', { id, workspaceKey });
+  sessions.value = res.sessions;
+  activeSession.value = res.activeSession;
+}
+
+async function handleDeleteBatchSessions(
+  items: Array<{ id: string; workspaceKey?: string }>,
+): Promise<void> {
+  const res = await rpc('session:deleteBatch', { items });
   sessions.value = res.sessions;
   activeSession.value = res.activeSession;
 }
@@ -1262,6 +1275,13 @@ async function handleSlashCommand(cmd: string, arg?: string): Promise<void> {
       @select-session="handleSelectSession"
       @fork-session="handleForkSession"
       @delete-session="handleDeleteSession"
+      @delete-batch="handleDeleteBatchSessions"
+      @sessions-refreshed="(list) => (sessions = list)"
+      @title-updated="
+        (id, title) => {
+          if (activeSession.id === id) activeSession.title = title;
+        }
+      "
       @open-settings="settingsOpen = true"
     />
 
@@ -1749,18 +1769,31 @@ async function handleSlashCommand(cmd: string, arg?: string): Promise<void> {
                 {{ (msg.usage.durationMs / 1000).toFixed(1) }}s
               </span>
             </div>
-            <button
-              v-if="msg.content"
-              type="button"
-              class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded vc-hover cursor-pointer opacity-0 group-hover/assistant:opacity-80 hover:!opacity-100 shrink-0"
-              :style="{ color: 'var(--vc-fg-muted)' }"
-              :title="t('chat.copyResponse')"
-              @click="copyMessageContent(msg)"
-            >
-              <Check v-if="copiedMsgId === msg.id" class="w-3 h-3" :style="{ color: 'var(--vc-success)' }" />
-              <Copy v-else class="w-3 h-3" />
-              <span>{{ copiedMsgId === msg.id ? t('common.copied') : t('common.copy') }}</span>
-            </button>
+            <div class="flex items-center gap-1 shrink-0">
+              <button
+                v-if="!isRunning"
+                type="button"
+                class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded vc-hover cursor-pointer opacity-0 group-hover/assistant:opacity-80 hover:!opacity-100 shrink-0"
+                :style="{ color: 'var(--vc-fg-muted)' }"
+                :title="t('chat.forkFromHereTitle')"
+                @click="handleForkSession(activeSession.id, activeSession.workspaceKey, msg.id)"
+              >
+                <GitBranch class="w-3 h-3" />
+                <span>{{ t('chat.forkFromHere') }}</span>
+              </button>
+              <button
+                v-if="msg.content"
+                type="button"
+                class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded vc-hover cursor-pointer opacity-0 group-hover/assistant:opacity-80 hover:!opacity-100 shrink-0"
+                :style="{ color: 'var(--vc-fg-muted)' }"
+                :title="t('chat.copyResponse')"
+                @click="copyMessageContent(msg)"
+              >
+                <Check v-if="copiedMsgId === msg.id" class="w-3 h-3" :style="{ color: 'var(--vc-success)' }" />
+                <Copy v-else class="w-3 h-3" />
+                <span>{{ copiedMsgId === msg.id ? t('common.copied') : t('common.copy') }}</span>
+              </button>
+            </div>
           </div>
         </div>
       </template>

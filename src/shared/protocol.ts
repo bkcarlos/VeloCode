@@ -28,6 +28,7 @@ import type {
   SaveProfileInput,
   SecurityPolicyConfig,
   SessionDetail,
+  SessionSearchResult,
   SessionSummary,
   TaskPlanState,
   ThinkingPreferences,
@@ -156,17 +157,45 @@ export interface RpcMethodMap {
     params: undefined;
     result: { sessions: SessionSummary[]; activeSession: SessionDetail };
   };
+  'session:list': {
+    params: { scope?: 'workspace' | 'all'; includeArchived?: boolean } | undefined;
+    result: { sessions: SessionSummary[] };
+  };
+  'session:search': {
+    params: { query: string; scope?: 'workspace' | 'all'; includeArchived?: boolean; limit?: number };
+    result: { results: SessionSearchResult[] };
+  };
   'session:fork': {
-    params: { id?: string };
+    params: { id?: string; upToMessageId?: string; workspaceKey?: string };
     result: { sessions: SessionSummary[]; activeSession: SessionDetail };
   };
   'session:select': {
-    params: { id: string };
+    params: { id: string; workspaceKey?: string };
     result: { activeSession: SessionDetail };
   };
+  'session:rename': {
+    params: { id: string; title: string; workspaceKey?: string };
+    result: { sessions: SessionSummary[]; activeSession?: SessionDetail };
+  };
+  'session:pin': {
+    params: { id: string; pinned: boolean; workspaceKey?: string };
+    result: { sessions: SessionSummary[] };
+  };
+  'session:archive': {
+    params: { id: string; archived: boolean; workspaceKey?: string };
+    result: { sessions: SessionSummary[] };
+  };
   'session:delete': {
-    params: { id: string };
+    params: { id: string; workspaceKey?: string };
     result: { sessions: SessionSummary[]; activeSession: SessionDetail };
+  };
+  'session:deleteBatch': {
+    params: { items: Array<{ id: string; workspaceKey?: string }> };
+    result: { sessions: SessionSummary[]; activeSession: SessionDetail };
+  };
+  'session:export': {
+    params: { id: string; format: 'markdown' | 'json'; workspaceKey?: string };
+    result: { exported: boolean; filePath?: string; message?: string };
   };
   'ide:searchFiles': {
     params: { query: string };

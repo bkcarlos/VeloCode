@@ -489,11 +489,30 @@ export class VeloCodeViewProvider implements vscode.WebviewViewProvider, vscode.
         return { sessions, activeSession } as RpcMethodMap[M]['result'];
       }
 
+      case 'session:list': {
+        const p = params as RpcMethodMap['session:list']['params'];
+        const sessions = await this.sessionManager.listSessions({
+          scope: p?.scope ?? 'workspace',
+          includeArchived: p?.includeArchived ?? false,
+        });
+        return { sessions } as RpcMethodMap[M]['result'];
+      }
+
+      case 'session:search': {
+        const p = params as RpcMethodMap['session:search']['params'];
+        const results = await this.sessionManager.fullTextSearch(p.query, {
+          scope: p.scope ?? 'workspace',
+          includeArchived: p.includeArchived ?? false,
+          limit: p.limit ?? 25,
+        });
+        return { results } as RpcMethodMap[M]['result'];
+      }
+
       case 'session:select': {
         const p = params as RpcMethodMap['session:select']['params'];
         this.policyEngine.clearSessionApprovals();
         this.agentRunner.clearQueue();
-        const activeSession = await this.sessionManager.selectSession(p.id);
+        const activeSession = await this.sessionManager.selectSession(p.id, p.workspaceKey);
         return { activeSession } as RpcMethodMap[M]['result'];
       }
 
@@ -501,14 +520,65 @@ export class VeloCodeViewProvider implements vscode.WebviewViewProvider, vscode.
         const p = params as RpcMethodMap['session:fork']['params'];
         this.policyEngine.clearSessionApprovals();
         this.agentRunner.clearQueue();
-        const res = await this.sessionManager.forkSession(p?.id);
+        const res = await this.sessionManager.forkSession(p?.id, p?.upToMessageId, p?.workspaceKey);
         return res as RpcMethodMap[M]['result'];
+      }
+
+      case 'session:rename': {
+        const p = params as RpcMethodMap['session:rename']['params'];
+        const res = await this.sessionManager.renameSession(p.id, p.title, p.workspaceKey);
+        return res as RpcMethodMap[M]['result'];
+      }
+
+      case 'session:pin': {
+        const p = params as RpcMethodMap['session:pin']['params'];
+        const sessions = await this.sessionManager.setSessionPinned(p.id, p.pinned, p.workspaceKey);
+        return { sessions } as RpcMethodMap[M]['result'];
+      }
+
+      case 'session:archive': {
+        const p = params as RpcMethodMap['session:archive']['params'];
+        const sessions = await this.sessionManager.setSessionArchived(p.id, p.archived, p.workspaceKey);
+        return { sessions } as RpcMethodMap[M]['result'];
       }
 
       case 'session:delete': {
         const p = params as RpcMethodMap['session:delete']['params'];
-        const res = await this.sessionManager.deleteSession(p.id);
+        const res = await this.sessionManager.deleteSession(p.id, p.workspaceKey);
         return res as RpcMethodMap[M]['result'];
+      }
+
+      case 'session:deleteBatch': {
+        const p = params as RpcMethodMap['session:deleteBatch']['params'];
+        const res = await this.sessionManager.deleteSessions(p.items ?? []);
+        return res as RpcMethodMap[M]['result'];
+      }
+
+      case 'session:export': {
+        const p = params as RpcMethodMap['session:export']['params'];
+        const exported = await this.sessionManager.exportSession(p.id, p.format, p.workspaceKey);
+        if (!exported) {
+          return { exported: false, message: 'Session not found.' } as RpcMethodMap[M]['result'];
+        }
+        const root = this.ideContextService.getWorkspaceRoot();
+        const defaultUri = root
+          ? vscode.Uri.file(path.join(root, exported.filename))
+          : vscode.Uri.file(exported.filename);
+        const filters: Record<string, string[]> =
+          p.format === 'json'
+            ? { JSON: ['json'] }
+            : { Markdown: ['md'] };
+        const dest = await vscode.window.showSaveDialog({
+          defaultUri,
+          filters,
+          saveLabel: 'Export Conversation',
+        });
+        if (!dest) {
+          return { exported: false } as RpcMethodMap[M]['result'];
+        }
+        await fs.writeFile(dest.fsPath, exported.content, 'utf8');
+        void vscode.window.showInformationMessage(`Exported conversation to ${dest.fsPath}`);
+        return { exported: true, filePath: dest.fsPath } as RpcMethodMap[M]['result'];
       }
 
       case 'ide:searchFiles': {
