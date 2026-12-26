@@ -270,6 +270,27 @@ export const en = {
   'settings.tabMemory': 'Memory',
   'composer.slashMcpDesc': 'Manage MCP servers',
 
+  // Background commands (REQ-04)
+  'bg.summary': 'Background tasks: {running} running / {total}',
+  'bg.failedCount': '{count} failed',
+  'bg.running': 'running',
+  'bg.failed': 'exited ({code})',
+  'bg.killed': 'stopped',
+  'bg.exited': 'finished',
+  'bg.openPort': 'Open http://localhost:{port}',
+  'bg.logs': 'Tail logs',
+  'bg.restart': 'Restart',
+  'bg.kill': 'Stop (kills process tree)',
+  'bg.remove': 'Remove from list',
+  'bg.sendLogs': 'Send to agent',
+  'bg.sendLogsTitle': 'Send the error logs to the agent to fix',
+  'bg.noOutput': '(no output yet)',
+  'bg.badge': 'background',
+  'bg.moveToBackground': 'Move to background',
+  'bg.moveToBackgroundTitle': 'Keep this command running in the background and free up the conversation',
+  'bg.moveFailed': 'The command already finished.',
+  'bg.fixPrompt': 'The background command `{command}` exited with code {code}. Please investigate the logs below and fix the problem:',
+
   // MCP (REQ-15)
   'mcp.summary': '{connected}/{total} server(s) connected',
   'mcp.addServer': 'Add server',

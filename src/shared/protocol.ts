@@ -1,6 +1,7 @@
 import type {
   ApprovalDecision,
   AttachedContext,
+  BackgroundProcessInfo,
   BootstrapState,
   ChatMessage,
   CompactionNotice,
@@ -215,6 +216,14 @@ export interface RpcMethodMap {
     result: { server?: McpServerConfigInput };
   };
   'mcp:openConfig': { params: { scope: McpScope }; result: { opened: boolean } };
+  'bg:list': { params: undefined; result: { processes: BackgroundProcessInfo[] } };
+  'bg:logs': { params: { id: string; lines?: number }; result: { text: string; info?: BackgroundProcessInfo } };
+  'bg:kill': { params: { id: string }; result: { killed: boolean } };
+  'bg:restart': { params: { id: string }; result: { info?: BackgroundProcessInfo } };
+  'bg:remove': { params: { id: string }; result: { removed: boolean } };
+  'bg:openPort': { params: { port: number }; result: { opened: boolean } };
+  /** Move a running foreground Bash tool call into the background */
+  'bash:moveToBackground': { params: { toolUseId: string }; result: { moved: boolean; id?: string } };
 }
 
 export type RpcMethod = keyof RpcMethodMap;
@@ -250,6 +259,9 @@ export type ExtensionEventMessage =
   | { kind: 'event:queueUpdated'; payload: MessageQueueState }
   | { kind: 'event:memoryUpdated'; payload: MemoryState }
   | { kind: 'event:mcpUpdated'; payload: McpState }
+  | { kind: 'event:backgroundUpdated'; payload: { processes: BackgroundProcessInfo[] } }
+  | { kind: 'event:backgroundExited'; payload: { info: BackgroundProcessInfo; tail: string } }
+  | { kind: 'event:foregroundCommand'; payload: { toolUseId: string; active: boolean } }
   | { kind: 'event:memorySaved'; payload: { messageId: string; notice: MemoryNotice } }
   | {
       kind: 'event:steerInjected';

@@ -4,6 +4,7 @@ import * as path from 'node:path';
 import type { AgentTool, AgentToolResult } from '@mariozechner/pi-agent-core';
 import type { TSchema } from '@mariozechner/pi-ai';
 import type { TaskPlanState, TodoItem, TodoItemStatus } from '../../shared/types.js';
+import { isLikelyDaemonCommand, killProcessTree, type BackgroundProcessManager } from './BackgroundProcessManager.js';
 
 export type TypeBoxFactory = typeof import('@mariozechner/pi-ai').Type;
 
@@ -17,6 +18,13 @@ export interface CodingToolsHooks {
   ) => Promise<{ id: string; source: string }>;
   /** REQ-13: search summaries/snippets of past conversations in this workspace */
   onRecall?: (query: string, limit: number) => Promise<string>;
+  /** REQ-04: background process manager (enables run_in_background + log/kill tools) */
+  background?: BackgroundProcessManager;
+  /**
+   * REQ-04: notified when a foreground Bash command starts (with a callback that moves it to the
+   * background) and again with `null` when it finishes.
+   */
+  onForegroundCommand?: (toolCallId: string, moveToBackground: (() => string | undefined) | null) => void;
 }
 
 const MAX_READ_CHARS = 30_000;
@@ -454,11 +462,41 @@ export function createCodingTools(
           maximum: 300_000,
         }),
       ),
+      run_in_background: Type.Optional(
+        Type.Boolean({
+          description:
+            'Run as a managed background process and return immediately (use for dev servers, watchers, long builds/tests). Inspect with ReadBackgroundLogs, stop with KillBackgroundProcess. Common long-running commands (npm run dev, vite, next dev, docker compose up, ...) are backgrounded automatically.',
+        }),
+      ),
     }),
-    async execute(_toolCallId, rawParams, signal, onUpdate) {
-      const params = rawParams as { command: string; cwd?: string; timeout_ms?: number };
+    async execute(toolCallId, rawParams, signal, onUpdate) {
+      const params = rawParams as { command: string; cwd?: string; timeout_ms?: number; run_in_background?: boolean };
       const workdir = params.cwd ? resolveWorkspacePath(params.cwd, cwd) : cwd;
       const timeoutMs = Math.max(1000, Math.min(300_000, Math.floor(params.timeout_ms ?? 60_000)));
+      const bg = hooks?.background;
+
+      const runInBackground = bg ? (params.run_in_background ?? isLikelyDaemonCommand(params.command)) : false;
+      if (bg && runInBackground) {
+        const started = bg.start(params.command, workdir, 'agent', toolCallId);
+        const info = (await bg.waitForStartup(started.id, 3000)) ?? started;
+        const logs = bg.readLogs(started.id, { lines: 40 }).text;
+        const status =
+          info.status === 'running'
+            ? `running (pid ${info.pid ?? '?'})`
+            : `${info.status}${info.exitCode !== undefined && info.exitCode !== null ? ` with code ${info.exitCode}` : ''}`;
+        const text = [
+          `Started background process ${started.id}: ${params.command}`,
+          `Status: ${status}${info.ports.length > 0 ? ` · listening ports: ${info.ports.join(', ')}` : ''}`,
+          'Use ReadBackgroundLogs to check readiness/output and KillBackgroundProcess to stop it.',
+          logs ? `\nInitial output:\n${truncateText(logs, 4000).text}` : '',
+        ]
+          .filter(Boolean)
+          .join('\n');
+        if (info.status === 'failed') {
+          throw new Error(text);
+        }
+        return textResult(text, { backgroundId: started.id, ports: info.ports, background: true });
+      }
 
       const isWin = process.platform === 'win32';
       const shell = isWin
@@ -478,12 +516,15 @@ export function createCodingTools(
           cwd: workdir,
           env: process.env,
           stdio: ['ignore', 'pipe', 'pipe'],
+          // Own process group on POSIX so timeouts/aborts kill the whole tree (no orphans)
+          detached: !isWin,
         });
 
         let output = '';
         let lastUpdateAt = 0;
         let timedOut = false;
         let aborted = false;
+        let settled = false;
 
         const appendChunk = (chunk: Buffer | string) => {
           output += typeof chunk === 'string' ? chunk : chunk.toString('utf8');
@@ -499,20 +540,12 @@ export function createCodingTools(
         child.stderr?.on('data', appendChunk);
 
         const killChild = () => {
-          try {
-            child.kill('SIGTERM');
-            setTimeout(() => {
-              if (!child.killed) {
-                try {
-                  child.kill('SIGKILL');
-                } catch {
-                  // ignore
-                }
-              }
-            }, 2000).unref();
-          } catch {
-            // ignore
-          }
+          killProcessTree(child, 'SIGTERM');
+          setTimeout(() => {
+            if (child.exitCode === null && child.signalCode === null) {
+              killProcessTree(child, 'SIGKILL');
+            }
+          }, 2000).unref();
         };
 
         const timer = setTimeout(() => {
@@ -526,15 +559,42 @@ export function createCodingTools(
         };
         signal?.addEventListener('abort', onAbort, { once: true });
 
+        // REQ-04: let the user move this long-running command into the background mid-flight
+        if (bg && hooks?.onForegroundCommand) {
+          hooks.onForegroundCommand(toolCallId, () => {
+            if (settled) return undefined;
+            settled = true;
+            clearTimeout(timer);
+            signal?.removeEventListener('abort', onAbort);
+            child.stdout?.off('data', appendChunk);
+            child.stderr?.off('data', appendChunk);
+            const info = bg.adopt(child, params.command, workdir, output.trimEnd(), toolCallId);
+            hooks.onForegroundCommand?.(toolCallId, null);
+            resolve(
+              textResult(
+                `Moved to background by the user as ${info.id} (still running). Use ReadBackgroundLogs to inspect output and KillBackgroundProcess to stop it.\n\nOutput so far:\n${truncateText(output.trimEnd(), 4000).text || '(none)'}`,
+                { backgroundId: info.id, background: true },
+              ),
+            );
+            return info.id;
+          });
+        }
+
         child.once('error', (err) => {
           clearTimeout(timer);
           signal?.removeEventListener('abort', onAbort);
+          hooks?.onForegroundCommand?.(toolCallId, null);
+          if (settled) return;
+          settled = true;
           reject(err);
         });
 
         child.once('close', (code) => {
           clearTimeout(timer);
           signal?.removeEventListener('abort', onAbort);
+          hooks?.onForegroundCommand?.(toolCallId, null);
+          if (settled) return;
+          settled = true;
 
           const { text, truncated } = truncateText(output.trimEnd(), MAX_BASH_OUTPUT_CHARS);
           if (aborted) {
@@ -726,6 +786,54 @@ export function createCodingTools(
         const params = rawParams as { query: string; limit?: number };
         const text = await onRecall(String(params.query ?? ''), Math.floor(params.limit ?? 5));
         return textResult(text, { query: params.query });
+      },
+    });
+  }
+
+  if (hooks?.background) {
+    const bg = hooks.background;
+    tools.push({
+      name: 'ReadBackgroundLogs',
+      label: 'Read Background Logs',
+      description:
+        'Read recent output of a background process started with Bash run_in_background (e.g. to confirm a dev server is ready or inspect a crash). Omit id to list all background processes with status and ports.',
+      parameters: Type.Object({
+        id: Type.Optional(Type.String({ description: 'Background process id (e.g. bg_1a2b3c4d).' })),
+        lines: Type.Optional(Type.Number({ description: 'Number of trailing lines (default 100).', minimum: 1, maximum: 2000 })),
+        since_last_read: Type.Optional(Type.Boolean({ description: 'Only return lines produced since the previous read.' })),
+      }),
+      async execute(_toolCallId, rawParams) {
+        const params = rawParams as { id?: string; lines?: number; since_last_read?: boolean };
+        if (!params.id) {
+          const list = bg.list();
+          if (list.length === 0) return textResult('No background processes.', { count: 0 });
+          const text = list
+            .map(
+              (p) =>
+                `${p.id} · ${p.status}${p.exitCode !== undefined && p.exitCode !== null ? ` (code ${p.exitCode})` : ''}${p.ports.length ? ` · ports ${p.ports.join(', ')}` : ''} · ${p.command}`,
+            )
+            .join('\n');
+          return textResult(text, { count: list.length });
+        }
+        const { text, info } = bg.readLogs(params.id, { lines: params.lines, sinceLastRead: params.since_last_read });
+        if (!info) throw new Error(text);
+        const header = `${info.id} · ${info.status}${info.exitCode !== undefined && info.exitCode !== null ? ` (code ${info.exitCode})` : ''}${info.ports.length ? ` · ports ${info.ports.join(', ')}` : ''} · ${info.command}`;
+        return textResult(`${header}\n\n${truncateText(text, MAX_BASH_OUTPUT_CHARS).text || '(no output yet)'}`, { id: info.id, status: info.status });
+      },
+    });
+    tools.push({
+      name: 'KillBackgroundProcess',
+      label: 'Stop Background Process',
+      description: 'Stop a background process (and its whole process tree) by id.',
+      parameters: Type.Object({
+        id: Type.String({ description: 'Background process id.' }),
+      }),
+      async execute(_toolCallId, rawParams) {
+        const params = rawParams as { id: string };
+        const killed = bg.kill(params.id);
+        const info = bg.get(params.id);
+        if (!info) throw new Error(`No background process with id "${params.id}".`);
+        return textResult(killed ? `Stopping ${params.id} (${info.command}).` : `${params.id} is not running (status: ${info.status}).`, { id: params.id, killed });
       },
     });
   }

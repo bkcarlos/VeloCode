@@ -33,6 +33,7 @@ import type { ProfileManager } from '../auth/ProfileManager.js';
 import type { IdeContextService } from '../ide/IdeContextService.js';
 import type { MemoryManager } from '../memory/MemoryManager.js';
 import type { McpManager } from '../mcp/McpManager.js';
+import type { BackgroundProcessManager } from './BackgroundProcessManager.js';
 import type { SessionManager } from '../session/SessionManager.js';
 import { runWithDirectFetch } from '../utils/httpClient.js';
 import type { Logger } from '../utils/Logger.js';
@@ -292,6 +293,11 @@ function buildSystemPrompt(cwd: string, toolNames?: string[], memoryBlock?: stri
   if (toolNames?.includes('RecallSessions')) {
     lines.push('- Use `RecallSessions` when the user references earlier conversations or prior fixes.');
   }
+  if (toolNames?.includes('ReadBackgroundLogs')) {
+    lines.push(
+      '- Long-running commands (dev servers, watchers, long builds/E2E tests): run them with `Bash` `run_in_background: true`, then use `ReadBackgroundLogs` to confirm readiness or inspect failures and `KillBackgroundProcess` when done. Never block the conversation waiting on a server that does not exit.',
+    );
+  }
   if (memoryBlock) {
     lines.push('', memoryBlock);
   }
@@ -365,6 +371,10 @@ export class AgentRunner {
   private memoryManager: MemoryManager | null = null;
   /** REQ-15: MCP servers bridged as agent tools (optional) */
   private mcpManager: McpManager | null = null;
+  /** REQ-04: background process manager (optional) */
+  private backgroundManager: BackgroundProcessManager | null = null;
+  /** REQ-04: running foreground Bash calls that can be moved to the background */
+  private readonly foregroundCommands = new Map<string, () => string | undefined>();
 
   constructor(
     private readonly profileManager: ProfileManager,
@@ -403,6 +413,22 @@ export class AgentRunner {
 
   setMcpManager(manager: McpManager | null): void {
     this.mcpManager = manager;
+  }
+
+  setBackgroundManager(manager: BackgroundProcessManager | null): void {
+    this.backgroundManager = manager;
+  }
+
+  /** REQ-04: moves a running foreground Bash tool call into the background (returns the bg id). */
+  moveToBackground(toolUseId: string): string | undefined {
+    const move = this.foregroundCommands.get(toolUseId);
+    if (!move) return undefined;
+    this.foregroundCommands.delete(toolUseId);
+    return move();
+  }
+
+  getForegroundCommandIds(): string[] {
+    return Array.from(this.foregroundCommands.keys());
   }
 
   async emitMemoryState(): Promise<void> {
@@ -1083,6 +1109,16 @@ export class AgentRunner {
               return { id: item.id, source: item.source };
             }
           : undefined,
+        background: this.backgroundManager ?? undefined,
+        onForegroundCommand: (toolCallId, move) => {
+          if (move) {
+            this.foregroundCommands.set(toolCallId, move);
+            this.emitEvent({ kind: 'event:foregroundCommand', payload: { toolUseId: toolCallId, active: true } });
+          } else {
+            this.foregroundCommands.delete(toolCallId);
+            this.emitEvent({ kind: 'event:foregroundCommand', payload: { toolUseId: toolCallId, active: false } });
+          }
+        },
         onRecall: async (query, limit) => {
           const hits = await this.sessionManager.searchSessions(query, {
             limit,

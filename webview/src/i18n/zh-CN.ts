@@ -272,6 +272,27 @@ export const zhCN: Record<MessageKey, string> = {
   'settings.tabMemory': '记忆',
   'composer.slashMcpDesc': '管理 MCP 服务',
 
+  // Background commands (REQ-04)
+  'bg.summary': '后台任务：运行中 {running} / 共 {total}',
+  'bg.failedCount': '{count} 个异常退出',
+  'bg.running': '运行中',
+  'bg.failed': '已退出（{code}）',
+  'bg.killed': '已停止',
+  'bg.exited': '已完成',
+  'bg.openPort': '打开 http://localhost:{port}',
+  'bg.logs': '查看实时日志',
+  'bg.restart': '重启',
+  'bg.kill': '终止（回收整个进程树）',
+  'bg.remove': '从列表移除',
+  'bg.sendLogs': '回传给 Agent',
+  'bg.sendLogsTitle': '将报错日志发送给 Agent 修复',
+  'bg.noOutput': '（暂无输出）',
+  'bg.badge': '后台',
+  'bg.moveToBackground': '转入后台',
+  'bg.moveToBackgroundTitle': '让该命令在后台继续运行，并立即释放当前对话',
+  'bg.moveFailed': '该命令已经结束。',
+  'bg.fixPrompt': '后台命令 `{command}` 以退出码 {code} 异常退出，请根据下面的日志排查并修复问题：',
+
   // MCP (REQ-15)
   'mcp.summary': '已连接 {connected}/{total} 个服务',
   'mcp.addServer': '新增服务',

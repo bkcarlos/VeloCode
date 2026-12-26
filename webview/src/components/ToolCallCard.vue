@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue';
+import { computed, inject, ref } from 'vue';
 import {
   ChevronDown,
   ChevronRight,
   ExternalLink,
+  MonitorUp,
   ShieldAlert,
 } from 'lucide-vue-next';
 import type { ApprovalDecision, FileChangeRecord, ToolCallState } from '@shared/types';
@@ -24,6 +25,16 @@ const emit = defineEmits<{
 
 const expanded = ref(false);
 const showRawJson = ref(false);
+
+// REQ-04: "Move to background" for long-running foreground Bash commands
+const foregroundCommands = inject<Set<string>>('vcForegroundCommands', new Set());
+const moveToBackground = inject<(toolUseId: string) => Promise<void>>('vcMoveToBackground', async () => {});
+const canMoveToBackground = computed(
+  () => props.tool.toolName === 'Bash' && props.tool.status === 'running' && foregroundCommands.has(props.tool.toolUseId),
+);
+const isBackgroundResult = computed(
+  () => props.tool.toolName === 'Bash' && /^(Started background process|Moved to background)/.test(props.tool.resultPreview ?? ''),
+);
 
 function basename(p: string): string {
   const clean = p.replace(/\\/g, '/');
@@ -304,6 +315,27 @@ function onDecision(decision: ApprovalDecision): void {
         >
           {{ durationLabel }}
         </span>
+
+        <span
+          v-if="isBackgroundResult"
+          class="px-1.5 rounded text-[10px]"
+          :style="{ backgroundColor: 'var(--vc-brand-soft)', color: 'var(--vc-brand)' }"
+        >
+          {{ t('bg.badge') }}
+        </span>
+
+        <button
+          v-if="canMoveToBackground"
+          type="button"
+          class="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] vc-hover cursor-pointer"
+          :style="{ color: 'var(--vc-link)' }"
+          :title="t('bg.moveToBackgroundTitle')"
+          data-testid="move-to-background"
+          @click.stop="moveToBackground(tool.toolUseId)"
+        >
+          <MonitorUp class="w-3 h-3" />
+          <span>{{ t('bg.moveToBackground') }}</span>
+        </button>
 
         <button
           v-if="fileChange && !fileChange.reverted"

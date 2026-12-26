@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
+import { computed, nextTick, onMounted, onUnmounted, provide, reactive, ref, watch } from 'vue';
 import {
   AlertTriangle,
   ArrowDown,
@@ -29,6 +29,7 @@ import {
 import type {
   ApprovalDecision,
   AttachedContext,
+  BackgroundProcessInfo,
   ChatMessage,
   CompactionNotice,
   ExecutionBudgetConfig,
@@ -52,6 +53,7 @@ import type {
 import { onExtensionEvent, rpc } from './bridge/vscodeApi';
 import { useI18n } from './i18n';
 import Composer from './components/Composer.vue';
+import BackgroundProcessBar from './components/BackgroundProcessBar.vue';
 import DiffReviewCard from './components/DiffReviewCard.vue';
 import MarkdownView from './components/MarkdownView.vue';
 import MemoryBanner from './components/MemoryBanner.vue';
@@ -86,6 +88,18 @@ const isRunning = ref(false);
 const messageQueue = ref<MessageQueueState>({ items: [], pendingSteers: [], paused: false });
 const memoryState = ref<MemoryState>({ items: [], sessionExcluded: [] });
 const mcpState = ref<McpState>({ servers: [], globalConfigPath: '' });
+const backgroundProcesses = ref<BackgroundProcessInfo[]>([]);
+// REQ-04: running foreground Bash tool calls that can be moved to the background
+const foregroundCommands = reactive(new Set<string>());
+provide('vcForegroundCommands', foregroundCommands);
+provide('vcMoveToBackground', async (toolUseId: string) => {
+  try {
+    const res = await rpc('bash:moveToBackground', { toolUseId });
+    if (!res.moved) showError(t('bg.moveFailed'));
+  } catch (err) {
+    showError(err instanceof Error ? err.message : String(err));
+  }
+});
 const isCompacting = ref(false);
 const settingsOpen = ref(false);
 const settingsInitialTab = ref<'profiles' | 'execution' | 'security' | 'memory' | 'mcp'>('profiles');
@@ -760,6 +774,19 @@ onMounted(async () => {
       case 'event:mcpUpdated':
         mcpState.value = evt.payload;
         break;
+      case 'event:backgroundUpdated':
+        backgroundProcesses.value = evt.payload.processes;
+        break;
+      case 'event:backgroundExited': {
+        const idx = backgroundProcesses.value.findIndex((p) => p.id === evt.payload.info.id);
+        if (idx >= 0) backgroundProcesses.value[idx] = evt.payload.info;
+        else backgroundProcesses.value.unshift(evt.payload.info);
+        break;
+      }
+      case 'event:foregroundCommand':
+        if (evt.payload.active) foregroundCommands.add(evt.payload.toolUseId);
+        else foregroundCommands.delete(evt.payload.toolUseId);
+        break;
       case 'event:memorySaved': {
         const msg = activeSession.value.messages.find((m) => m.id === evt.payload.messageId);
         if (msg) {
@@ -835,6 +862,9 @@ onMounted(async () => {
     }
     if (state.mcp) {
       mcpState.value = state.mcp;
+    }
+    if (state.background) {
+      backgroundProcesses.value = state.background;
     }
     scrollToBottomIfNear(true);
   } catch (err) {
@@ -945,6 +975,19 @@ async function handleOpenDiff(changeId: string): Promise<void> {
 
 function handleAskAboutDiff(prompt: string): void {
   composerRef.value?.setDraft(prompt);
+}
+
+async function handleSendBackgroundLogs(info: BackgroundProcessInfo): Promise<void> {
+  try {
+    const res = await rpc('bg:logs', { id: info.id, lines: 120 });
+    const prompt = t('bg.fixPrompt', {
+      command: info.command,
+      code: String(info.exitCode ?? info.signal ?? '?'),
+    }) + `\n\n\`\`\`\n${res.text.slice(-12_000)}\n\`\`\``;
+    await handleSend(prompt, {});
+  } catch (err) {
+    showError(err instanceof Error ? err.message : String(err));
+  }
 }
 
 async function handleMemorySessionToggle(id: string, excluded: boolean): Promise<void> {
@@ -1625,6 +1668,12 @@ async function handleSlashCommand(cmd: string, arg?: string): Promise<void> {
       @resume="handleQueueResume"
       @pause="handleQueuePause"
       @clear="handleQueueClear"
+    />
+
+    <BackgroundProcessBar
+      :processes="backgroundProcesses"
+      @send-logs="handleSendBackgroundLogs"
+      @error="showError"
     />
 
     <Composer

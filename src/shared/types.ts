@@ -343,6 +343,29 @@ export interface BootstrapState {
   messageQueue?: MessageQueueState;
   memory?: MemoryState;
   mcp?: McpState;
+  background?: BackgroundProcessInfo[];
+}
+
+// ---------------------------------------------------------------------------
+// REQ-04: Background commands
+// ---------------------------------------------------------------------------
+
+export interface BackgroundProcessInfo {
+  id: string;
+  command: string;
+  cwd: string;
+  pid?: number;
+  status: 'running' | 'exited' | 'killed' | 'failed';
+  exitCode?: number | null;
+  signal?: string;
+  startedAt: number;
+  endedAt?: number;
+  /** Listening ports auto-detected from output */
+  ports: number[];
+  /** Most recent output lines (tail) */
+  lastLines: string[];
+  origin: 'agent' | 'user';
+  toolUseId?: string;
 }
 
 // ---------------------------------------------------------------------------

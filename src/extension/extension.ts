@@ -13,6 +13,9 @@ import { IdeContextService } from './ide/IdeContextService.js';
 import { MemoryManager } from './memory/MemoryManager.js';
 import { McpConfigStore } from './mcp/McpConfigStore.js';
 import { McpManager } from './mcp/McpManager.js';
+import { BackgroundProcessManager } from './agent/BackgroundProcessManager.js';
+
+let backgroundManagerRef: BackgroundProcessManager | null = null;
 import { SessionManager } from './session/SessionManager.js';
 import { installScopedDirectFetch, uninstallScopedDirectFetch } from './utils/httpClient.js';
 import { Logger } from './utils/Logger.js';
@@ -73,6 +76,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   );
   agentRunner.setMemoryManager(memoryManager);
   agentRunner.setMcpManager(mcpManager);
+  const backgroundManager = new BackgroundProcessManager();
+  agentRunner.setBackgroundManager(backgroundManager);
 
   viewProvider = new VeloCodeViewProvider(
     context.extensionUri,
@@ -85,6 +90,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     logger,
     memoryManager,
     mcpManager,
+    backgroundManager,
   );
 
   // REQ-15: connect MCP servers in the background and hot-reload when config files change
@@ -102,6 +108,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     context.subscriptions.push(w, w.onDidChange(scheduleMcpReload), w.onDidCreate(scheduleMcpReload), w.onDidDelete(scheduleMcpReload));
   }
   context.subscriptions.push({ dispose: () => void mcpManager.dispose() });
+  // REQ-04: never leave orphaned dev servers behind
+  context.subscriptions.push({ dispose: () => backgroundManager.dispose() });
+  backgroundManagerRef = backgroundManager;
 
   context.subscriptions.push(
     logger,
@@ -149,6 +158,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       sessionManager.setWorkspaceRoot(ideContextService.getWorkspaceRoot());
       memoryManager.invalidate();
       void mcpManager.reload();
+      if (backgroundManager.runningCount() > 0) {
+        backgroundManager.killAll();
+        void vscode.window.showInformationMessage('VeloCode stopped background tasks because the workspace changed.');
+      }
     }),
     vscode.commands.registerCommand('velocode.openChat', async () => {
       await viewProvider?.reveal();
@@ -178,5 +191,6 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 }
 
 export async function deactivate(): Promise<void> {
+  backgroundManagerRef?.killAll();
   uninstallScopedDirectFetch();
 }

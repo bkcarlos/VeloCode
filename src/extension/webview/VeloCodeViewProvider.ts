@@ -30,6 +30,7 @@ import { WorkspaceLinkService } from '../ide/WorkspaceLinkService.js';
 import type { MemoryManager } from '../memory/MemoryManager.js';
 import { maskRecord } from '../mcp/McpConfigStore.js';
 import type { McpManager } from '../mcp/McpManager.js';
+import type { BackgroundProcessManager } from '../agent/BackgroundProcessManager.js';
 import type { SessionManager } from '../session/SessionManager.js';
 import type { Logger } from '../utils/Logger.js';
 
@@ -51,6 +52,7 @@ export class VeloCodeViewProvider implements vscode.WebviewViewProvider, vscode.
     private readonly logger: Logger,
     private readonly memoryManager?: MemoryManager,
     private readonly mcpManager?: McpManager,
+    private readonly backgroundManager?: BackgroundProcessManager,
   ) {
     this.linkService = new WorkspaceLinkService(() => this.ideContextService.getWorkspaceRoots());
     this.disposables.push(
@@ -71,6 +73,23 @@ export class VeloCodeViewProvider implements vscode.WebviewViewProvider, vscode.
     if (this.mcpManager) {
       this.disposables.push(
         this.mcpManager.onDidChange((state) => this.postEvent({ kind: 'event:mcpUpdated', payload: state })),
+      );
+    }
+    if (this.backgroundManager) {
+      const bg = this.backgroundManager;
+      this.disposables.push(
+        bg.onDidChange((processes) => this.postEvent({ kind: 'event:backgroundUpdated', payload: { processes } })),
+        bg.onDidExitAbnormally((info, tail) => {
+          this.postEvent({ kind: 'event:backgroundExited', payload: { info, tail } });
+          void vscode.window
+            .showWarningMessage(
+              `VeloCode background task exited with code ${info.exitCode ?? info.signal ?? '?'}: ${info.command}`,
+              'Show in VeloCode',
+            )
+            .then((choice) => {
+              if (choice) void this.reveal();
+            });
+        }),
       );
     }
   }
@@ -222,6 +241,7 @@ export class VeloCodeViewProvider implements vscode.WebviewViewProvider, vscode.
           messageQueue: this.agentRunner.getQueueState(),
           memory: await this.memoryState().catch(() => undefined),
           mcp: this.mcpManager?.getState(),
+          background: this.backgroundManager?.list(),
         } as RpcMethodMap[M]['result'];
       }
 
@@ -659,6 +679,47 @@ export class VeloCodeViewProvider implements vscode.WebviewViewProvider, vscode.
         const file = await this.requireMcp().store.ensureFile(p.scope);
         await vscode.window.showTextDocument(vscode.Uri.file(file), { preview: false });
         return { opened: true } as RpcMethodMap[M]['result'];
+      }
+
+      case 'bg:list': {
+        return { processes: this.backgroundManager?.list() ?? [] } as RpcMethodMap[M]['result'];
+      }
+
+      case 'bg:logs': {
+        const p = params as RpcMethodMap['bg:logs']['params'];
+        const res = this.backgroundManager?.readLogs(p.id, { lines: p.lines ?? 300 }) ?? { text: '' };
+        return res as RpcMethodMap[M]['result'];
+      }
+
+      case 'bg:kill': {
+        const p = params as RpcMethodMap['bg:kill']['params'];
+        return { killed: this.backgroundManager?.kill(p.id) ?? false } as RpcMethodMap[M]['result'];
+      }
+
+      case 'bg:restart': {
+        const p = params as RpcMethodMap['bg:restart']['params'];
+        return { info: await this.backgroundManager?.restart(p.id) } as RpcMethodMap[M]['result'];
+      }
+
+      case 'bg:remove': {
+        const p = params as RpcMethodMap['bg:remove']['params'];
+        return { removed: this.backgroundManager?.remove(p.id) ?? false } as RpcMethodMap[M]['result'];
+      }
+
+      case 'bg:openPort': {
+        const p = params as RpcMethodMap['bg:openPort']['params'];
+        const port = Math.floor(Number(p.port));
+        if (!Number.isFinite(port) || port < 1 || port > 65535) {
+          return { opened: false } as RpcMethodMap[M]['result'];
+        }
+        const opened = await vscode.env.openExternal(vscode.Uri.parse(`http://localhost:${port}`));
+        return { opened } as RpcMethodMap[M]['result'];
+      }
+
+      case 'bash:moveToBackground': {
+        const p = params as RpcMethodMap['bash:moveToBackground']['params'];
+        const id = this.agentRunner.moveToBackground(p.toolUseId);
+        return { moved: Boolean(id), id } as RpcMethodMap[M]['result'];
       }
 
       default:
