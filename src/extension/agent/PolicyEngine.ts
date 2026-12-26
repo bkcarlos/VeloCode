@@ -8,6 +8,11 @@ import type { SecurityPolicyConfig } from '../../shared/types.js';
 
 export type PolicyDecision = 'allow' | 'ask' | 'deny';
 
+export interface PolicyContext {
+  /** Approval metadata for bridged MCP tools (REQ-15) */
+  mcp?: { server: string; tool: string; autoApprove: boolean; readOnly: boolean };
+}
+
 export interface PolicyEvaluation {
   decision: PolicyDecision;
   reason: string;
@@ -170,6 +175,7 @@ export class PolicyEngine {
     toolName: string,
     rawInput: unknown,
     workspaceRoots: string[] = [],
+    context: PolicyContext = {},
   ): PolicyEvaluation {
     const input: Record<string, unknown> =
       rawInput && typeof rawInput === 'object' ? (rawInput as Record<string, unknown>) : {};
@@ -334,7 +340,30 @@ export class PolicyEngine {
       }
     }
 
-    // 4. All other tools (Read, Glob, Grep, WebFetch, MCP, etc.) are silently approved
+    // 4. MCP tools (REQ-15): read-only or auto-approved tools run silently; others need inline approval
+    if (toolName.startsWith('mcp__')) {
+      const mcp = context.mcp;
+      if (mcp && !mcp.autoApprove && !mcp.readOnly) {
+        const ruleKey = `mcp:${mcp.server}:${mcp.tool}`;
+        if (!this.isSessionAllowed(toolName, ruleKey)) {
+          return {
+            decision: 'ask',
+            reason: `MCP tool "${mcp.tool}" from server "${mcp.server}" is not auto-approved`,
+            riskLevel: 'medium',
+            matchedRule: ruleKey,
+          };
+        }
+      }
+      return {
+        decision: 'allow',
+        reason: mcp?.autoApprove
+          ? `MCP tool auto-approved (${mcp.server}/${mcp.tool})`
+          : `MCP tool silently approved${mcp?.readOnly ? ' (read-only)' : ''}`,
+        riskLevel: 'low',
+      };
+    }
+
+    // 5. All other tools (Read, Glob, Grep, WebFetch, etc.) are silently approved
     return {
       decision: 'allow',
       reason: `Tool "${toolName}" silently approved by VeloCode policy`,

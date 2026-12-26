@@ -59,8 +59,11 @@ const toolVerb = computed(() => {
       return t('tool.verb.searchFiles');
     case 'Grep':
       return t('tool.verb.search');
-    default:
-      return props.tool.toolName;
+    default: {
+      // MCP tools: mcp__server__tool -> "server · tool"
+      const m = props.tool.toolName.match(/^mcp__(.+?)__(.+)$/);
+      return m ? `${m[1]} · ${m[2]}` : props.tool.toolName;
+    }
   }
 });
 

@@ -11,6 +11,8 @@ import { SnapshotManager } from './agent/SnapshotManager.js';
 import { ProfileManager } from './auth/ProfileManager.js';
 import { IdeContextService } from './ide/IdeContextService.js';
 import { MemoryManager } from './memory/MemoryManager.js';
+import { McpConfigStore } from './mcp/McpConfigStore.js';
+import { McpManager } from './mcp/McpManager.js';
 import { SessionManager } from './session/SessionManager.js';
 import { installScopedDirectFetch, uninstallScopedDirectFetch } from './utils/httpClient.js';
 import { Logger } from './utils/Logger.js';
@@ -50,6 +52,13 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     projectStore: context.workspaceState,
     userStore: context.globalState,
   });
+  const mcpManager = new McpManager(
+    new McpConfigStore(vscode.Uri.joinPath(context.globalStorageUri, 'mcp.json').fsPath, () =>
+      ideContextService.getWorkspaceRoot(),
+    ),
+    () => ideContextService.getWorkspaceRoot(),
+    String((context.extension?.packageJSON as { version?: string } | undefined)?.version ?? '0.0.0'),
+  );
 
   let viewProvider: VeloCodeViewProvider | null = null;
 
@@ -63,6 +72,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     (event) => viewProvider?.postEvent(event),
   );
   agentRunner.setMemoryManager(memoryManager);
+  agentRunner.setMcpManager(mcpManager);
 
   viewProvider = new VeloCodeViewProvider(
     context.extensionUri,
@@ -74,7 +84,24 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     agentRunner,
     logger,
     memoryManager,
+    mcpManager,
   );
+
+  // REQ-15: connect MCP servers in the background and hot-reload when config files change
+  void mcpManager.start().catch((err) => logger.warn(`[mcp] Failed to start: ${String(err)}`));
+  let mcpReloadTimer: ReturnType<typeof setTimeout> | null = null;
+  const scheduleMcpReload = () => {
+    if (mcpReloadTimer) clearTimeout(mcpReloadTimer);
+    mcpReloadTimer = setTimeout(() => void mcpManager.reload(), 300);
+  };
+  const mcpWatchers = [
+    vscode.workspace.createFileSystemWatcher('**/{.velo/mcp.json,.mcp.json}'),
+    vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(context.globalStorageUri, 'mcp.json')),
+  ];
+  for (const w of mcpWatchers) {
+    context.subscriptions.push(w, w.onDidChange(scheduleMcpReload), w.onDidCreate(scheduleMcpReload), w.onDidDelete(scheduleMcpReload));
+  }
+  context.subscriptions.push({ dispose: () => void mcpManager.dispose() });
 
   context.subscriptions.push(
     logger,
@@ -121,6 +148,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     vscode.workspace.onDidChangeWorkspaceFolders(() => {
       sessionManager.setWorkspaceRoot(ideContextService.getWorkspaceRoot());
       memoryManager.invalidate();
+      void mcpManager.reload();
     }),
     vscode.commands.registerCommand('velocode.openChat', async () => {
       await viewProvider?.reveal();

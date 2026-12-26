@@ -342,6 +342,70 @@ export interface BootstrapState {
   isRunning: boolean;
   messageQueue?: MessageQueueState;
   memory?: MemoryState;
+  mcp?: McpState;
+}
+
+// ---------------------------------------------------------------------------
+// REQ-15: MCP servers
+// ---------------------------------------------------------------------------
+
+export type McpScope = 'global' | 'workspace';
+export type McpTransportType = 'stdio' | 'sse' | 'http';
+export type McpConnectionStatus = 'disabled' | 'connecting' | 'connected' | 'disconnected' | 'error';
+
+/** Editable server configuration (standard `mcpServers` entry + VeloCode extensions). */
+export interface McpServerConfigInput {
+  name: string;
+  type?: McpTransportType;
+  command?: string;
+  args?: string[];
+  env?: Record<string, string>;
+  cwd?: string;
+  url?: string;
+  headers?: Record<string, string>;
+  disabled?: boolean;
+  disabledTools?: string[];
+  /** Tool names auto-approved without inline confirmation (`*` = all tools of this server) */
+  autoApprove?: string[];
+}
+
+export interface McpToolInfo {
+  name: string;
+  /** Name exposed to the model (`mcp__server__tool`) */
+  agentToolName: string;
+  description?: string;
+  enabled: boolean;
+  autoApprove: boolean;
+  readOnly: boolean;
+}
+
+export interface McpServerState {
+  name: string;
+  scope: McpScope;
+  configPath: string;
+  transport: McpTransportType;
+  command?: string;
+  args?: string[];
+  cwd?: string;
+  url?: string;
+  /** Sensitive values are masked for display (`••••abcd`) */
+  env?: Record<string, string>;
+  headers?: Record<string, string>;
+  enabled: boolean;
+  status: McpConnectionStatus;
+  error?: string;
+  logs: string[];
+  serverVersion?: string;
+  autoApproveAll: boolean;
+  tools: McpToolInfo[];
+  resources: Array<{ uri: string; name?: string; description?: string }>;
+  prompts: Array<{ name: string; description?: string }>;
+}
+
+export interface McpState {
+  servers: McpServerState[];
+  globalConfigPath: string;
+  workspaceConfigPath?: string;
 }
 
 // ---------------------------------------------------------------------------

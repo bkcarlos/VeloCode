@@ -35,6 +35,7 @@ import type {
   FileChangeRecord,
   IdeContextState,
   Locale,
+  McpState,
   MemoryNotice,
   MemoryState,
   MessageQueueState,
@@ -84,9 +85,10 @@ const activeSession = ref<SessionDetail>({
 const isRunning = ref(false);
 const messageQueue = ref<MessageQueueState>({ items: [], pendingSteers: [], paused: false });
 const memoryState = ref<MemoryState>({ items: [], sessionExcluded: [] });
+const mcpState = ref<McpState>({ servers: [], globalConfigPath: '' });
 const isCompacting = ref(false);
 const settingsOpen = ref(false);
-const settingsInitialTab = ref<'profiles' | 'execution' | 'security' | 'memory'>('profiles');
+const settingsInitialTab = ref<'profiles' | 'execution' | 'security' | 'memory' | 'mcp'>('profiles');
 const errorBanner = ref<string | null>(null);
 const expandedCompactions = ref<Record<string, boolean>>({});
 const copiedMsgId = ref<string | null>(null);
@@ -553,7 +555,7 @@ function formatCompactionDelta(notice: CompactionNotice): string {
   });
 }
 
-function openSettingsTab(tab: 'profiles' | 'execution' | 'security' | 'memory' = 'profiles'): void {
+function openSettingsTab(tab: 'profiles' | 'execution' | 'security' | 'memory' | 'mcp' = 'profiles'): void {
   settingsInitialTab.value = tab;
   settingsOpen.value = true;
 }
@@ -755,6 +757,9 @@ onMounted(async () => {
       case 'event:memoryUpdated':
         memoryState.value = evt.payload;
         break;
+      case 'event:mcpUpdated':
+        mcpState.value = evt.payload;
+        break;
       case 'event:memorySaved': {
         const msg = activeSession.value.messages.find((m) => m.id === evt.payload.messageId);
         if (msg) {
@@ -827,6 +832,9 @@ onMounted(async () => {
     }
     if (state.memory) {
       memoryState.value = state.memory;
+    }
+    if (state.mcp) {
+      mcpState.value = state.mcp;
     }
     scrollToBottomIfNear(true);
   } catch (err) {
@@ -1087,6 +1095,9 @@ async function handleSlashCommand(cmd: string, arg?: string): Promise<void> {
       break;
     case 'memory':
       openSettingsTab('memory');
+      break;
+    case 'mcp':
+      openSettingsTab('mcp');
       break;
     case 'mode':
       await handleToggleApprovalMode();
@@ -1651,6 +1662,7 @@ async function handleSlashCommand(cmd: string, arg?: string): Promise<void> {
       :execution-budget="executionBudget"
       :thinking-preferences="thinkingPreferences"
       :memory-state="memoryState"
+      :mcp-state="mcpState"
       @close="settingsOpen = false"
       @locale-change="handleUpdateLocale"
       @profiles-updated="
@@ -1663,6 +1675,7 @@ async function handleSlashCommand(cmd: string, arg?: string): Promise<void> {
       @budget-updated="(b) => (executionBudget = b)"
       @thinking-prefs-updated="(tp) => (thinkingPreferences = tp)"
       @memory-updated="(s) => (memoryState = s)"
+      @mcp-updated="(s) => (mcpState = s)"
     />
   </div>
 </template>

@@ -12,6 +12,7 @@ import type {
 import type {
   ExecutionBudgetConfig,
   Locale,
+  McpServerConfigInput,
   MemoryState,
   SecurityPolicyConfig,
   ThinkingPreferences,
@@ -27,6 +28,8 @@ import type { ProfileManager } from '../auth/ProfileManager.js';
 import type { IdeContextService } from '../ide/IdeContextService.js';
 import { WorkspaceLinkService } from '../ide/WorkspaceLinkService.js';
 import type { MemoryManager } from '../memory/MemoryManager.js';
+import { maskRecord } from '../mcp/McpConfigStore.js';
+import type { McpManager } from '../mcp/McpManager.js';
 import type { SessionManager } from '../session/SessionManager.js';
 import type { Logger } from '../utils/Logger.js';
 
@@ -47,6 +50,7 @@ export class VeloCodeViewProvider implements vscode.WebviewViewProvider, vscode.
     private readonly agentRunner: AgentRunner,
     private readonly logger: Logger,
     private readonly memoryManager?: MemoryManager,
+    private readonly mcpManager?: McpManager,
   ) {
     this.linkService = new WorkspaceLinkService(() => this.ideContextService.getWorkspaceRoots());
     this.disposables.push(
@@ -64,6 +68,16 @@ export class VeloCodeViewProvider implements vscode.WebviewViewProvider, vscode.
       this.snapshotManager.startWatching(),
     );
     this.watchMemoryFiles();
+    if (this.mcpManager) {
+      this.disposables.push(
+        this.mcpManager.onDidChange((state) => this.postEvent({ kind: 'event:mcpUpdated', payload: state })),
+      );
+    }
+  }
+
+  private requireMcp(): McpManager {
+    if (!this.mcpManager) throw new Error('MCP is unavailable.');
+    return this.mcpManager;
   }
 
   /** REQ-13: live-refresh memory when MEMORY.md / CLAUDE.md / AGENTS.md / .velo/rules change */
@@ -207,6 +221,7 @@ export class VeloCodeViewProvider implements vscode.WebviewViewProvider, vscode.
           isRunning: this.agentRunner.isRunning(),
           messageQueue: this.agentRunner.getQueueState(),
           memory: await this.memoryState().catch(() => undefined),
+          mcp: this.mcpManager?.getState(),
         } as RpcMethodMap[M]['result'];
       }
 
@@ -577,6 +592,73 @@ export class VeloCodeViewProvider implements vscode.WebviewViewProvider, vscode.
         });
         const state = await this.broadcastMemory();
         return { state, itemId: updated?.id } as RpcMethodMap[M]['result'];
+      }
+
+      case 'mcp:list': {
+        const mcp = this.requireMcp();
+        await mcp.start();
+        return mcp.getState() as RpcMethodMap[M]['result'];
+      }
+
+      case 'mcp:saveServer': {
+        const p = params as RpcMethodMap['mcp:saveServer']['params'];
+        await this.requireMcp().saveServer(p.scope, p.server, p.originalName);
+        return this.requireMcp().getState() as RpcMethodMap[M]['result'];
+      }
+
+      case 'mcp:deleteServer': {
+        const p = params as RpcMethodMap['mcp:deleteServer']['params'];
+        await this.requireMcp().deleteServer(p.name, p.scope);
+        return this.requireMcp().getState() as RpcMethodMap[M]['result'];
+      }
+
+      case 'mcp:toggleServer': {
+        const p = params as RpcMethodMap['mcp:toggleServer']['params'];
+        await this.requireMcp().setServerEnabled(p.name, p.scope, p.enabled);
+        return this.requireMcp().getState() as RpcMethodMap[M]['result'];
+      }
+
+      case 'mcp:reconnect': {
+        const p = params as RpcMethodMap['mcp:reconnect']['params'];
+        await this.requireMcp().reconnect(p.name, p.scope);
+        return this.requireMcp().getState() as RpcMethodMap[M]['result'];
+      }
+
+      case 'mcp:toggleTool': {
+        const p = params as RpcMethodMap['mcp:toggleTool']['params'];
+        await this.requireMcp().setToolEnabled(p.name, p.scope, p.tool, p.enabled);
+        return this.requireMcp().getState() as RpcMethodMap[M]['result'];
+      }
+
+      case 'mcp:setAutoApprove': {
+        const p = params as RpcMethodMap['mcp:setAutoApprove']['params'];
+        await this.requireMcp().setAutoApprove(p.name, p.scope, p.tool, p.autoApprove);
+        return this.requireMcp().getState() as RpcMethodMap[M]['result'];
+      }
+
+      case 'mcp:getServerConfig': {
+        const p = params as RpcMethodMap['mcp:getServerConfig']['params'];
+        const found = await this.requireMcp().store.find(p.name, p.scope);
+        if (!found) return { server: undefined } as RpcMethodMap[M]['result'];
+        const server: McpServerConfigInput = {
+          name: found.name,
+          type: found.type,
+          command: found.command,
+          args: found.args,
+          env: maskRecord(found.env),
+          cwd: found.cwd,
+          url: found.url,
+          headers: maskRecord(found.headers),
+          disabled: found.disabled,
+        };
+        return { server } as RpcMethodMap[M]['result'];
+      }
+
+      case 'mcp:openConfig': {
+        const p = params as RpcMethodMap['mcp:openConfig']['params'];
+        const file = await this.requireMcp().store.ensureFile(p.scope);
+        await vscode.window.showTextDocument(vscode.Uri.file(file), { preview: false });
+        return { opened: true } as RpcMethodMap[M]['result'];
       }
 
       default:

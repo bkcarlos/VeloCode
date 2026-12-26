@@ -32,6 +32,7 @@ import type { ExtensionEventMessage } from '../../shared/protocol.js';
 import type { ProfileManager } from '../auth/ProfileManager.js';
 import type { IdeContextService } from '../ide/IdeContextService.js';
 import type { MemoryManager } from '../memory/MemoryManager.js';
+import type { McpManager } from '../mcp/McpManager.js';
 import type { SessionManager } from '../session/SessionManager.js';
 import { runWithDirectFetch } from '../utils/httpClient.js';
 import type { Logger } from '../utils/Logger.js';
@@ -362,6 +363,8 @@ export class AgentRunner {
   private readonly unsubmittedSteers: AgentMessage[] = [];
   /** REQ-13: cross-session memory (optional; injected by the extension host) */
   private memoryManager: MemoryManager | null = null;
+  /** REQ-15: MCP servers bridged as agent tools (optional) */
+  private mcpManager: McpManager | null = null;
 
   constructor(
     private readonly profileManager: ProfileManager,
@@ -396,6 +399,10 @@ export class AgentRunner {
 
   setMemoryManager(manager: MemoryManager | null): void {
     this.memoryManager = manager;
+  }
+
+  setMcpManager(manager: McpManager | null): void {
+    this.mcpManager = manager;
   }
 
   async emitMemoryState(): Promise<void> {
@@ -1052,7 +1059,7 @@ export class AgentRunner {
       );
       const memoryManager = this.memoryManager;
       const sessionForTools = this.sessionManager.getActiveSession();
-      const tools = createCodingTools(cwd, ai.Type, {
+      const builtinTools = createCodingTools(cwd, ai.Type, {
         onPlanUpdate: (plan) => {
           latestPlan = plan;
           this.emitEvent({
@@ -1092,6 +1099,9 @@ export class AgentRunner {
             .join('\n\n');
         },
       });
+      // REQ-15: append enabled tools from connected MCP servers (disabled tools never enter the context)
+      const mcpTools = this.mcpManager?.getAgentTools() ?? [];
+      const tools = [...builtinTools, ...mcpTools];
 
       const compactor = new ContextCompactor({
         modelMeta: {
@@ -1227,7 +1237,9 @@ export class AgentRunner {
             return { block: true, reason: pauseNotice!.reason };
           }
 
-          const evaluation = this.policyEngine.evaluate(toolName, toolInputObj, workspaceRoots);
+          const evaluation = this.policyEngine.evaluate(toolName, toolInputObj, workspaceRoots, {
+            mcp: this.mcpManager?.resolveToolPolicy(toolName),
+          });
           this.logger.debug(`[beforeToolCall] ${toolName} -> ${evaluation.decision} (${evaluation.reason})`);
 
           if (evaluation.decision === 'deny') {

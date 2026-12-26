@@ -218,6 +218,7 @@
   "dependencies": {
     "@mariozechner/pi-agent-core": "latest",
     "@mariozechner/pi-ai": "latest",
+    "@modelcontextprotocol/sdk": "1.32.3",
     "@sinclair/typebox": "^0.34.0"
   },
   "devDependencies": {

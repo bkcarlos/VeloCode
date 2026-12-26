@@ -7,6 +7,7 @@ import {
   Globe,
   KeyRound,
   Loader2,
+  Plug,
   Plus,
   RefreshCw,
   Shield,
@@ -18,6 +19,7 @@ import type {
   BudgetMode,
   ExecutionBudgetConfig,
   Locale,
+  McpState,
   MemoryState,
   ModelProfilePublic,
   ProtocolType,
@@ -30,12 +32,13 @@ import type {
 import { rpc } from '../bridge/vscodeApi';
 import { useI18n } from '../i18n';
 import MemoryPanel from './MemoryPanel.vue';
+import McpPanel from './McpPanel.vue';
 
 const { t, LOCALE_OPTIONS } = useI18n();
 
 const props = defineProps<{
   open: boolean;
-  initialTab?: 'profiles' | 'execution' | 'security' | 'memory';
+  initialTab?: 'profiles' | 'execution' | 'security' | 'memory' | 'mcp';
   locale: Locale;
   profiles: ModelProfilePublic[];
   activeProfileId: string | null;
@@ -43,6 +46,7 @@ const props = defineProps<{
   executionBudget: ExecutionBudgetConfig;
   thinkingPreferences: ThinkingPreferences;
   memoryState?: MemoryState;
+  mcpState?: McpState;
 }>();
 
 const emit = defineEmits<{
@@ -53,9 +57,10 @@ const emit = defineEmits<{
   budgetUpdated: [budget: ExecutionBudgetConfig];
   thinkingPrefsUpdated: [prefs: ThinkingPreferences];
   memoryUpdated: [state: MemoryState];
+  mcpUpdated: [state: McpState];
 }>();
 
-const activeTab = ref<'profiles' | 'execution' | 'security' | 'memory'>('profiles');
+const activeTab = ref<'profiles' | 'execution' | 'security' | 'memory' | 'mcp'>('profiles');
 
 // Profile Editor Form
 const editingId = ref<string | undefined>(undefined);
@@ -453,7 +458,7 @@ onUnmounted(() => {
     </div>
 
     <!-- Tabs -->
-    <div class="flex border-b px-2 pt-1 gap-1 shrink-0" :style="{ borderColor: 'var(--vc-border)' }">
+    <div class="flex border-b px-2 pt-1 gap-1 shrink-0 overflow-x-auto whitespace-nowrap" :style="{ borderColor: 'var(--vc-border)' }">
       <button
         type="button"
         class="flex items-center gap-1.5 px-2.5 py-1.5 text-xs border-b-2 cursor-pointer"
@@ -505,6 +510,19 @@ onUnmounted(() => {
       >
         <Brain class="w-3.5 h-3.5" />
         <span>{{ t('settings.tabMemory') }}</span>
+      </button>
+      <button
+        type="button"
+        class="flex items-center gap-1.5 px-2.5 py-1.5 text-xs border-b-2 cursor-pointer"
+        :style="
+          activeTab === 'mcp'
+            ? { borderColor: 'var(--vc-brand)', color: 'var(--vc-fg)' }
+            : { borderColor: 'transparent', color: 'var(--vc-fg-muted)' }
+        "
+        @click="activeTab = 'mcp'"
+      >
+        <Plug class="w-3.5 h-3.5" />
+        <span>MCP</span>
       </button>
     </div>
 
@@ -1033,6 +1051,14 @@ onUnmounted(() => {
         <MemoryPanel
           :state="memoryState ?? { items: [], sessionExcluded: [] }"
           @updated="(s) => emit('memoryUpdated', s)"
+        />
+      </template>
+
+      <!-- MCP Tab (REQ-15) -->
+      <template v-else-if="activeTab === 'mcp'">
+        <McpPanel
+          :state="mcpState ?? { servers: [], globalConfigPath: '' }"
+          @updated="(s) => emit('mcpUpdated', s)"
         />
       </template>
     </div>

@@ -10,6 +10,9 @@ import type {
   FileDiffDetail,
   IdeContextState,
   Locale,
+  McpScope,
+  McpServerConfigInput,
+  McpState,
   MemoryNotice,
   MemoryScope,
   MemoryState,
@@ -191,6 +194,27 @@ export interface RpcMethodMap {
     params: { messageId: string; itemId: string; content: string };
     result: { state: MemoryState; itemId?: string };
   };
+  'mcp:list': { params: undefined; result: McpState };
+  'mcp:saveServer': {
+    params: { scope: McpScope; originalName?: string; server: McpServerConfigInput };
+    result: McpState;
+  };
+  'mcp:deleteServer': { params: { name: string; scope: McpScope }; result: McpState };
+  'mcp:toggleServer': { params: { name: string; scope: McpScope; enabled: boolean }; result: McpState };
+  'mcp:reconnect': { params: { name: string; scope: McpScope }; result: McpState };
+  'mcp:toggleTool': {
+    params: { name: string; scope: McpScope; tool: string; enabled: boolean };
+    result: McpState;
+  };
+  'mcp:setAutoApprove': {
+    params: { name: string; scope: McpScope; tool?: string; autoApprove: boolean };
+    result: McpState;
+  };
+  'mcp:getServerConfig': {
+    params: { name: string; scope: McpScope };
+    result: { server?: McpServerConfigInput };
+  };
+  'mcp:openConfig': { params: { scope: McpScope }; result: { opened: boolean } };
 }
 
 export type RpcMethod = keyof RpcMethodMap;
@@ -225,6 +249,7 @@ export type ExtensionEventMessage =
   | { kind: 'event:planUpdate'; payload: { messageId: string; plan: TaskPlanState } }
   | { kind: 'event:queueUpdated'; payload: MessageQueueState }
   | { kind: 'event:memoryUpdated'; payload: MemoryState }
+  | { kind: 'event:mcpUpdated'; payload: McpState }
   | { kind: 'event:memorySaved'; payload: { messageId: string; notice: MemoryNotice } }
   | {
       kind: 'event:steerInjected';
