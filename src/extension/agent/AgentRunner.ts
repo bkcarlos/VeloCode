@@ -39,6 +39,7 @@ import type { IdeContextService } from '../ide/IdeContextService.js';
 import type { MemoryManager } from '../memory/MemoryManager.js';
 import type { McpManager } from '../mcp/McpManager.js';
 import type { BackgroundProcessManager } from './BackgroundProcessManager.js';
+import { executePiSubAgent, type SubAgentManager } from './SubAgentManager.js';
 import type { SessionManager } from '../session/SessionManager.js';
 import { runWithDirectFetch } from '../utils/httpClient.js';
 import type { Logger } from '../utils/Logger.js';
@@ -432,6 +433,8 @@ export class AgentRunner {
   private mcpManager: McpManager | null = null;
   /** REQ-04: background process manager (optional) */
   private backgroundManager: BackgroundProcessManager | null = null;
+  /** REQ-05: multi-agent collaboration & Git worktree manager (optional) */
+  private subAgentManager: SubAgentManager | null = null;
   /** REQ-04: running foreground Bash calls that can be moved to the background */
   private readonly foregroundCommands = new Map<string, () => string | undefined>();
 
@@ -468,6 +471,10 @@ export class AgentRunner {
 
   setMemoryManager(manager: MemoryManager | null): void {
     this.memoryManager = manager;
+  }
+
+  setSubAgentManager(manager: SubAgentManager | null): void {
+    this.subAgentManager = manager;
   }
 
   setMcpManager(manager: McpManager | null): void {
@@ -1217,6 +1224,53 @@ export class AgentRunner {
         visionSupported: model.input.includes('image'),
         getSandboxConfig: () => this.policyEngine.getConfig().sandbox,
         enableWebTools: this.policyEngine.getConfig().enableWebTools !== false,
+        onDispatchSubAgent: this.subAgentManager
+          ? async (task, signal) => {
+              const effectiveMode =
+                this.policyEngine.getCanonicalMode() === 'plan' ? 'read-only' : task.mode;
+              return this.subAgentManager!.runSubAgent(
+                {
+                  title: task.title,
+                  goal: task.goal,
+                  mode: effectiveMode,
+                  workspaceRoot: cwd,
+                  maxSteps: task.maxSteps,
+                },
+                async (subCtx) => {
+                  const subAllTools = createCodingTools(subCtx.cwd, ai.Type, {
+                    visionSupported: model.input.includes('image'),
+                    getSandboxConfig: () => this.policyEngine.getConfig().sandbox,
+                    enableWebTools: this.policyEngine.getConfig().enableWebTools !== false,
+                  });
+                  const readOnlyNames = new Set(['Read', 'Glob', 'Grep', 'WebSearch', 'WebFetch']);
+                  const subTools =
+                    subCtx.mode === 'worktree'
+                      ? subAllTools
+                      : subAllTools.filter((t) => readOnlyNames.has(t.name));
+                  return executePiSubAgent({
+                    AgentCtor: core.Agent,
+                    model,
+                    apiKey,
+                    tools: subTools,
+                    streamFn: (m, c, o) =>
+                      this.hooks?.streamFnOverride
+                        ? this.hooks.streamFnOverride(m, c, o)
+                        : runWithDirectFetch(
+                            {
+                              logger: this.logger,
+                              allowAnthropicBearerFallback: profile.protocol === 'anthropic',
+                              connectTimeoutMs: profile.timeoutMs ?? 45_000,
+                            },
+                            () => ai.streamSimple(m, c, o),
+                          ),
+                    ctx: subCtx,
+                    maxSteps: task.maxSteps,
+                  });
+                },
+                signal,
+              );
+            }
+          : undefined,
         onForegroundCommand: (toolCallId, move) => {
           if (move) {
             this.foregroundCommands.set(toolCallId, move);

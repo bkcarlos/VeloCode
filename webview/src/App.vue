@@ -50,6 +50,7 @@ import type {
   SecurityPolicyConfig,
   SessionDetail,
   SessionSummary,
+  SubAgentInfo,
   ThinkingPreferences,
   ToolCallState,
 } from '@shared/types';
@@ -69,6 +70,7 @@ import MemoryBanner from './components/MemoryBanner.vue';
 import MemoryNoticeRow from './components/MemoryNoticeRow.vue';
 import MessageQueuePanel from './components/MessageQueuePanel.vue';
 import SettingsDrawer from './components/SettingsDrawer.vue';
+import SubAgentsPanel from './components/SubAgentsPanel.vue';
 import TaskChecklist from './components/TaskChecklist.vue';
 import ThinkingBlock from './components/ThinkingBlock.vue';
 import ToolCallCard from './components/ToolCallCard.vue';
@@ -98,6 +100,7 @@ const messageQueue = ref<MessageQueueState>({ items: [], pendingSteers: [], paus
 const memoryState = ref<MemoryState>({ items: [], sessionExcluded: [] });
 const mcpState = ref<McpState>({ servers: [], globalConfigPath: '' });
 const backgroundProcesses = ref<BackgroundProcessInfo[]>([]);
+const subAgents = ref<SubAgentInfo[]>([]);
 // REQ-04: running foreground Bash tool calls that can be moved to the background
 const foregroundCommands = reactive(new Set<string>());
 provide('vcForegroundCommands', foregroundCommands);
@@ -865,6 +868,9 @@ onMounted(async () => {
       case 'event:backgroundUpdated':
         backgroundProcesses.value = evt.payload.processes;
         break;
+      case 'event:subAgentsUpdated':
+        subAgents.value = evt.payload.subAgents;
+        break;
       case 'event:backgroundExited': {
         const idx = backgroundProcesses.value.findIndex((p) => p.id === evt.payload.info.id);
         if (idx >= 0) backgroundProcesses.value[idx] = evt.payload.info;
@@ -956,6 +962,9 @@ onMounted(async () => {
     }
     if (state.background) {
       backgroundProcesses.value = state.background;
+    }
+    if (state.subAgents) {
+      subAgents.value = state.subAgents;
     }
     scrollToBottomIfNear(true);
   } catch (err) {
@@ -1861,6 +1870,8 @@ async function handleSlashCommand(cmd: string, arg?: string): Promise<void> {
       @pause="handleQueuePause"
       @clear="handleQueueClear"
     />
+
+    <SubAgentsPanel :sub-agents="subAgents" @error="showError" />
 
     <BackgroundProcessBar
       :processes="backgroundProcesses"

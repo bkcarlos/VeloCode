@@ -86,6 +86,8 @@ const toolVerb = computed(() => {
       return t('tool.verb.webSearch');
     case 'WebFetch':
       return t('tool.verb.webFetch');
+    case 'SubAgent':
+      return t('tool.verb.subAgent');
     default: {
       // MCP tools: mcp__server__tool -> "server · tool"
       const m = props.tool.toolName.match(/^mcp__(.+?)__(.+)$/);
@@ -104,6 +106,17 @@ const primaryTarget = computed(() => {
   }
   if (props.tool.toolName === 'Glob' && typeof input.pattern === 'string') {
     return input.pattern;
+  }
+  if (props.tool.toolName === 'SubAgent') {
+    if (Array.isArray(input.tasks) && input.tasks.length > 0) {
+      return `${input.tasks.length} parallel tasks`;
+    }
+    if (typeof input.title === 'string' && input.title.trim()) {
+      return input.title;
+    }
+    if (typeof input.goal === 'string') {
+      return input.goal.slice(0, 64);
+    }
   }
   if (props.tool.toolName === 'WebSearch' && typeof input.query === 'string') {
     return `"${input.query}"`;

@@ -30,6 +30,7 @@ import type {
   SessionDetail,
   SessionSearchResult,
   SessionSummary,
+  SubAgentInfo,
   TaskPlanState,
   ThinkingPreferences,
   TokenUsageSummary,
@@ -262,6 +263,15 @@ export interface RpcMethodMap {
   'bg:openPort': { params: { port: number }; result: { opened: boolean } };
   /** Move a running foreground Bash tool call into the background */
   'bash:moveToBackground': { params: { toolUseId: string }; result: { moved: boolean; id?: string } };
+  /** REQ-05: Multi-Agent collaboration & worktree management */
+  'subagent:list': { params: undefined; result: { subAgents: SubAgentInfo[] } };
+  'subagent:cancel': { params: { id: string }; result: { cancelled: boolean } };
+  'subagent:merge': {
+    params: { id: string };
+    result: { merged: boolean; files: string[]; message: string };
+  };
+  'subagent:discard': { params: { id: string }; result: { discarded: boolean } };
+  'subagent:clear': { params: undefined; result: { subAgents: SubAgentInfo[] } };
 }
 
 export type RpcMethod = keyof RpcMethodMap;
@@ -298,6 +308,7 @@ export type ExtensionEventMessage =
   | { kind: 'event:memoryUpdated'; payload: MemoryState }
   | { kind: 'event:mcpUpdated'; payload: McpState }
   | { kind: 'event:backgroundUpdated'; payload: { processes: BackgroundProcessInfo[] } }
+  | { kind: 'event:subAgentsUpdated'; payload: { subAgents: SubAgentInfo[] } }
   | { kind: 'event:backgroundExited'; payload: { info: BackgroundProcessInfo; tail: string } }
   | { kind: 'event:foregroundCommand'; payload: { toolUseId: string; active: boolean } }
   | { kind: 'event:memorySaved'; payload: { messageId: string; notice: MemoryNotice } }

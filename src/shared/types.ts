@@ -465,6 +465,40 @@ export interface BootstrapState {
   memory?: MemoryState;
   mcp?: McpState;
   background?: BackgroundProcessInfo[];
+  subAgents?: SubAgentInfo[];
+}
+
+// ---------------------------------------------------------------------------
+// REQ-05: Multi-Agent parallel collaboration & Git Worktree isolation
+// ---------------------------------------------------------------------------
+
+export type SubAgentMode = 'read-only' | 'worktree';
+export type SubAgentStatus = 'running' | 'completed' | 'aborted' | 'failed';
+export type SubAgentWorktreeStatus = 'active' | 'merged' | 'discarded' | 'none';
+
+export interface SubAgentLogEntry {
+  timestamp: number;
+  kind: 'tool' | 'text' | 'error' | 'info';
+  label: string;
+  detail?: string;
+}
+
+export interface SubAgentInfo {
+  id: string;
+  title: string;
+  goal: string;
+  mode: SubAgentMode;
+  status: SubAgentStatus;
+  startedAt: number;
+  endedAt?: number;
+  toolCallCount: number;
+  summary?: string;
+  error?: string;
+  worktreePath?: string;
+  worktreeBranch?: string;
+  worktreeStatus: SubAgentWorktreeStatus;
+  changedFiles: string[];
+  logs: SubAgentLogEntry[];
 }
 
 // ---------------------------------------------------------------------------

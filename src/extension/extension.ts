@@ -20,8 +20,10 @@ import { MemoryManager } from './memory/MemoryManager.js';
 import { McpConfigStore } from './mcp/McpConfigStore.js';
 import { McpManager } from './mcp/McpManager.js';
 import { BackgroundProcessManager } from './agent/BackgroundProcessManager.js';
+import { SubAgentManager } from './agent/SubAgentManager.js';
 
 let backgroundManagerRef: BackgroundProcessManager | null = null;
+let subAgentManagerRef: SubAgentManager | null = null;
 import { SessionManager } from './session/SessionManager.js';
 import { installScopedDirectFetch, uninstallScopedDirectFetch } from './utils/httpClient.js';
 import { Logger } from './utils/Logger.js';
@@ -94,6 +96,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   agentRunner.setMcpManager(mcpManager);
   const backgroundManager = new BackgroundProcessManager();
   agentRunner.setBackgroundManager(backgroundManager);
+  const subAgentManager = new SubAgentManager((subAgents) => {
+    viewProvider?.postEvent({ kind: 'event:subAgentsUpdated', payload: { subAgents } });
+  });
+  agentRunner.setSubAgentManager(subAgentManager);
 
   viewProvider = new VeloCodeViewProvider(
     context.extensionUri,
@@ -107,6 +113,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     memoryManager,
     mcpManager,
     backgroundManager,
+    subAgentManager,
   );
 
   // REQ-15: connect MCP servers in the background and hot-reload when config files change
@@ -124,9 +131,11 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     context.subscriptions.push(w, w.onDidChange(scheduleMcpReload), w.onDidCreate(scheduleMcpReload), w.onDidDelete(scheduleMcpReload));
   }
   context.subscriptions.push({ dispose: () => void mcpManager.dispose() });
-  // REQ-04: never leave orphaned dev servers behind
+  // REQ-04 & REQ-05: never leave orphaned dev servers or temporary git worktrees behind
   context.subscriptions.push({ dispose: () => backgroundManager.dispose() });
+  context.subscriptions.push({ dispose: () => void subAgentManager.dispose() });
   backgroundManagerRef = backgroundManager;
+  subAgentManagerRef = subAgentManager;
 
   context.subscriptions.push(
     logger,
@@ -212,5 +221,6 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 
 export async function deactivate(): Promise<void> {
   backgroundManagerRef?.killAll();
+  await subAgentManagerRef?.dispose();
   uninstallScopedDirectFetch();
 }

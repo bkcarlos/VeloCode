@@ -3,7 +3,7 @@ import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import type { AgentTool, AgentToolResult } from '@mariozechner/pi-agent-core';
 import type { TSchema } from '@mariozechner/pi-ai';
-import type { CommandSandboxConfig, TaskPlanState, TodoItem, TodoItemStatus } from '../../shared/types.js';
+import type { CommandSandboxConfig, SubAgentInfo, SubAgentMode, TaskPlanState, TodoItem, TodoItemStatus } from '../../shared/types.js';
 import { formatBytes, imageDimensions, imageMimeFromPath, isSvgPath, MAX_IMAGE_BYTES } from '../../shared/images.js';
 import { isLikelyDaemonCommand, killProcessTree, type BackgroundProcessManager } from './BackgroundProcessManager.js';
 import { wrapCommandWithSandbox } from './CommandSandbox.js';
@@ -37,6 +37,11 @@ export interface CodingToolsHooks {
   enableWebTools?: boolean;
   /** REQ-17: optional HTTP fetcher override for tests */
   webFetcher?: WebHttpFetcher;
+  /** REQ-05: dispatch an isolated sub-agent (read-only or Git worktree isolated) */
+  onDispatchSubAgent?: (
+    task: { title: string; goal: string; mode: SubAgentMode; maxSteps?: number },
+    signal?: AbortSignal,
+  ) => Promise<SubAgentInfo>;
 }
 
 const MAX_READ_CHARS = 30_000;
@@ -1147,6 +1152,101 @@ export function createCodingTools(
         const info = bg.get(params.id);
         if (!info) throw new Error(`No background process with id "${params.id}".`);
         return textResult(killed ? `Stopping ${params.id} (${info.command}).` : `${params.id} is not running (status: ${info.status}).`, { id: params.id, killed });
+      },
+    });
+  }
+
+  if (hooks?.onDispatchSubAgent) {
+    const dispatch = hooks.onDispatchSubAgent;
+    const formatSubAgentReport = (res: SubAgentInfo): string => {
+      const dur = res.endedAt ? `${((res.endedAt - res.startedAt) / 1000).toFixed(1)}s` : 'running';
+      const parts = [
+        `### Sub-Agent "${res.title}" (${res.id}) — ${res.status} (${res.mode}, ${res.toolCallCount} tool calls, ${dur})`,
+      ];
+      if (res.changedFiles.length > 0) {
+        parts.push(
+          `Isolated worktree changes (${res.worktreeBranch ?? 'worktree'}): ${res.changedFiles.join(', ')} (user can review & merge from the Sub-Agents panel)`,
+        );
+      }
+      if (res.error) parts.push(`Error: ${res.error}`);
+      if (res.summary) parts.push(res.summary);
+      return parts.join('\n');
+    };
+
+    const taskItemSchema = Type.Object({
+      title: Type.String({ description: 'Short 2-5 word label for this sub-agent task.' }),
+      goal: Type.String({ description: 'Self-contained prompt/instructions for the sub-agent.' }),
+      mode: Type.Optional(
+        Type.Union([Type.Literal('read-only'), Type.Literal('worktree')], {
+          description:
+            'read-only (default): parallel codebase research/review without editing files; worktree: isolated Git worktree for conflict-free parallel edits.',
+        }),
+      ),
+      max_steps: Type.Optional(
+        Type.Number({ description: 'Optional max tool steps for this sub-agent (default 20).', minimum: 4, maximum: 40 }),
+      ),
+    });
+
+    tools.push({
+      name: 'SubAgent',
+      label: 'Dispatch Sub-Agent',
+      description:
+        'Spawn one or more isolated sub-agents concurrently in separate context windows so heavy exploration does not pollute the main conversation. Pass either (title + goal) or tasks[] for parallel fan-out. Use mode="worktree" for conflict-free parallel file modifications in isolated Git worktrees.',
+      parameters: Type.Object({
+        title: Type.Optional(Type.String({ description: 'Short label for a single sub-agent.' })),
+        goal: Type.Optional(Type.String({ description: 'Self-contained goal for a single sub-agent.' })),
+        mode: Type.Optional(
+          Type.Union([Type.Literal('read-only'), Type.Literal('worktree')], {
+            description: 'Execution mode for a single sub-agent (default: read-only).',
+          }),
+        ),
+        max_steps: Type.Optional(Type.Number({ minimum: 4, maximum: 40 })),
+        tasks: Type.Optional(
+          Type.Array(taskItemSchema, {
+            description: 'Multiple independent sub-agent tasks to run concurrently in parallel.',
+          }),
+        ),
+      }),
+      async execute(_toolCallId, rawParams, signal) {
+        const params = rawParams as {
+          title?: string;
+          goal?: string;
+          mode?: SubAgentMode;
+          max_steps?: number;
+          tasks?: Array<{ title: string; goal: string; mode?: SubAgentMode; max_steps?: number }>;
+        };
+        const queue =
+          params.tasks && params.tasks.length > 0
+            ? params.tasks
+            : params.goal
+              ? [{ title: params.title || 'Sub-Agent', goal: params.goal, mode: params.mode, max_steps: params.max_steps }]
+              : [];
+        if (queue.length === 0) {
+          throw new Error('SubAgent requires either `goal` or non-empty `tasks[]`.');
+        }
+        const results = await Promise.all(
+          queue.map((t) =>
+            dispatch(
+              {
+                title: t.title,
+                goal: t.goal,
+                mode: t.mode === 'worktree' ? 'worktree' : 'read-only',
+                maxSteps: t.max_steps,
+              },
+              signal,
+            ),
+          ),
+        );
+        const combined = results.map(formatSubAgentReport).join('\n\n---\n\n');
+        return textResult(combined, {
+          count: results.length,
+          subAgents: results.map((r) => ({
+            id: r.id,
+            title: r.title,
+            status: r.status,
+            changedFiles: r.changedFiles,
+          })),
+        });
       },
     });
   }

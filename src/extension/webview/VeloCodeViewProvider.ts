@@ -32,6 +32,7 @@ import type { MemoryManager } from '../memory/MemoryManager.js';
 import { maskRecord } from '../mcp/McpConfigStore.js';
 import type { McpManager } from '../mcp/McpManager.js';
 import type { BackgroundProcessManager } from '../agent/BackgroundProcessManager.js';
+import type { SubAgentManager } from '../agent/SubAgentManager.js';
 import type { SessionManager } from '../session/SessionManager.js';
 import type { Logger } from '../utils/Logger.js';
 
@@ -54,6 +55,7 @@ export class VeloCodeViewProvider implements vscode.WebviewViewProvider, vscode.
     private readonly memoryManager?: MemoryManager,
     private readonly mcpManager?: McpManager,
     private readonly backgroundManager?: BackgroundProcessManager,
+    private readonly subAgentManager?: SubAgentManager,
   ) {
     this.linkService = new WorkspaceLinkService(() => this.ideContextService.getWorkspaceRoots());
     this.disposables.push(
@@ -243,6 +245,7 @@ export class VeloCodeViewProvider implements vscode.WebviewViewProvider, vscode.
           memory: await this.memoryState().catch(() => undefined),
           mcp: this.mcpManager?.getState(),
           background: this.backgroundManager?.list(),
+          subAgents: this.subAgentManager?.list(),
         } as RpcMethodMap[M]['result'];
       }
 
@@ -847,6 +850,36 @@ export class VeloCodeViewProvider implements vscode.WebviewViewProvider, vscode.
         const p = params as RpcMethodMap['bash:moveToBackground']['params'];
         const id = this.agentRunner.moveToBackground(p.toolUseId);
         return { moved: Boolean(id), id } as RpcMethodMap[M]['result'];
+      }
+
+      case 'subagent:list': {
+        return { subAgents: this.subAgentManager?.list() ?? [] } as RpcMethodMap[M]['result'];
+      }
+
+      case 'subagent:cancel': {
+        const p = params as RpcMethodMap['subagent:cancel']['params'];
+        return { cancelled: this.subAgentManager?.cancel(p.id) ?? false } as RpcMethodMap[M]['result'];
+      }
+
+      case 'subagent:merge': {
+        const p = params as RpcMethodMap['subagent:merge']['params'];
+        const res =
+          (await this.subAgentManager?.mergeWorktree(p.id)) ?? {
+            merged: false,
+            files: [],
+            message: 'Sub-agent manager unavailable.',
+          };
+        return res as RpcMethodMap[M]['result'];
+      }
+
+      case 'subagent:discard': {
+        const p = params as RpcMethodMap['subagent:discard']['params'];
+        const discarded = (await this.subAgentManager?.discardWorktree(p.id)) ?? false;
+        return { discarded } as RpcMethodMap[M]['result'];
+      }
+
+      case 'subagent:clear': {
+        return { subAgents: this.subAgentManager?.clearFinished() ?? [] } as RpcMethodMap[M]['result'];
       }
 
       default:
