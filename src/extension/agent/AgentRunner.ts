@@ -710,8 +710,8 @@ export class AgentRunner {
     if (!upstream || !upstream.apiKey) {
       throw new Error('Open Settings and sign in or configure an API key.');
     }
-    if (upstream.profile.protocol === 'oauth-chatgpt' && !upstream.profile.modelId) {
-      throw new Error('Refresh your ChatGPT models and select one in Settings.');
+    if (!upstream.profile.modelId) {
+      throw new Error('Select a model or enter a model ID in Settings.');
     }
     if (!SUPPORTED_PROTOCOLS.has(upstream.profile.protocol)) {
       throw new Error(`Unsupported protocol "${upstream.profile.protocol}".`);
@@ -838,8 +838,8 @@ export class AgentRunner {
             () =>
               ai.completeSimple(targetModel, context, {
                 apiKey: requestKey,
-                ...modelStreamOptions(profile),
                 maxTokens: 2048,
+                ...modelStreamOptions(profile),
                 signal,
               }),
           );

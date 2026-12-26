@@ -75,8 +75,8 @@ async function selectModel(profileId: string, modelId: string): Promise<void> {
     open.value = false;
     searchQuery.value = '';
     customModelInput.value = '';
-  } catch {
-    // Error will be surfaced if needed
+  } catch (err) {
+    fetchStatusMsg.value = { profileId, ok: false, text: err instanceof Error ? err.message : String(err) };
   }
 }
 
@@ -165,7 +165,7 @@ onUnmounted(() => {
     >
       <Cpu class="w-3.5 h-3.5 shrink-0 opacity-75" />
       <span class="truncate font-mono">
-        {{ activeProfile?.modelId || t('modelPicker.configureApi') }}
+        {{ activeProfile?.modelId || t(activeProfile?.availableModels?.length ? 'modelPicker.selectModel' : 'modelPicker.configureApi') }}
       </span>
       <ChevronDown class="w-3 h-3 shrink-0 opacity-55" />
     </button>

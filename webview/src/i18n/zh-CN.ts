@@ -271,6 +271,7 @@ export const zhCN: Record<MessageKey, string> = {
   'queue.steerInjected': '已注入实时引导：',
 
   // ModelPicker
+  'modelPicker.selectModel': '选择模型',
   'modelPicker.configureApi': '配置模型 API',
   'modelPicker.triggerTooltip': '当前配置: {profile}\n当前模型: {model}\n点击在会话中切换模型',
   'modelPicker.configureTooltip': '点击配置账号与模型',

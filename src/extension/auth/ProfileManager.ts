@@ -1,5 +1,6 @@
 import * as crypto from 'node:crypto';
 import * as vscode from 'vscode';
+import { sameOrigin } from '../../shared/sameOrigin.js';
 import type {
   ModelOption,
   ModelProfile,
@@ -7,11 +8,8 @@ import type {
   SaveProfileInput,
 } from '../../shared/types.js';
 import {
-  normalizeAnthropicMessagesUrl,
   normalizeGoogleGeminiEndpoint,
   normalizeModelsListUrl,
-  normalizeOpenAiChatUrl,
-  normalizeOpenAiResponsesUrl,
 } from '../utils/urlNormalize.js';
 import { runWithDirectFetch, simpleHttpRequest } from '../utils/httpClient.js';
 import { buildPiModel, modelFetchScope, modelStreamOptions } from '../agent/PiModel.js';
@@ -53,7 +51,10 @@ export function parseModelsResponse(payload: unknown): ModelOption[] {
   } else if (payload && typeof payload === 'object') {
     const obj = payload as Record<string, unknown>;
     if (Array.isArray(obj.data)) {
-      rawItems = obj.data;
+      // In an OpenAI-style catalog, name is a display label, not a route.
+      rawItems = obj.data.some(item => typeof item?.id === 'string')
+        ? obj.data.filter(item => typeof item === 'string' || typeof item?.id === 'string')
+        : obj.data;
     } else if (Array.isArray(obj.models)) {
       rawItems = obj.models;
     }
@@ -241,25 +242,31 @@ export class ProfileManager {
         : input.protocol === 'google-gemini'
           ? 'https://generativelanguage.googleapis.com/v1beta'
           : 'https://api.anthropic.com';
-    const defaultModelId =
-      input.protocol === 'openai-chat' || input.protocol === 'openai-responses'
-        ? 'gpt-4o'
-        : input.protocol === 'google-gemini'
-          ? 'gemini-2.5-pro'
-          : 'claude-sonnet-4-5';
+    const baseUrl = oauth ? oauthDefaults[oauth].baseUrl : input.baseUrl.trim() || defaultBaseUrl;
+    const changedInstance = existing && !isOAuth(existing.protocol) && !oauth && !sameOrigin(existing.baseUrl, baseUrl);
+    if (changedInstance && !input.apiKey?.trim() && !input.clearApiKey) {
+      throw new Error('Enter the API key for the new instance.');
+    }
+    const keepCatalog = sameProtocol && !credentials && existing.baseUrl === baseUrl &&
+      (Boolean(oauth) || (!input.apiKey?.trim() && !input.clearApiKey));
+    // Leave an unspecified model unset until the catalog is available. A
+    // gateway may route different IDs to different accounts or subscriptions.
+    const defaultModelId = oauth ? oauthDefaults[oauth].modelId
+      : protocol === 'google-gemini' ? 'gemini-2.5-pro'
+      : !sameOrigin(baseUrl, defaultBaseUrl) ? ''
+      : protocol === 'anthropic' ? 'claude-sonnet-4-5' : 'gpt-4o';
 
     const sanitized: ModelProfile = {
       id,
       name: input.name.trim() || 'Untitled Profile',
       protocol: input.protocol,
-      baseUrl: oauth ? oauthDefaults[oauth].baseUrl : input.baseUrl.trim() || defaultBaseUrl,
-      modelId: input.modelId.trim() || (sameProtocol && existing.modelId) ||
-        (oauth ? oauthDefaults[oauth].modelId : defaultModelId),
+      baseUrl,
+      modelId: input.modelId.trim() || (keepCatalog && existing.modelId) || defaultModelId,
       smallFastModelId: input.smallFastModelId?.trim() || undefined,
       customHeaders: oauth ? undefined : input.customHeaders,
       timeoutMs: input.timeoutMs,
-      availableModels: sameProtocol && !credentials ? existing.availableModels : undefined,
-      modelsFetchedAt: sameProtocol && !credentials ? existing.modelsFetchedAt : undefined,
+      availableModels: keepCatalog ? existing.availableModels : undefined,
+      modelsFetchedAt: keepCatalog ? existing.modelsFetchedAt : undefined,
     };
 
     if (protocol === 'oauth-chatgpt' && credentials) {
@@ -274,6 +281,8 @@ export class ProfileManager {
       profiles.push(sanitized);
     }
 
+    // Do not expose the previous instance's key under a new URL, even if saving the new key fails.
+    if (changedInstance) await this.context.secrets.delete(`${SECRET_PREFIX}${id}`);
     await this.setStoredProfiles(profiles);
 
     if (existing && !sameProtocol && isOAuth(existing.protocol)) {
@@ -432,14 +441,17 @@ export class ProfileManager {
       }
       this.logger?.info(`Fetched ${models.length} model(s) from ${url}`);
 
+      if (!isOAuth(protocol) && await this.context.secrets.get(`${SECRET_PREFIX}${id}`) !== resolved.apiKey) {
+        throw new Error('API key changed. Refresh the model list.');
+      }
       const profiles = this.getStoredProfiles();
       const target = profiles.find((p) => p.id === id);
-      if (target?.protocol === protocol) {
+      if (target?.protocol === protocol && target.baseUrl === resolved.profile.baseUrl) {
         target.availableModels = models;
         target.modelsFetchedAt = Date.now();
         if (protocol === 'oauth-chatgpt') {
           if (!models.some(m => m.id === target.modelId)) target.modelId = models[0].id;
-        } else if (opts?.autoSelectFirstIfEmpty && models.length > 0) {
+        } else if (opts?.autoSelectFirstIfEmpty && !target.modelId && models.length > 0) {
           const preferred =
             models.find((m) => m.id.toLowerCase().includes('sonnet')) ?? models[0];
           target.modelId = preferred.id;
@@ -455,16 +467,17 @@ export class ProfileManager {
         activeProfileId: this.getActiveProfileId(),
       };
     } catch (error) {
-      const msg = error instanceof Error ? error.message : String(error);
+      const msg = error instanceof SyntaxError ? 'Invalid models response.' :
+        error instanceof Error ? error.message : String(error);
       const proxySupport = vscode.workspace?.getConfiguration?.('http')?.get<string>('proxySupport');
       const hint =
         msg.includes('while connecting to ') && proxySupport === 'override'
           ? ' (Detected VS Code http.proxySupport="override" blocking socket creation; set http.proxySupport to "off" in VS Code Settings and reload the window.)'
           : '';
-      this.logger?.error(`fetchModels error for ${url}`, error);
+      this.logger?.error(`fetchModels error for ${url}`, msg);
       return {
         ok: false,
-        models: resolved.profile.availableModels ?? [],
+        models: this.getStoredProfiles().find(p => p.id === id)?.availableModels ?? [],
         message: `Failed to fetch models: ${msg}${hint}`,
         profiles: await this.listPublicProfiles(),
         activeProfileId: this.getActiveProfileId(),
@@ -540,84 +553,41 @@ export class ProfileManager {
         ? 'Sign in to this profile in Settings first.' : 'API Key is empty. Please configure a key first.' };
     }
     const protocol = resolved.profile.protocol;
-    if (isOAuth(protocol)) {
+    if (!resolved.profile.modelId) {
+      return { ok: false, latencyMs: 0, message: 'Select a model or enter a model ID in Settings.' };
+    }
+    if (protocol !== 'google-gemini') {
       const started = Date.now();
       const { profile, apiKey } = resolved;
       const { completeSimple } = await import('@mariozechner/pi-ai');
       const result = await runWithDirectFetch(modelFetchScope(profile, apiKey), () =>
         completeSimple(buildPiModel(profile), {
           messages: [{ role: 'user', content: 'Reply with OK.', timestamp: started }],
-        }, { apiKey, ...modelStreamOptions(profile), maxTokens: 64, signal: AbortSignal.timeout(profile.timeoutMs ?? 25_000) }),
+        }, { apiKey, maxTokens: 64, ...modelStreamOptions(profile), signal: AbortSignal.timeout(profile.timeoutMs ?? 25_000) }),
       );
       const latencyMs = Date.now() - started;
-      const ok = result.stopReason !== 'error' && result.stopReason !== 'aborted';
+      const ok = result.stopReason !== 'error' && result.stopReason !== 'aborted' &&
+        (isOAuth(protocol) || result.content.some(block => block.type === 'text' && block.text.trim()));
       return {
         ok, latencyMs,
         message: ok ? `Connected in ${latencyMs}ms · ${profile.modelId}` :
-          result.errorMessage || 'Connection failed. Check your model and sign-in status.',
+          result.errorMessage || (isOAuth(protocol) ? 'Connection failed. Check your model and sign-in status.' : 'The model returned no text.'),
       };
     }
 
-    let url: string;
-    let requestBody: string;
-    if (protocol === 'openai-chat') {
-      url = normalizeOpenAiChatUrl(resolved.profile.baseUrl);
-      requestBody = JSON.stringify({
-        model: resolved.profile.modelId,
-        max_tokens: 64,
-        stream: false,
-        messages: [{ role: 'user', content: 'Hi' }],
-      });
-    } else if (protocol === 'openai-responses') {
-      url = normalizeOpenAiResponsesUrl(resolved.profile.baseUrl);
-      requestBody = JSON.stringify({
-        model: resolved.profile.modelId,
-        max_output_tokens: 64,
-        stream: false,
-        input: 'Hi',
-      });
-    } else if (protocol === 'google-gemini') {
-      url = normalizeGoogleGeminiEndpoint(
-        resolved.profile.baseUrl,
-        `/models/${encodeURIComponent(resolved.profile.modelId)}:generateContent`,
-      );
-      requestBody = JSON.stringify({
-        contents: [{ role: 'user', parts: [{ text: 'Hi' }] }],
-        generationConfig: { maxOutputTokens: 64 },
-      });
-    } else {
-      url = normalizeAnthropicMessagesUrl(resolved.profile.baseUrl);
-      requestBody = JSON.stringify({
-        model: resolved.profile.modelId,
-        max_tokens: 64,
-        stream: false,
-        messages: [{ role: 'user', content: 'Hi' }],
-      });
-    }
-
-    const buildHeaders = (authMode: 'primary' | 'fallback'): Record<string, string> => {
-      const base: Record<string, string> = {
-        'content-type': 'application/json',
-        ...(protocol === 'anthropic' ? { 'anthropic-version': '2023-06-01' } : {}),
-      };
-      if (protocol === 'google-gemini') {
-        base[authMode === 'primary' ? 'x-goog-api-key' : 'authorization'] =
-          authMode === 'primary' ? resolved.apiKey : `Bearer ${resolved.apiKey}`;
-      } else if (protocol === 'anthropic') {
-        if (authMode === 'primary') {
-          base['x-api-key'] = resolved.apiKey;
-        } else {
-          base['authorization'] = `Bearer ${resolved.apiKey}`;
-        }
-      } else {
-        if (authMode === 'primary') {
-          base['authorization'] = `Bearer ${resolved.apiKey}`;
-        } else {
-          base['x-api-key'] = resolved.apiKey;
-        }
-      }
-      return { ...base, ...(resolved.profile.customHeaders ?? {}) };
-    };
+    const url = normalizeGoogleGeminiEndpoint(
+      resolved.profile.baseUrl,
+      `/models/${encodeURIComponent(resolved.profile.modelId)}:generateContent`,
+    );
+    const requestBody = JSON.stringify({
+      contents: [{ role: 'user', parts: [{ text: 'Hi' }] }],
+      generationConfig: { maxOutputTokens: 64 },
+    });
+    const buildHeaders = (authMode: 'primary' | 'fallback'): Record<string, string> => ({
+      'content-type': 'application/json',
+      ...(authMode === 'primary' ? { 'x-goog-api-key': resolved.apiKey } : { authorization: `Bearer ${resolved.apiKey}` }),
+      ...resolved.profile.customHeaders,
+    });
 
     const startedAt = Date.now();
     const timeoutMs = resolved.profile.timeoutMs ?? 25000;
@@ -632,7 +602,6 @@ export class ProfileManager {
         logger: this.logger,
       });
 
-      // Fallback auth header for third-party gateways expecting Bearer on /v1/messages or x-api-key
       if (response.status === 401 || response.status === 403) {
         response = await simpleHttpRequest(url, {
           method: 'POST',
@@ -653,15 +622,11 @@ export class ProfileManager {
         };
       }
       const errText = response.bodyText.slice(0, 260);
-      const hint =
-        protocol === 'anthropic' && (response.status === 404 || response.status === 405)
-          ? ' (Hint: this gateway may only support the OpenAI protocol; try switching to OpenAI Chat Completions.)'
-          : '';
       this.logger?.warn(`Connection test failed: HTTP ${response.status} (${url})`);
       return {
         ok: false,
         latencyMs,
-        message: `HTTP ${response.status} (${url}): ${errText || response.statusText}${hint}`,
+        message: `HTTP ${response.status} (${url}): ${errText || response.statusText}`,
       };
     } catch (error) {
       const latencyMs = Date.now() - startedAt;

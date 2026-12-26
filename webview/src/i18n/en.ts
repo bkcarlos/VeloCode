@@ -269,6 +269,7 @@ export const en = {
   'queue.steerInjected': 'Injected real-time steering:',
 
   // ModelPicker
+  'modelPicker.selectModel': 'Select model',
   'modelPicker.configureApi': 'Configure API',
   'modelPicker.triggerTooltip': 'Profile: {profile}\nModel: {model}\nClick to switch model in chat',
   'modelPicker.configureTooltip': 'Configure account and model',

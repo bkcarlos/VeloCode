@@ -30,6 +30,7 @@ import type {
   ThinkingPreferences,
   ToolHookConfig,
 } from '@shared/types';
+import { sameOrigin } from '@shared/sameOrigin';
 import { canUseProfile, isOAuth, oauthDefaults } from '@shared/oauth';
 import { rpc } from '../bridge/vscodeApi';
 import { useI18n } from '../i18n';
@@ -109,7 +110,8 @@ const signedIn = computed(() => editingProfile.value?.protocol === form.protocol
 const chatGPT = computed(() => form.protocol === 'oauth-chatgpt');
 const planDisabled = computed(() => chatGPT.value && signedIn.value && !editingProfile.value?.planEnabled);
 const needsLogin = computed(() => Boolean(oauth.value && (!signedIn.value || planDisabled.value)));
-const needsKey = computed(() => !oauth.value && !editingProfile.value?.hasApiKey);
+const needsKey = computed(() => !oauth.value && (!editingProfile.value?.hasApiKey ||
+  !sameOrigin(editingProfile.value.baseUrl, form.baseUrl)));
 
 watch(() => form.protocol, (protocol, previous) => {
   saveFeedback.value = null;
@@ -207,9 +209,8 @@ async function saveProfile(reconnect = false, googleLogin: SaveProfileInput['goo
         if (updatedSaved?.protocol === 'oauth-chatgpt' && editingId.value === updatedSaved.id) {
           form.modelId = updatedSaved.modelId;
         }
-        if (hadEmptyModel && !saved.signedIn && fetched.ok && fetched.models.length > 0 && updatedSaved) {
-          const preferred =
-            fetched.models.find((m) => m.id.toLowerCase().includes('sonnet')) ?? fetched.models[0];
+        if (hadEmptyModel && !saved.signedIn && fetched.ok && fetched.models.length === 1 && updatedSaved) {
+          const preferred = fetched.models[0];
           const selected = await rpc('profile:selectModel', {
             profileId: saved.id,
             modelId: preferred.id,
@@ -381,7 +382,9 @@ watch(
       budgetForm.loopBreakerThreshold = props.executionBudget.loopBreakerThreshold;
       thinkingForm.reasoningEffort = props.thinkingPreferences.reasoningEffort;
       thinkingForm.displayMode = props.thinkingPreferences.displayMode;
-      if (props.profiles.length > 0 && !editingId.value) {
+      if (editingProfile.value && !form.modelId.trim()) {
+        form.modelId = editingProfile.value.modelId;
+      } else if (props.profiles.length > 0 && !editingId.value) {
         const active =
           props.profiles.find((p) => p.id === props.activeProfileId) ?? props.profiles[0];
         if (active) editProfile(active);

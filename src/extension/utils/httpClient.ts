@@ -230,10 +230,12 @@ export function openDirectHttpStream(
             redirectsLeft > 0 &&
             (status === 301 || status === 302 || status === 307 || status === 308)
           ) {
-            res.resume();
-            const nextUrl = new URL(location, targetUrl).toString();
-            void execute(nextUrl, redirectsLeft - 1);
-            return;
+            const nextUrl = URL.canParse(location, targetUrl) ? new URL(location, targetUrl) : undefined;
+            if (nextUrl?.origin === parsed.origin) {
+              res.resume();
+              void execute(nextUrl.href, redirectsLeft - 1);
+              return;
+            }
           }
 
           finishResolve({
@@ -548,6 +550,13 @@ export async function directFetch(
   }
 
   const response = toFetchResponse(streamRes);
+  if (!scope?.oauth && response.status === 429) {
+    const retryAfter = response.headers.get('retry-after');
+    const limited = (await response.text()).includes('plan_limit_reached');
+    const reason = limited ? 'plan_limit_reached. Plan limit reached.' : 'Rate limit reached.';
+    const message = retryAfter ? `${reason} Retry-After: ${retryAfter}` : reason;
+    return Response.json({ error: { message } }, { status: 429 });
+  }
   if (scope?.oauth !== 'oauth-chatgpt') return response;
   if (!response.ok) {
     const requestId = response.headers.get('x-request-id') ?? undefined;

@@ -13,9 +13,18 @@ import {
 } from '../utils/urlNormalize.js';
 
 export function modelStreamOptions(profile: ModelProfile): SimpleStreamOptions {
-  return profile.protocol === 'oauth-chatgpt'
-    ? { transport: 'sse', maxRetries: 0, onPayload: planPayload }
-    : { transport: 'sse' };
+  switch (profile.protocol) {
+    case 'oauth-chatgpt':
+      return { transport: 'sse', maxRetries: 0, onPayload: planPayload };
+    case 'openai-chat':
+    case 'openai-responses':
+      // Pi otherwise inserts model.maxTokens. Zero omits the optional limit on the wire.
+      return { transport: 'sse', maxRetries: 0, maxTokens: 0 };
+    case 'anthropic':
+      return { transport: 'sse', maxRetries: 0 };
+    default:
+      return { transport: 'sse' };
+  }
 }
 
 export function modelFetchScope(profile: ModelProfile, accessToken?: string): DirectFetchScopeOptions {
