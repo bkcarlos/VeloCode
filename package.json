@@ -93,11 +93,47 @@
         "velocode.approvalMode": {
           "type": "string",
           "enum": [
+            "plan",
+            "default",
+            "accept-edits",
+            "strict",
             "silent-safe",
             "strict-confirm"
           ],
-          "default": "silent-safe",
-          "description": "Tool approval mode: 'silent-safe' silently approves routine operations and only blocks/prompts dangerous ones; 'strict-confirm' prompts before file edits and shell commands."
+          "enumDescriptions": [
+            "Plan Mode (Read-Only): Deterministically blocks file writes and mutating shell commands; inspect & plan only.",
+            "Default (Ask): Reads & read-only commands run silently; file edits & mutating commands ask.",
+            "Accept Edits (Recommended): Workspace edits & routine commands run silently; sensitive files & risky commands ask.",
+            "Strict: Prompt before file edits and shell commands.",
+            "Legacy alias for accept-edits.",
+            "Legacy alias for strict."
+          ],
+          "default": "accept-edits",
+          "description": "Tool approval permission mode (plan / default / accept-edits / strict)."
+        },
+        "velocode.allowedCommandPrefixes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "description": "Persistent shell command prefixes (e.g. 'pnpm test', 'cargo check') auto-approved across sessions (never bypasses hard-deny rules or Plan Mode)."
+        },
+        "velocode.toolHooks": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          },
+          "default": [],
+          "description": "Custom beforeToolCall / afterToolCall shell hooks (also reads workspace .velo/hooks.json)."
+        },
+        "velocode.commandSandbox": {
+          "type": "object",
+          "default": {
+            "enabled": false,
+            "allowNetwork": true
+          },
+          "description": "Optional experimental OS-level command sandbox (macOS sandbox-exec / Linux bwrap) restricting Bash writes to the workspace and /tmp."
         },
         "velocode.customDenyPatterns": {
           "type": "array",

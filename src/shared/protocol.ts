@@ -327,6 +327,7 @@ export type ExtensionEventMessage =
       };
     }
   | { kind: 'event:budgetUpdated'; payload: ExecutionBudgetConfig }
+  | { kind: 'event:policyUpdated'; payload: SecurityPolicyConfig }
   | { kind: 'event:thinkingPrefsUpdated'; payload: ThinkingPreferences }
   | { kind: 'event:sessionsUpdated'; payload: { sessions: SessionSummary[]; activeSessionId: string } }
   | { kind: 'event:profilesUpdated'; payload: { profiles: ModelProfilePublic[]; activeProfileId: string | null } }

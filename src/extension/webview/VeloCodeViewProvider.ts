@@ -309,8 +309,19 @@ export class VeloCodeViewProvider implements vscode.WebviewViewProvider, vscode.
 
       case 'approval:respond': {
         const p = params as RpcMethodMap['approval:respond']['params'];
-        const accepted = this.agentRunner.respondApproval(p.requestId, p.decision);
-        return { accepted } as RpcMethodMap[M]['result'];
+        const res = this.agentRunner.respondApproval(p.requestId, p.decision);
+        if (res.persistedPrefix) {
+          const updated = this.policyEngine.getConfig();
+          await vscode.workspace
+            .getConfiguration('velocode')
+            .update(
+              'allowedCommandPrefixes',
+              updated.allowedCommandPrefixes ?? [],
+              vscode.ConfigurationTarget.Global,
+            );
+          this.postEvent({ kind: 'event:policyUpdated', payload: updated });
+        }
+        return { accepted: res.accepted } as RpcMethodMap[M]['result'];
       }
 
       case 'diff:open': {
@@ -415,17 +426,31 @@ export class VeloCodeViewProvider implements vscode.WebviewViewProvider, vscode.
         const updated = this.policyEngine.updateConfig(p);
         const cfg = vscode.workspace.getConfiguration('velocode');
         if (p.approvalMode !== undefined) {
-          await cfg.update('approvalMode', p.approvalMode, vscode.ConfigurationTarget.Global);
+          await cfg.update('approvalMode', updated.approvalMode, vscode.ConfigurationTarget.Global);
         }
         if (p.customDenyPatterns !== undefined) {
-          await cfg.update('customDenyPatterns', p.customDenyPatterns, vscode.ConfigurationTarget.Global);
+          await cfg.update('customDenyPatterns', updated.customDenyPatterns, vscode.ConfigurationTarget.Global);
         }
         if (p.customAskPatterns !== undefined) {
-          await cfg.update('customAskPatterns', p.customAskPatterns, vscode.ConfigurationTarget.Global);
+          await cfg.update('customAskPatterns', updated.customAskPatterns, vscode.ConfigurationTarget.Global);
         }
         if (p.sensitiveFilePatterns !== undefined) {
-          await cfg.update('sensitiveFilePatterns', p.sensitiveFilePatterns, vscode.ConfigurationTarget.Global);
+          await cfg.update('sensitiveFilePatterns', updated.sensitiveFilePatterns, vscode.ConfigurationTarget.Global);
         }
+        if (p.allowedCommandPrefixes !== undefined) {
+          await cfg.update(
+            'allowedCommandPrefixes',
+            updated.allowedCommandPrefixes ?? [],
+            vscode.ConfigurationTarget.Global,
+          );
+        }
+        if (p.hooks !== undefined) {
+          await cfg.update('toolHooks', updated.hooks ?? [], vscode.ConfigurationTarget.Global);
+        }
+        if (p.sandbox !== undefined) {
+          await cfg.update('commandSandbox', updated.sandbox, vscode.ConfigurationTarget.Global);
+        }
+        this.postEvent({ kind: 'event:policyUpdated', payload: updated });
         return updated as RpcMethodMap[M]['result'];
       }
 

@@ -47,7 +47,31 @@ export interface SaveProfileInput {
   timeoutMs?: number;
 }
 
-export type ApprovalMode = 'silent-safe' | 'strict-confirm';
+export type CanonicalApprovalMode = 'plan' | 'default' | 'accept-edits' | 'strict';
+
+/**
+ * Permission mode for agent tool execution (REQ-16).
+ * Legacy values `'silent-safe'` and `'strict-confirm'` are normalized to `'accept-edits'` / `'strict'`.
+ */
+export type ApprovalMode = CanonicalApprovalMode | 'silent-safe' | 'strict-confirm';
+
+export interface ToolHookConfig {
+  id: string;
+  event: 'beforeToolCall' | 'afterToolCall';
+  /** Regex or pipe-separated tool names (e.g. "Edit|Write|MultiEdit" or "*" or "Bash") */
+  toolMatcher: string;
+  /** Shell command run in the workspace root */
+  command: string;
+  enabled: boolean;
+  timeoutMs?: number;
+}
+
+export interface CommandSandboxConfig {
+  /** Experimental OS-level command sandbox (macOS sandbox-exec / Linux bwrap) */
+  enabled: boolean;
+  /** Allow outbound network access inside sandboxed commands */
+  allowNetwork: boolean;
+}
 
 export type ReasoningEffort = 'off' | 'low' | 'medium' | 'high';
 
@@ -109,9 +133,15 @@ export interface SecurityPolicyConfig {
   customDenyPatterns: string[];
   customAskPatterns: string[];
   sensitiveFilePatterns: string[];
+  /** REQ-16: persistent allowed shell command prefixes (e.g. "pnpm test", "git status") */
+  allowedCommandPrefixes?: string[];
+  /** REQ-16: lightweight beforeToolCall / afterToolCall shell hooks */
+  hooks?: ToolHookConfig[];
+  /** REQ-16: optional experimental OS-level command sandbox */
+  sandbox?: CommandSandboxConfig;
 }
 
-export type ApprovalDecision = 'allow' | 'allow-session' | 'deny';
+export type ApprovalDecision = 'allow' | 'allow-session' | 'allow-always' | 'deny';
 
 export interface PendingApproval {
   requestId: string;
@@ -121,6 +151,8 @@ export interface PendingApproval {
   reason: string;
   riskLevel: 'high' | 'medium';
   matchedRule?: string;
+  /** REQ-16: suggested command prefix for one-click persistent allowlist ("Always allow `pnpm test`") */
+  suggestedPrefix?: string;
 }
 
 export interface ToolCallState {

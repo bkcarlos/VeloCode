@@ -58,6 +58,7 @@ import { LoopBreaker } from './LoopBreaker.js';
 import { MessageQueue, type QueuedEntry } from './MessageQueue.js';
 import { extractTargetFilePath, PolicyEngine } from './PolicyEngine.js';
 import type { SnapshotManager } from './SnapshotManager.js';
+import { runToolHooks } from './ToolHookRunner.js';
 import { createCodingTools } from './tools.js';
 
 export { compactAgentMessages };
@@ -102,6 +103,7 @@ interface PendingApprovalEntry {
   requestId: string;
   toolName: string;
   matchedRule?: string;
+  suggestedPrefix?: string;
   resolve: (decision: ApprovalDecision) => void;
 }
 
@@ -271,13 +273,25 @@ export function buildPiModel(profile: ModelProfile): Model<Api> {
   }
 }
 
-function buildSystemPrompt(cwd: string, toolNames?: string[], memoryBlock?: string): string {
+function buildSystemPrompt(
+  cwd: string,
+  toolNames?: string[],
+  memoryBlock?: string,
+  planMode = false,
+): string {
   const names =
     toolNames && toolNames.length > 0
       ? toolNames.join(', ')
       : 'Read, Write, Edit, Glob, Grep, Bash, TodoWrite, UpdatePlan';
   const lines = [
     'You are VeloCode, an expert AI coding assistant running inside VS Code.',
+    ...(planMode
+      ? [
+          'IMPORTANT: PLAN MODE (READ-ONLY) IS CURRENTLY ACTIVE.',
+          'Do NOT attempt to write, edit, or delete files, and do NOT run mutating shell commands.',
+          'Focus strictly on read-only research (Read, Glob, Grep, read-only git/inspection commands), then present a clear, actionable implementation plan and checklist for the user to approve before switching to Execute mode.',
+        ]
+      : []),
     `Workspace root: ${cwd}`,
     `Platform: ${process.platform} (${process.arch})`,
     '',
@@ -649,20 +663,29 @@ export class AgentRunner {
     await this.startNextQueued();
   }
 
-  respondApproval(requestId: string, decision: ApprovalDecision): boolean {
+  respondApproval(
+    requestId: string,
+    decision: ApprovalDecision,
+  ): { accepted: boolean; persistedPrefix?: string } {
     const entry = this.pendingApprovals.get(requestId);
     if (!entry) {
-      return false;
+      return { accepted: false };
     }
     this.pendingApprovals.delete(requestId);
+    let persistedPrefix: string | undefined;
     if (decision === 'allow-session') {
+      this.policyEngine.allowForSession(entry.toolName, entry.matchedRule);
+    } else if (decision === 'allow-always' && entry.suggestedPrefix) {
+      this.policyEngine.allowCommandPrefixPermanently(entry.suggestedPrefix);
+      persistedPrefix = entry.suggestedPrefix;
+    } else if (decision === 'allow-always') {
       this.policyEngine.allowForSession(entry.toolName, entry.matchedRule);
     }
     entry.resolve(decision);
     if (this.pendingApprovals.size === 0) {
       this.queue.releaseApprovalPause();
     }
-    return true;
+    return { accepted: true, persistedPrefix };
   }
 
   async abort(): Promise<boolean> {
@@ -690,6 +713,7 @@ export class AgentRunner {
     reason: string,
     riskLevel: 'high' | 'medium',
     matchedRule: string | undefined,
+    suggestedPrefix: string | undefined,
     signal?: AbortSignal,
   ): Promise<ApprovalDecision> {
     const requestId = `apr_${crypto.randomUUID().slice(0, 10)}`;
@@ -701,6 +725,7 @@ export class AgentRunner {
       reason,
       riskLevel,
       matchedRule,
+      suggestedPrefix,
     };
 
     this.emitEvent({
@@ -730,6 +755,7 @@ export class AgentRunner {
         requestId,
         toolName,
         matchedRule,
+        suggestedPrefix,
         resolve: (decision) => {
           signal?.removeEventListener('abort', onAbort);
           resolve(decision);
@@ -1170,6 +1196,7 @@ export class AgentRunner {
           : undefined,
         background: this.backgroundManager ?? undefined,
         visionSupported: model.input.includes('image'),
+        getSandboxConfig: () => this.policyEngine.getConfig().sandbox,
         onForegroundCommand: (toolCallId, move) => {
           if (move) {
             this.foregroundCommands.set(toolCallId, move);
@@ -1236,12 +1263,13 @@ export class AgentRunner {
         }
       }
 
+      const isPlanMode = this.policyEngine.getCanonicalMode() === 'plan';
       const agent = new core.Agent({
         sessionId: activeSession?.id,
         toolExecution: 'sequential',
         steeringMode: 'all',
         initialState: {
-          systemPrompt: buildSystemPrompt(cwd, tools.map((t) => t.name), memoryBlock),
+          systemPrompt: buildSystemPrompt(cwd, tools.map((t) => t.name), memoryBlock, isPlanMode),
           model,
           thinkingLevel: effectiveThinkingLevel,
           tools,
@@ -1370,6 +1398,7 @@ export class AgentRunner {
               evaluation.reason,
               evaluation.riskLevel === 'high' ? 'high' : 'medium',
               evaluation.matchedRule,
+              evaluation.suggestedPrefix,
               signal,
             );
 
@@ -1387,6 +1416,30 @@ export class AgentRunner {
               });
               return { block: true, reason: 'User denied this high-risk action in VeloCode.' };
             }
+          }
+
+          // REQ-16: run custom beforeToolCall hooks (settings + .velo/hooks.json)
+          const preHookRes = await runToolHooks(
+            'beforeToolCall',
+            toolName,
+            toolInputObj,
+            cwd,
+            this.policyEngine.getConfig().hooks,
+            signal,
+          );
+          if (preHookRes.blocked) {
+            deniedToolIds.add(toolUseId);
+            upsertTool({
+              toolUseId,
+              toolName,
+              input: toolInputObj,
+              status: 'denied',
+              resultPreview: preHookRes.reason || 'Blocked by custom hook',
+              isError: true,
+              startedAt: toolMap.get(toolUseId)?.startedAt ?? Date.now(),
+              endedAt: Date.now(),
+            });
+            return { block: true, reason: preHookRes.reason || 'Blocked by custom beforeToolCall hook.' };
           }
 
           if (FILE_MUTATING_TOOLS.has(toolName)) {
@@ -1428,6 +1481,20 @@ export class AgentRunner {
                   payload: { messageId: assistantMsgId, change },
                 });
               }
+            }
+          }
+
+          // REQ-16: run custom afterToolCall hooks (e.g. post-edit typecheck / lint)
+          if (!isError) {
+            const postHookRes = await runToolHooks(
+              'afterToolCall',
+              toolName,
+              toolInputObj,
+              cwd,
+              this.policyEngine.getConfig().hooks,
+            );
+            if (postHookRes.notes.length > 0) {
+              this.logger.info(`[hook:afterToolCall] ${postHookRes.notes.join(' | ')}`);
             }
           }
 

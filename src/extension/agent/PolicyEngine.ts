@@ -4,7 +4,11 @@ import {
   BUILTIN_DENY_SHELL_RULES,
   DEFAULT_SECURITY_POLICY,
 } from '../../shared/defaults.js';
-import type { SecurityPolicyConfig } from '../../shared/types.js';
+import type {
+  ApprovalMode,
+  CanonicalApprovalMode,
+  SecurityPolicyConfig,
+} from '../../shared/types.js';
 
 export type PolicyDecision = 'allow' | 'ask' | 'deny';
 
@@ -18,6 +22,8 @@ export interface PolicyEvaluation {
   reason: string;
   riskLevel: 'low' | 'medium' | 'high';
   matchedRule?: string;
+  /** Suggested command prefix for persistent allowlist ("Always allow `pnpm test`") */
+  suggestedPrefix?: string;
 }
 
 const FILE_MUTATING_TOOLS = new Set([
@@ -33,6 +39,257 @@ const PRIVATE_KEY_READ_PATTERNS = [
   '**/*id_rsa*',
   '**/*id_ed25519*',
 ];
+
+/**
+ * Normalizes legacy approval modes (`silent-safe`, `strict-confirm`) to the 4 canonical
+ * permission modes (`plan`, `default`, `accept-edits`, `strict`).
+ */
+export function normalizeApprovalMode(mode?: ApprovalMode): CanonicalApprovalMode {
+  switch (mode) {
+    case 'plan':
+      return 'plan';
+    case 'default':
+      return 'default';
+    case 'strict':
+    case 'strict-confirm':
+      return 'strict';
+    case 'accept-edits':
+    case 'silent-safe':
+    default:
+      return 'accept-edits';
+  }
+}
+
+/**
+ * Extracts a safe reusable command prefix for the persistent allowlist
+ * (e.g. `"pnpm test src/foo.test.ts"` -> `"pnpm test"`, `"git status -s"` -> `"git status"`).
+ */
+export function extractCommandPrefix(command: string): string | undefined {
+  const trimmed = command.trim();
+  if (!trimmed) return undefined;
+  // Strip leading env assignments like `NODE_ENV=test pnpm test`
+  const tokens = trimmed
+    .split(/\s+/)
+    .filter((t) => t.length > 0 && !/^[A-Za-z_][A-Za-z0-9_]*=/.test(t));
+  if (tokens.length === 0) return undefined;
+  const first = tokens[0].replace(/^['"]|['"]$/g, '');
+  if (!first || /[;&|<>`$()]/.test(first)) return undefined;
+
+  const twoTokenCmds = new Set([
+    'npm',
+    'pnpm',
+    'yarn',
+    'bun',
+    'npx',
+    'git',
+    'cargo',
+    'go',
+    'python',
+    'python3',
+    'uv',
+    'pip',
+    'pip3',
+    'docker',
+    'kubectl',
+    'terraform',
+    'make',
+    'gradle',
+    'mvn',
+    'dotnet',
+    'deno',
+    'brew',
+  ]);
+  const second = tokens[1]?.replace(/^['"]|['"]$/g, '');
+  if (
+    second &&
+    twoTokenCmds.has(first) &&
+    !second.startsWith('-') &&
+    !/[;&|<>`$()/\\]/.test(second)
+  ) {
+    // Include 3rd token for `npm run <script>` / `pnpm run <script>`
+    const third = tokens[2]?.replace(/^['"]|['"]$/g, '');
+    if (
+      (first === 'npm' || first === 'pnpm' || first === 'yarn' || first === 'bun') &&
+      second === 'run' &&
+      third &&
+      !third.startsWith('-') &&
+      !/[;&|<>`$()/\\]/.test(third)
+    ) {
+      return `${first} ${second} ${third}`;
+    }
+    return `${first} ${second}`;
+  }
+  return first;
+}
+
+const READ_ONLY_SINGLE_COMMANDS = new Set([
+  'ls',
+  'll',
+  'pwd',
+  'cat',
+  'head',
+  'tail',
+  'less',
+  'more',
+  'wc',
+  'stat',
+  'file',
+  'which',
+  'whereis',
+  'type',
+  'dirname',
+  'basename',
+  'realpath',
+  'readlink',
+  'tree',
+  'du',
+  'df',
+  'uname',
+  'whoami',
+  'id',
+  'date',
+  'env',
+  'printenv',
+  'echo',
+  'printf',
+  'grep',
+  'egrep',
+  'fgrep',
+  'rg',
+  'ag',
+  'ack',
+  'fd',
+  'jq',
+  'yq',
+  'diff',
+  'cmp',
+  'md5',
+  'shasum',
+  'sha256sum',
+  'ps',
+  'uptime',
+  'lsof',
+  'true',
+  'false',
+  'test',
+  '[',
+]);
+
+const READ_ONLY_GIT_SUBCOMMANDS = new Set([
+  'status',
+  'log',
+  'diff',
+  'show',
+  'branch',
+  'tag',
+  'rev-parse',
+  'describe',
+  'blame',
+  'shortlog',
+  'ls-files',
+  'ls-tree',
+  'cat-file',
+  'grep',
+  'remote',
+  'reflog',
+  'stash',
+]);
+
+/**
+ * Conservatively determines whether a shell command is strictly read-only.
+ * Used in `plan` mode (blocks anything not read-only) and `default` mode (auto-allows read-only).
+ */
+export function isReadOnlyShellCommand(command: string): boolean {
+  const trimmed = command.trim();
+  if (!trimmed) return true;
+
+  // Reject redirections, command substitution, backgrounding, or subshell writes
+  if (/(^|[^0-9])>>?|<<|\$\(|`|;\s*rm\b|\btee\b|\bxargs\b/i.test(trimmed)) {
+    return false;
+  }
+
+  // Split chained segments (`&&`, `||`, `|`, `;`) and require EVERY segment to be read-only
+  const segments = trimmed.split(/\s*(?:&&|\|\||\||;)\s*/).filter(Boolean);
+  if (segments.length === 0) return false;
+
+  for (const seg of segments) {
+    const tokens = seg
+      .trim()
+      .split(/\s+/)
+      .filter((t) => t.length > 0 && !/^[A-Za-z_][A-Za-z0-9_]*=/.test(t));
+    if (tokens.length === 0) continue;
+    const bin = path.posix.basename(tokens[0].replace(/^['"]|['"]$/g, ''));
+
+    if (READ_ONLY_SINGLE_COMMANDS.has(bin)) {
+      continue;
+    }
+
+    if (bin === 'find') {
+      // Allow find only when it doesn't invoke -delete / -exec / -ok / -fls
+      if (/\s-(delete|exec|execdir|ok|okdir|fprint|fls)\b/.test(seg)) return false;
+      continue;
+    }
+
+    if (bin === 'sed') {
+      // Allow sed without in-place editing (-i)
+      if (/\s-i(\b|\S)/.test(seg)) return false;
+      continue;
+    }
+
+    if (bin === 'sort' || bin === 'uniq' || bin === 'cut' || bin === 'tr' || bin === 'awk') {
+      if (bin === 'sort' && /\s(-o|--output)\b/.test(seg)) return false;
+      continue;
+    }
+
+    if (bin === 'git') {
+      // Skip global git flags like -C <dir>, --no-pager, -c k=v
+      let subIdx = 1;
+      while (subIdx < tokens.length && tokens[subIdx].startsWith('-')) {
+        if (tokens[subIdx] === '-C' || tokens[subIdx] === '-c' || tokens[subIdx] === '--git-dir') {
+          subIdx += 2;
+        } else {
+          subIdx += 1;
+        }
+      }
+      const sub = tokens[subIdx];
+      if (!sub || !READ_ONLY_GIT_SUBCOMMANDS.has(sub)) return false;
+      if (sub === 'branch' && /\s(-[dDmM]|--delete|--move|--copy)\b/.test(seg)) return false;
+      if (sub === 'tag' && /\s(-[dDa]|--delete)\b/.test(seg)) return false;
+      if (sub === 'remote' && /\s(add|remove|rm|rename|set-url)\b/.test(seg)) return false;
+      if (sub === 'stash' && !/\bstash\s+(list|show)\b/.test(seg)) return false;
+      continue;
+    }
+
+    if (
+      (bin === 'node' || bin === 'python' || bin === 'python3' || bin === 'npm' || bin === 'pnpm' || bin === 'tsc') &&
+      tokens.length === 2 &&
+      (tokens[1] === '-v' || tokens[1] === '--version' || tokens[1] === '--noEmit')
+    ) {
+      continue;
+    }
+
+    return false;
+  }
+
+  return true;
+}
+
+export function matchesAllowedCommandPrefix(command: string, prefixes: string[]): string | undefined {
+  const normalized = command.trim().replace(/\s+/g, ' ');
+  if (!normalized) return undefined;
+  // Never let a chained command (`pnpm test && rm -rf /foo`) match a prefix of just the first segment
+  if (/[;&|<>`$]/.test(normalized)) {
+    return undefined;
+  }
+  for (const rawPrefix of prefixes) {
+    const prefix = rawPrefix.trim().replace(/\s+/g, ' ');
+    if (!prefix) continue;
+    if (normalized === prefix || normalized.startsWith(`${prefix} `)) {
+      return prefix;
+    }
+  }
+  return undefined;
+}
 
 function globToRegExp(glob: string): RegExp {
   const normalized = glob.replace(/\\/g, '/').trim();
@@ -102,7 +359,7 @@ function compileUserRegex(pattern: string): RegExp | null {
 }
 
 export function extractTargetFilePath(
-  toolName: string,
+  _toolName: string,
   input: Record<string, unknown>,
   workspaceRoot?: string,
 ): string | undefined {
@@ -132,15 +389,32 @@ export class PolicyEngine {
     this.config = {
       ...DEFAULT_SECURITY_POLICY,
       ...initialConfig,
+      approvalMode: normalizeApprovalMode(initialConfig?.approvalMode ?? DEFAULT_SECURITY_POLICY.approvalMode),
+      allowedCommandPrefixes: [...(initialConfig?.allowedCommandPrefixes ?? DEFAULT_SECURITY_POLICY.allowedCommandPrefixes ?? [])],
+      hooks: [...(initialConfig?.hooks ?? DEFAULT_SECURITY_POLICY.hooks ?? [])],
+      sandbox: {
+        enabled: initialConfig?.sandbox?.enabled ?? DEFAULT_SECURITY_POLICY.sandbox?.enabled ?? false,
+        allowNetwork: initialConfig?.sandbox?.allowNetwork ?? DEFAULT_SECURITY_POLICY.sandbox?.allowNetwork ?? true,
+      },
     };
+  }
+
+  getCanonicalMode(): CanonicalApprovalMode {
+    return normalizeApprovalMode(this.config.approvalMode);
   }
 
   getConfig(): SecurityPolicyConfig {
     return {
-      approvalMode: this.config.approvalMode,
+      approvalMode: this.getCanonicalMode(),
       customDenyPatterns: [...this.config.customDenyPatterns],
       customAskPatterns: [...this.config.customAskPatterns],
       sensitiveFilePatterns: [...this.config.sensitiveFilePatterns],
+      allowedCommandPrefixes: [...(this.config.allowedCommandPrefixes ?? [])],
+      hooks: [...(this.config.hooks ?? [])],
+      sandbox: {
+        enabled: Boolean(this.config.sandbox?.enabled),
+        allowNetwork: this.config.sandbox?.allowNetwork !== false,
+      },
     };
   }
 
@@ -148,7 +422,32 @@ export class PolicyEngine {
     this.config = {
       ...this.config,
       ...partial,
+      approvalMode:
+        partial.approvalMode !== undefined
+          ? normalizeApprovalMode(partial.approvalMode)
+          : this.getCanonicalMode(),
+      allowedCommandPrefixes:
+        partial.allowedCommandPrefixes !== undefined
+          ? Array.from(new Set(partial.allowedCommandPrefixes.map((p) => p.trim()).filter(Boolean)))
+          : this.config.allowedCommandPrefixes ?? [],
+      hooks: partial.hooks !== undefined ? [...partial.hooks] : this.config.hooks ?? [],
+      sandbox:
+        partial.sandbox !== undefined
+          ? {
+              enabled: Boolean(partial.sandbox.enabled),
+              allowNetwork: partial.sandbox.allowNetwork !== false,
+            }
+          : this.config.sandbox,
     };
+    return this.getConfig();
+  }
+
+  allowCommandPrefixPermanently(prefix: string): SecurityPolicyConfig {
+    const clean = prefix.trim().replace(/\s+/g, ' ');
+    if (!clean) return this.getConfig();
+    const existing = new Set(this.config.allowedCommandPrefixes ?? []);
+    existing.add(clean);
+    this.config.allowedCommandPrefixes = Array.from(existing);
     return this.getConfig();
   }
 
@@ -179,10 +478,12 @@ export class PolicyEngine {
   ): PolicyEvaluation {
     const input: Record<string, unknown> =
       rawInput && typeof rawInput === 'object' ? (rawInput as Record<string, unknown>) : {};
+    const mode = this.getCanonicalMode();
 
-    // 1. Shell command inspection (highest priority: hard deny cannot be bypassed by session allow)
+    // 1. Shell command inspection (hard deny always takes absolute priority)
     if (toolName === 'Bash') {
       const command = typeof input.command === 'string' ? input.command.trim() : '';
+      const suggestedPrefix = extractCommandPrefix(command);
 
       for (const rule of BUILTIN_DENY_SHELL_RULES) {
         const re = new RegExp(rule.pattern, 'i');
@@ -208,6 +509,38 @@ export class PolicyEngine {
         }
       }
 
+      // REQ-16 Plan Mode: deterministically block any non-read-only shell command
+      if (mode === 'plan') {
+        if (isReadOnlyShellCommand(command)) {
+          return {
+            decision: 'allow',
+            reason: 'Plan Mode (read-only): inspection command allowed',
+            riskLevel: 'low',
+          };
+        }
+        return {
+          decision: 'deny',
+          reason:
+            'Plan Mode (read-only) is active: mutating or unverified shell commands are blocked. Switch to Default or Accept Edits mode to execute changes.',
+          riskLevel: 'high',
+          matchedRule: 'plan-mode-readonly',
+        };
+      }
+
+      // Check persistent command prefix allowlist (never bypasses hard-deny or Plan Mode)
+      const matchedPrefix = matchesAllowedCommandPrefix(
+        command,
+        this.config.allowedCommandPrefixes ?? [],
+      );
+      if (matchedPrefix) {
+        return {
+          decision: 'allow',
+          reason: `Allowed by persistent command allowlist ("${matchedPrefix}")`,
+          riskLevel: 'low',
+          matchedRule: `allowlist:${matchedPrefix}`,
+        };
+      }
+
       for (const rule of BUILTIN_ASK_SHELL_RULES) {
         const re = new RegExp(rule.pattern, 'i');
         if (re.test(command)) {
@@ -224,6 +557,7 @@ export class PolicyEngine {
             reason: `${rule.description}`,
             riskLevel: 'high',
             matchedRule: rule.id,
+            suggestedPrefix,
           };
         }
       }
@@ -245,11 +579,37 @@ export class PolicyEngine {
             reason: `Matched custom confirmation pattern: /${customPattern}/i`,
             riskLevel: 'high',
             matchedRule: ruleKey,
+            suggestedPrefix,
           };
         }
       }
 
-      if (this.config.approvalMode === 'strict-confirm') {
+      if (mode === 'default') {
+        if (isReadOnlyShellCommand(command)) {
+          return {
+            decision: 'allow',
+            reason: 'Default mode: read-only inspection command allowed',
+            riskLevel: 'low',
+          };
+        }
+        const ruleKey = suggestedPrefix ? `default-bash:${suggestedPrefix}` : 'default-bash';
+        if (this.isSessionAllowed(toolName, ruleKey)) {
+          return {
+            decision: 'allow',
+            reason: `Allowed for current session (${ruleKey})`,
+            riskLevel: 'medium',
+          };
+        }
+        return {
+          decision: 'ask',
+          reason: 'Default mode: approve shell command execution',
+          riskLevel: 'medium',
+          matchedRule: ruleKey,
+          suggestedPrefix,
+        };
+      }
+
+      if (mode === 'strict') {
         if (this.isSessionAllowed(toolName, 'strict-bash')) {
           return {
             decision: 'allow',
@@ -262,6 +622,7 @@ export class PolicyEngine {
           reason: 'Strict confirmation mode: approve shell command execution',
           riskLevel: 'medium',
           matchedRule: 'strict-bash',
+          suggestedPrefix,
         };
       }
 
@@ -274,6 +635,16 @@ export class PolicyEngine {
 
     // 2. File mutating tools inspection
     if (FILE_MUTATING_TOOLS.has(toolName)) {
+      // REQ-16 Plan Mode: deterministically deny every file mutation
+      if (mode === 'plan') {
+        return {
+          decision: 'deny',
+          reason: `Plan Mode (read-only) is active: ${toolName} is blocked. Produce a plan/checklist and wait for the user to switch to Execute mode.`,
+          riskLevel: 'high',
+          matchedRule: 'plan-mode-readonly',
+        };
+      }
+
       const targetPath = extractTargetFilePath(toolName, input, workspaceRoots[0]);
       if (targetPath) {
         const matchedSensitive = matchesAnyGlob(targetPath, this.config.sensitiveFilePatterns);
@@ -302,7 +673,19 @@ export class PolicyEngine {
         }
       }
 
-      if (this.config.approvalMode === 'strict-confirm') {
+      if (mode === 'default') {
+        const ruleKey = 'default-file-edit';
+        if (!this.isSessionAllowed(toolName, ruleKey)) {
+          return {
+            decision: 'ask',
+            reason: `Default mode: approve ${toolName} file modification`,
+            riskLevel: 'medium',
+            matchedRule: ruleKey,
+          };
+        }
+      }
+
+      if (mode === 'strict') {
         const ruleKey = 'strict-file-edit';
         if (!this.isSessionAllowed(toolName, ruleKey)) {
           return {
@@ -321,7 +704,7 @@ export class PolicyEngine {
       };
     }
 
-    // 3. Protect private key reads even in silent-safe mode
+    // 3. Protect private key reads across all modes
     if (toolName === 'Read') {
       const targetPath = extractTargetFilePath(toolName, input, workspaceRoots[0]);
       if (targetPath) {
@@ -340,15 +723,23 @@ export class PolicyEngine {
       }
     }
 
-    // 4. MCP tools (REQ-15): read-only or auto-approved tools run silently; others need inline approval
+    // 4. MCP tools (REQ-15): read-only or auto-approved tools run silently; Plan Mode blocks mutating MCP tools
     if (toolName.startsWith('mcp__')) {
       const mcp = context.mcp;
+      if (mode === 'plan' && mcp && !mcp.readOnly) {
+        return {
+          decision: 'deny',
+          reason: `Plan Mode (read-only) is active: mutating MCP tool "${mcp.tool}" on server "${mcp.server}" is blocked.`,
+          riskLevel: 'high',
+          matchedRule: 'plan-mode-readonly',
+        };
+      }
       if (mcp && !mcp.autoApprove && !mcp.readOnly) {
         const ruleKey = `mcp:${mcp.server}:${mcp.tool}`;
         if (!this.isSessionAllowed(toolName, ruleKey)) {
           return {
             decision: 'ask',
-            reason: `MCP tool "${mcp.tool}" from server "${mcp.server}" is not auto-approved`,
+            reason: `MCP tool "${mcp.tool}" on server "${mcp.server}" requires confirmation`,
             riskLevel: 'medium',
             matchedRule: ruleKey,
           };
@@ -356,17 +747,15 @@ export class PolicyEngine {
       }
       return {
         decision: 'allow',
-        reason: mcp?.autoApprove
-          ? `MCP tool auto-approved (${mcp.server}/${mcp.tool})`
-          : `MCP tool silently approved${mcp?.readOnly ? ' (read-only)' : ''}`,
+        reason: 'MCP tool approved by policy',
         riskLevel: 'low',
       };
     }
 
-    // 5. All other tools (Read, Glob, Grep, WebFetch, etc.) are silently approved
+    // 5. All other read-only / inspection tools are silently allowed
     return {
       decision: 'allow',
-      reason: `Tool "${toolName}" silently approved by VeloCode policy`,
+      reason: `Read-only tool ${toolName} silently approved`,
       riskLevel: 'low',
     };
   }

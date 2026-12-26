@@ -1,6 +1,12 @@
 import * as vscode from 'vscode';
 import { DEFAULT_SECURITY_POLICY } from '../shared/defaults.js';
-import type { ApprovalMode, Locale, SecurityPolicyConfig } from '../shared/types.js';
+import type {
+  ApprovalMode,
+  CommandSandboxConfig,
+  Locale,
+  SecurityPolicyConfig,
+  ToolHookConfig,
+} from '../shared/types.js';
 import {
   AgentRunner,
   readExecutionBudgetConfig,
@@ -30,6 +36,15 @@ function readPolicyFromSettings(): SecurityPolicyConfig {
     sensitiveFilePatterns: cfg.get<string[]>(
       'sensitiveFilePatterns',
       DEFAULT_SECURITY_POLICY.sensitiveFilePatterns,
+    ),
+    allowedCommandPrefixes: cfg.get<string[]>(
+      'allowedCommandPrefixes',
+      DEFAULT_SECURITY_POLICY.allowedCommandPrefixes ?? [],
+    ),
+    hooks: cfg.get<ToolHookConfig[]>('toolHooks', DEFAULT_SECURITY_POLICY.hooks ?? []),
+    sandbox: cfg.get<CommandSandboxConfig>(
+      'commandSandbox',
+      DEFAULT_SECURITY_POLICY.sandbox ?? { enabled: false, allowNetwork: true },
     ),
   };
 }
@@ -123,7 +138,11 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     }),
     vscode.workspace.onDidChangeConfiguration((e) => {
       if (e.affectsConfiguration('velocode')) {
-        policyEngine.updateConfig(readPolicyFromSettings());
+        const updatedPolicy = policyEngine.updateConfig(readPolicyFromSettings());
+        viewProvider?.postEvent({
+          kind: 'event:policyUpdated',
+          payload: updatedPolicy,
+        });
       }
       if (
         e.affectsConfiguration('velocode.executionBudgetMode') ||

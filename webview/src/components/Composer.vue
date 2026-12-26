@@ -7,11 +7,14 @@ import {
   Brain,
   Check,
   Code2,
+  Eye,
   FileText,
   ImagePlus,
   ListPlus,
   Navigation,
+  Play,
   Shield,
+  ShieldAlert,
   ShieldCheck,
   Slash,
   Square,
@@ -20,6 +23,7 @@ import {
 import type {
   ApprovalMode,
   AttachedContext,
+  CanonicalApprovalMode,
   IdeContextState,
   ImageAttachment,
   ModelProfilePublic,
@@ -49,6 +53,7 @@ const emit = defineEmits<{
   steer: [text: string, context: AttachedContext];
   abort: [];
   toggleApprovalMode: [];
+  changeApprovalMode: [mode: CanonicalApprovalMode];
   changeReasoningEffort: [effort: ReasoningEffort];
   slashCommand: [cmd: string, arg?: string];
   profilesUpdated: [profiles: ModelProfilePublic[], activeProfileId: string | null];
@@ -57,6 +62,33 @@ const emit = defineEmits<{
 
 const showReasoningMenu = ref(false);
 const reasoningMenuRef = ref<HTMLElement | null>(null);
+const showModeMenu = ref(false);
+const modeMenuRef = ref<HTMLElement | null>(null);
+
+const canonicalMode = computed<CanonicalApprovalMode>(() => {
+  if (props.approvalMode === 'plan') return 'plan';
+  if (props.approvalMode === 'default') return 'default';
+  if (props.approvalMode === 'strict' || props.approvalMode === 'strict-confirm') return 'strict';
+  return 'accept-edits';
+});
+
+const modeOptions = computed<Array<{ value: CanonicalApprovalMode; label: string; desc: string }>>(() => [
+  { value: 'plan', label: t('composer.modePlanLabel'), desc: t('composer.modePlanDesc') },
+  { value: 'default', label: t('composer.modeDefaultLabel'), desc: t('composer.modeDefaultDesc') },
+  { value: 'accept-edits', label: t('composer.modeAcceptEditsLabel'), desc: t('composer.modeAcceptEditsDesc') },
+  { value: 'strict', label: t('composer.modeStrictLabel'), desc: t('composer.modeStrictDesc') },
+]);
+
+const activeModeMeta = computed(
+  () => modeOptions.value.find((o) => o.value === canonicalMode.value) ?? modeOptions.value[2],
+);
+
+function selectApprovalMode(mode: CanonicalApprovalMode): void {
+  showModeMenu.value = false;
+  if (mode !== canonicalMode.value) {
+    emit('changeApprovalMode', mode);
+  }
+}
 
 const reasoningOptions = computed<Array<{ value: ReasoningEffort; label: string }>>(() => [
   { value: 'off', label: t('reasoning.off') },
@@ -84,6 +116,13 @@ function handleDocumentClick(e: MouseEvent): void {
     !reasoningMenuRef.value.contains(e.target as Node)
   ) {
     showReasoningMenu.value = false;
+  }
+  if (
+    showModeMenu.value &&
+    modeMenuRef.value &&
+    !modeMenuRef.value.contains(e.target as Node)
+  ) {
+    showModeMenu.value = false;
   }
 }
 
@@ -662,6 +701,31 @@ function onKeydown(e: KeyboardEvent): void {
         </span>
       </div>
 
+      <!-- Plan Mode Read-Only Banner (REQ-16) -->
+      <div
+        v-if="canonicalMode === 'plan'"
+        class="flex items-center justify-between gap-2 px-2.5 py-1.5 border-b text-[11px]"
+        :style="{
+          borderColor: 'var(--vc-border-subtle)',
+          backgroundColor: 'var(--vc-brand-soft)',
+          color: 'var(--vc-fg)',
+        }"
+      >
+        <span class="inline-flex items-center gap-1.5 min-w-0">
+          <Eye class="w-3.5 h-3.5 shrink-0" :style="{ color: 'var(--vc-brand)' }" />
+          <span class="truncate">{{ t('composer.planBannerText') }}</span>
+        </span>
+        <button
+          type="button"
+          class="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10.5px] font-medium cursor-pointer shrink-0 transition-opacity hover:opacity-90"
+          :style="{ backgroundColor: 'var(--vc-brand)', color: '#ffffff' }"
+          @click="selectApprovalMode('accept-edits')"
+        >
+          <Play class="w-3 h-3" />
+          <span>{{ t('composer.planApproveCta') }}</span>
+        </button>
+      </div>
+
       <!-- Prompt Textarea -->
       <div class="px-3" :class="hasAnyContextChips ? 'pt-1 pb-1' : 'pt-2.5 pb-1'">
         <textarea
@@ -685,37 +749,67 @@ function onKeydown(e: KeyboardEvent): void {
       <!-- Bottom Control Toolbar (Claude Code Mode Switcher + Model Picker + @ + Send) -->
       <div class="flex items-center justify-between gap-1.5 px-2 pb-2 pt-0.5">
         <div class="flex items-center gap-1 min-w-0 flex-1">
-          <!-- Permission Mode Toggle (Claude Code style) -->
-          <button
-            type="button"
-            class="inline-flex items-center gap-1 px-1.5 py-1 rounded-md text-[11px] vc-hover cursor-pointer shrink-0 select-none"
-            :style="{
-              color:
-                approvalMode === 'silent-safe'
-                  ? 'var(--vc-fg-muted)'
-                  : 'var(--vc-warn)',
-            }"
-            :title="
-              approvalMode === 'silent-safe'
-                ? t('composer.modeSilentTooltip')
-                : t('composer.modeStrictTooltip')
-            "
-            @click="emit('toggleApprovalMode')"
-          >
-            <ShieldCheck
-              v-if="approvalMode === 'silent-safe'"
-              class="w-3.5 h-3.5 shrink-0"
-              :style="{ color: 'var(--vc-success)' }"
-            />
-            <Shield v-else class="w-3.5 h-3.5 shrink-0" />
-            <span class="truncate">
-              {{
-                approvalMode === 'silent-safe'
-                  ? t('composer.modeSilentLabel')
-                  : t('composer.modeStrictLabel')
-              }}
-            </span>
-          </button>
+          <!-- 4-Tier Permission Mode Selector (REQ-16) -->
+          <div ref="modeMenuRef" class="relative shrink-0">
+            <button
+              type="button"
+              class="inline-flex items-center gap-1 px-1.5 py-1 rounded-md text-[11px] vc-hover cursor-pointer select-none"
+              :style="{
+                color:
+                  canonicalMode === 'plan'
+                    ? 'var(--vc-brand)'
+                    : canonicalMode === 'strict'
+                      ? 'var(--vc-warn)'
+                      : 'var(--vc-fg-muted)',
+              }"
+              :title="`${activeModeMeta.label}: ${activeModeMeta.desc}`"
+              @click.stop="showModeMenu = !showModeMenu"
+            >
+              <Eye v-if="canonicalMode === 'plan'" class="w-3.5 h-3.5 shrink-0" />
+              <ShieldAlert v-else-if="canonicalMode === 'strict'" class="w-3.5 h-3.5 shrink-0" />
+              <ShieldCheck
+                v-else-if="canonicalMode === 'accept-edits'"
+                class="w-3.5 h-3.5 shrink-0"
+                :style="{ color: 'var(--vc-success)' }"
+              />
+              <Shield v-else class="w-3.5 h-3.5 shrink-0" />
+              <span class="truncate font-medium">{{ activeModeMeta.label }}</span>
+            </button>
+
+            <div
+              v-if="showModeMenu"
+              class="absolute left-0 bottom-full mb-1.5 w-64 rounded-lg border shadow-2xl p-1 z-30"
+              :style="{ backgroundColor: 'var(--vc-bg-elevated)', borderColor: 'var(--vc-border)' }"
+            >
+              <div class="px-2 py-1 text-[10px] font-medium" :style="{ color: 'var(--vc-fg-muted)' }">
+                {{ t('composer.modeMenuTitle') }}
+              </div>
+              <button
+                v-for="opt in modeOptions"
+                :key="opt.value"
+                type="button"
+                class="w-full flex items-start justify-between gap-2 px-2 py-1.5 rounded-md text-left cursor-pointer vc-hover"
+                :style="
+                  canonicalMode === opt.value
+                    ? { backgroundColor: 'var(--vc-bg-selected)', color: 'var(--vc-fg)' }
+                    : { color: 'var(--vc-fg-muted)' }
+                "
+                @click="selectApprovalMode(opt.value)"
+              >
+                <div class="min-w-0 flex-1">
+                  <div class="text-[11.5px] font-medium" :style="{ color: 'var(--vc-fg)' }">
+                    {{ opt.label }}
+                  </div>
+                  <div class="text-[10px] leading-snug opacity-80">{{ opt.desc }}</div>
+                </div>
+                <Check
+                  v-if="canonicalMode === opt.value"
+                  class="w-3.5 h-3.5 shrink-0 mt-0.5"
+                  :style="{ color: 'var(--vc-brand)' }"
+                />
+              </button>
+            </div>
+          </div>
 
           <span class="opacity-25 text-[10px] select-none">|</span>
 

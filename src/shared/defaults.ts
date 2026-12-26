@@ -88,10 +88,16 @@ export const DEFAULT_SENSITIVE_FILE_PATTERNS: string[] = [
 ];
 
 export const DEFAULT_SECURITY_POLICY: SecurityPolicyConfig = {
-  approvalMode: 'silent-safe',
+  approvalMode: 'accept-edits',
   customDenyPatterns: [],
   customAskPatterns: [],
   sensitiveFilePatterns: [...DEFAULT_SENSITIVE_FILE_PATTERNS],
+  allowedCommandPrefixes: [],
+  hooks: [],
+  sandbox: {
+    enabled: false,
+    allowNetwork: true,
+  },
 };
 
 export const DEFAULT_EXECUTION_BUDGET: ExecutionBudgetConfig = {

@@ -31,6 +31,7 @@ import type {
   ApprovalDecision,
   AttachedContext,
   BackgroundProcessInfo,
+  CanonicalApprovalMode,
   ChatMessage,
   CompactionNotice,
   ExecutionBudgetConfig,
@@ -907,6 +908,9 @@ onMounted(async () => {
       case 'event:budgetUpdated':
         executionBudget.value = evt.payload;
         break;
+      case 'event:policyUpdated':
+        securityPolicy.value = evt.payload;
+        break;
       case 'event:thinkingPrefsUpdated':
         thinkingPreferences.value = evt.payload;
         break;
@@ -1183,10 +1187,21 @@ async function handleDeleteBatchSessions(
   activeSession.value = res.activeSession;
 }
 
+async function handleChangeApprovalMode(mode: CanonicalApprovalMode): Promise<void> {
+  securityPolicy.value = await rpc('policy:update', { approvalMode: mode });
+}
+
 async function handleToggleApprovalMode(): Promise<void> {
-  const next =
-    securityPolicy.value.approvalMode === 'silent-safe' ? 'strict-confirm' : 'silent-safe';
-  securityPolicy.value = await rpc('policy:update', { approvalMode: next });
+  const order: CanonicalApprovalMode[] = ['plan', 'default', 'accept-edits', 'strict'];
+  const cur =
+    securityPolicy.value.approvalMode === 'silent-safe'
+      ? 'accept-edits'
+      : securityPolicy.value.approvalMode === 'strict-confirm'
+        ? 'strict'
+        : securityPolicy.value.approvalMode;
+  const idx = order.indexOf(cur);
+  const next = order[(idx + 1) % order.length];
+  await handleChangeApprovalMode(next);
 }
 
 async function handleChangeReasoningEffort(effort: ReasoningEffort): Promise<void> {
@@ -1253,9 +1268,15 @@ async function handleSlashCommand(cmd: string, arg?: string): Promise<void> {
     case 'mcp':
       openSettingsTab('mcp');
       break;
-    case 'mode':
-      await handleToggleApprovalMode();
+    case 'mode': {
+      const target = arg?.trim().toLowerCase();
+      if (target === 'plan' || target === 'default' || target === 'accept-edits' || target === 'strict') {
+        await handleChangeApprovalMode(target);
+      } else {
+        await handleToggleApprovalMode();
+      }
       break;
+    }
     case 'lang':
     case 'language':
       await handleUpdateLocale(locale.value === 'en' ? 'zh-CN' : 'en');
@@ -1862,6 +1883,7 @@ async function handleSlashCommand(cmd: string, arg?: string): Promise<void> {
       @steer="handleSteer"
       @abort="handleAbort"
       @toggle-approval-mode="handleToggleApprovalMode"
+      @change-approval-mode="handleChangeApprovalMode"
       @change-reasoning-effort="handleChangeReasoningEffort"
       @slash-command="handleSlashCommand"
       @profiles-updated="

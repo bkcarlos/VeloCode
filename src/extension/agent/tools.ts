@@ -3,9 +3,10 @@ import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import type { AgentTool, AgentToolResult } from '@mariozechner/pi-agent-core';
 import type { TSchema } from '@mariozechner/pi-ai';
-import type { TaskPlanState, TodoItem, TodoItemStatus } from '../../shared/types.js';
+import type { CommandSandboxConfig, TaskPlanState, TodoItem, TodoItemStatus } from '../../shared/types.js';
 import { formatBytes, imageDimensions, imageMimeFromPath, isSvgPath, MAX_IMAGE_BYTES } from '../../shared/images.js';
 import { isLikelyDaemonCommand, killProcessTree, type BackgroundProcessManager } from './BackgroundProcessManager.js';
+import { wrapCommandWithSandbox } from './CommandSandbox.js';
 
 export type TypeBoxFactory = typeof import('@mariozechner/pi-ai').Type;
 
@@ -28,6 +29,8 @@ export interface CodingToolsHooks {
   onForegroundCommand?: (toolCallId: string, moveToBackground: (() => string | undefined) | null) => void;
   /** REQ-10: whether the active model accepts image input (images are returned natively when true) */
   visionSupported?: boolean;
+  /** REQ-16: optional experimental OS-level command sandbox settings */
+  getSandboxConfig?: () => CommandSandboxConfig | undefined;
 }
 
 const MAX_READ_CHARS = 30_000;
@@ -538,12 +541,18 @@ export function createCodingTools(
       }
 
       const isWin = process.platform === 'win32';
-      const shell = isWin
+      const baseShell = isWin
         ? process.env.COMSPEC || 'cmd.exe'
         : process.platform === 'darwin'
           ? '/bin/zsh'
           : '/bin/bash';
-      const shellArgs = isWin ? ['/d', '/s', '/c', params.command] : ['-lc', params.command];
+      const baseShellArgs = isWin ? ['/d', '/s', '/c', params.command] : ['-lc', params.command];
+      const wrapped = wrapCommandWithSandbox(
+        baseShell,
+        baseShellArgs,
+        cwd,
+        hooks?.getSandboxConfig?.(),
+      );
 
       return new Promise<AgentToolResult<Record<string, unknown>>>((resolve, reject) => {
         if (signal?.aborted) {
@@ -551,7 +560,7 @@ export function createCodingTools(
           return;
         }
 
-        const child = spawn(shell, shellArgs, {
+        const child = spawn(wrapped.command, wrapped.args, {
           cwd: workdir,
           env: process.env,
           stdio: ['ignore', 'pipe', 'pipe'],

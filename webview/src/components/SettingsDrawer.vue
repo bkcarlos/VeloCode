@@ -28,6 +28,7 @@ import type {
   SecurityPolicyConfig,
   ThinkingDisplayMode,
   ThinkingPreferences,
+  ToolHookConfig,
 } from '@shared/types';
 import { rpc } from '../bridge/vscodeApi';
 import { useI18n } from '../i18n';
@@ -270,8 +271,26 @@ async function testProfile(id: string): Promise<void> {
 const denyPatternsText = ref('');
 const askPatternsText = ref('');
 const sensitiveFilesText = ref('');
+const allowedPrefixesText = ref('');
+const hooksDraft = ref<ToolHookConfig[]>([]);
+const sandboxEnabled = ref(false);
+const sandboxAllowNetwork = ref(true);
 const savingPolicy = ref(false);
 const policySavedToast = ref(false);
+
+function addHookRow(): void {
+  hooksDraft.value.push({
+    id: `hook_${Date.now().toString(36)}`,
+    event: 'afterToolCall',
+    toolMatcher: 'Edit|Write',
+    command: '',
+    enabled: true,
+  });
+}
+
+function removeHookRow(idx: number): void {
+  hooksDraft.value.splice(idx, 1);
+}
 
 // Execution Budget form state
 const budgetForm = reactive<{
@@ -309,6 +328,10 @@ watch(
       denyPatternsText.value = props.securityPolicy.customDenyPatterns.join('\n');
       askPatternsText.value = props.securityPolicy.customAskPatterns.join('\n');
       sensitiveFilesText.value = props.securityPolicy.sensitiveFilePatterns.join('\n');
+      allowedPrefixesText.value = (props.securityPolicy.allowedCommandPrefixes ?? []).join('\n');
+      hooksDraft.value = (props.securityPolicy.hooks ?? []).map((h) => ({ ...h }));
+      sandboxEnabled.value = Boolean(props.securityPolicy.sandbox?.enabled);
+      sandboxAllowNetwork.value = props.securityPolicy.sandbox?.allowNetwork !== false;
       budgetForm.mode = props.executionBudget.mode;
       budgetForm.maxTurns = props.executionBudget.maxTurns;
       budgetForm.maxTokenBudget = props.executionBudget.maxTokenBudget;
@@ -384,6 +407,19 @@ async function savePolicy(): Promise<void> {
       customDenyPatterns: parseLines(denyPatternsText.value),
       customAskPatterns: parseLines(askPatternsText.value),
       sensitiveFilePatterns: parseLines(sensitiveFilesText.value),
+      allowedCommandPrefixes: parseLines(allowedPrefixesText.value),
+      hooks: hooksDraft.value
+        .map((h, i) => ({
+          ...h,
+          id: h.id?.trim() || `hook_${i + 1}`,
+          toolMatcher: h.toolMatcher?.trim() || '*',
+          command: h.command?.trim() || '',
+        }))
+        .filter((h) => h.command.length > 0),
+      sandbox: {
+        enabled: sandboxEnabled.value,
+        allowNetwork: sandboxAllowNetwork.value,
+      },
     });
     emit('policyUpdated', updated);
     policySavedToast.value = true;
@@ -1032,6 +1068,97 @@ onUnmounted(() => {
               :style="{ backgroundColor: 'var(--vc-bg-input)', borderColor: 'var(--vc-border)' }"
             />
           </label>
+
+          <!-- REQ-16: Persistent Command Prefix Allowlist -->
+          <label class="block space-y-1">
+            <span class="font-medium">{{ t('security.allowPrefixesLabel') }}</span>
+            <textarea
+              v-model="allowedPrefixesText"
+              rows="3"
+              class="w-full p-2 rounded border font-mono text-[11px] outline-none"
+              :style="{ backgroundColor: 'var(--vc-bg-input)', borderColor: 'var(--vc-border)' }"
+              :placeholder="t('security.allowPrefixesPlaceholder')"
+            />
+          </label>
+
+          <!-- REQ-16: Custom Tool Hooks -->
+          <div
+            class="rounded-md border p-2.5 space-y-2"
+            :style="{ borderColor: 'var(--vc-border)', backgroundColor: 'var(--vc-bg-elevated)' }"
+          >
+            <div class="flex items-center justify-between gap-2">
+              <span class="font-medium">{{ t('security.hooksTitle') }}</span>
+              <button
+                type="button"
+                class="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded border text-[10.5px] vc-hover cursor-pointer"
+                :style="{ borderColor: 'var(--vc-border)' }"
+                @click="addHookRow"
+              >
+                <Plus class="w-3 h-3" />
+                <span>{{ t('security.hookAdd') }}</span>
+              </button>
+            </div>
+            <p class="opacity-75 text-[11px] leading-relaxed">{{ t('security.hooksDesc') }}</p>
+            <div v-if="hooksDraft.length === 0" class="text-[11px] opacity-60">
+              {{ t('security.hooksEmpty') }}
+            </div>
+            <div
+              v-for="(hook, idx) in hooksDraft"
+              :key="hook.id"
+              class="rounded border p-2 space-y-1.5"
+              :style="{ borderColor: 'var(--vc-border-subtle)', backgroundColor: 'var(--vc-bg)' }"
+            >
+              <div class="flex items-center gap-1.5">
+                <input v-model="hook.enabled" type="checkbox" class="cursor-pointer" />
+                <select
+                  v-model="hook.event"
+                  class="px-1.5 py-1 rounded border text-[11px] outline-none"
+                  :style="{ backgroundColor: 'var(--vc-bg-input)', borderColor: 'var(--vc-border)' }"
+                >
+                  <option value="beforeToolCall">beforeToolCall</option>
+                  <option value="afterToolCall">afterToolCall</option>
+                </select>
+                <input
+                  v-model="hook.toolMatcher"
+                  type="text"
+                  class="flex-1 min-w-0 px-1.5 py-1 rounded border font-mono text-[11px] outline-none"
+                  :style="{ backgroundColor: 'var(--vc-bg-input)', borderColor: 'var(--vc-border)' }"
+                  :placeholder="t('security.hookMatcherPlaceholder')"
+                />
+                <button
+                  type="button"
+                  class="p-1 rounded vc-hover cursor-pointer opacity-70 hover:opacity-100"
+                  @click="removeHookRow(idx)"
+                >
+                  <Trash2 class="w-3 h-3" :style="{ color: 'var(--vc-danger)' }" />
+                </button>
+              </div>
+              <input
+                v-model="hook.command"
+                type="text"
+                class="w-full px-1.5 py-1 rounded border font-mono text-[11px] outline-none"
+                :style="{ backgroundColor: 'var(--vc-bg-input)', borderColor: 'var(--vc-border)' }"
+                :placeholder="t('security.hookCmdPlaceholder')"
+              />
+            </div>
+          </div>
+
+          <!-- REQ-16: Experimental OS-level Command Sandbox -->
+          <div
+            class="rounded-md border p-2.5 space-y-2"
+            :style="{ borderColor: 'var(--vc-border)', backgroundColor: 'var(--vc-bg-elevated)' }"
+          >
+            <div class="font-medium">{{ t('security.sandboxTitle') }}</div>
+            <p class="opacity-75 text-[11px] leading-relaxed">{{ t('security.sandboxDesc') }}</p>
+            <label class="flex items-center gap-2 cursor-pointer">
+              <input v-model="sandboxEnabled" type="checkbox" class="cursor-pointer" />
+              <span>{{ t('security.sandboxEnable') }}</span>
+            </label>
+            <label v-if="sandboxEnabled" class="flex items-center gap-2 cursor-pointer pl-4">
+              <input v-model="sandboxAllowNetwork" type="checkbox" class="cursor-pointer" />
+              <span>{{ t('security.sandboxAllowNetwork') }}</span>
+            </label>
+          </div>
 
           <button
             type="button"

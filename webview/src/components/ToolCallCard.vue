@@ -467,12 +467,22 @@ function onDecision(decision: ApprovalDecision): void {
             <span>{{ t('tool.approval.allowSession') }}</span>
           </button>
           <button
+            v-if="tool.approval.suggestedPrefix"
+            type="button"
+            class="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-md border text-left text-[12px] vc-hover cursor-pointer"
+            :style="{ borderColor: 'var(--vc-border)', color: 'var(--vc-fg)' }"
+            @click="onDecision('allow-always')"
+          >
+            <span class="font-mono text-[10px] opacity-60 w-3.5">3</span>
+            <span class="truncate">{{ t('tool.approval.allowAlways', { prefix: tool.approval.suggestedPrefix }) }}</span>
+          </button>
+          <button
             type="button"
             class="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-md border text-left text-[12px] vc-hover cursor-pointer"
             :style="{ borderColor: 'var(--vc-border-subtle)', color: 'var(--vc-danger)' }"
             @click="onDecision('deny')"
           >
-            <span class="font-mono text-[10px] opacity-70 w-3.5">3</span>
+            <span class="font-mono text-[10px] opacity-70 w-3.5">{{ tool.approval.suggestedPrefix ? 4 : 3 }}</span>
             <span>{{ t('tool.approval.deny') }}</span>
           </button>
         </div>
