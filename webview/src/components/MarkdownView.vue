@@ -1,10 +1,14 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue';
+import { computed, reactive, ref } from 'vue';
 import MarkdownIt from 'markdown-it';
 import hljs from 'highlight.js/lib/common';
+import { BarChart3 } from 'lucide-vue-next';
 import { extractPathCandidates } from '@shared/pathLinks';
+import { splitMarkdownBlocks } from '@shared/visualization';
 import { rpc } from '../bridge/vscodeApi';
 import { useI18n } from '../i18n';
+import ChartCard from './ChartCard.vue';
+import MermaidCard from './MermaidCard.vue';
 
 const { locale, t } = useI18n();
 
@@ -48,12 +52,14 @@ md.renderer.rules.table_open = (tokens, idx, options, env, self) =>
 md.renderer.rules.table_close = (tokens, idx, options, env, self) =>
   `${defaultTableClose ? defaultTableClose(tokens, idx, options, env, self) : self.renderToken(tokens, idx, options)}</div>`;
 
-// Reference locale.value so code block "Copy" buttons re-render when language switches
-const renderedHtml = computed(() => {
-  void locale.value;
-  return md.render(props.content || '');
-});
+const blocks = computed(() => splitMarkdownBlocks(props.content || ''));
+const visualizedBlocks = reactive<Record<number, boolean>>({});
 const containerRef = ref<HTMLElement | null>(null);
+
+function renderMarkdownChunk(raw: string): string {
+  void locale.value;
+  return md.render(raw);
+}
 
 async function handleClick(event: MouseEvent): Promise<void> {
   const target = event.target as HTMLElement | null;
@@ -95,5 +101,80 @@ async function handleClick(event: MouseEvent): Promise<void> {
 </script>
 
 <template>
-  <div ref="containerRef" v-path-links class="vc-md" v-html="renderedHtml" @click="handleClick" />
+  <div ref="containerRef" v-path-links class="vc-md" @click="handleClick">
+    <template v-for="(block, idx) in blocks" :key="idx">
+      <!-- Standard Markdown prose/code -->
+      <div v-if="block.kind === 'markdown'" v-html="renderMarkdownChunk(block.raw)" />
+
+      <!-- Inline Mermaid Diagram (REQ-12) -->
+      <MermaidCard
+        v-else-if="block.kind === 'mermaid'"
+        :source="block.raw"
+        :incomplete="block.incomplete"
+      />
+
+      <!-- Declarative Chart JSON Block (REQ-12) -->
+      <ChartCard
+        v-else-if="block.kind === 'chart'"
+        :raw-json="block.raw"
+        :incomplete="block.incomplete"
+      />
+
+      <!-- Auto-detected Markdown Table with One-Click Visualize (REQ-12) -->
+      <div v-else-if="block.kind === 'table'" class="my-2">
+        <ChartCard
+          v-if="visualizedBlocks[idx] && block.dataset"
+          :dataset="block.dataset"
+          dismissible
+          @close="visualizedBlocks[idx] = false"
+        />
+        <div v-else class="relative group/viz">
+          <div class="flex justify-end mb-1">
+            <button
+              type="button"
+              class="inline-flex items-center gap-1 px-2 py-0.5 rounded border text-[10.5px] vc-hover cursor-pointer"
+              :style="{
+                borderColor: 'var(--vc-brand-border)',
+                backgroundColor: 'var(--vc-brand-soft)',
+                color: 'var(--vc-brand)',
+              }"
+              @click="visualizedBlocks[idx] = true"
+            >
+              <BarChart3 class="w-3 h-3" />
+              <span>{{ t('viz.visualizeBtn') }}</span>
+            </button>
+          </div>
+          <div v-html="renderMarkdownChunk(block.raw)" />
+        </div>
+      </div>
+
+      <!-- Auto-detected JSON / CSV Data Block with One-Click Visualize (REQ-12) -->
+      <div v-else-if="block.kind === 'data'" class="my-2">
+        <ChartCard
+          v-if="visualizedBlocks[idx] && block.dataset"
+          :dataset="block.dataset"
+          dismissible
+          @close="visualizedBlocks[idx] = false"
+        />
+        <div v-else>
+          <div class="flex justify-end mb-1">
+            <button
+              type="button"
+              class="inline-flex items-center gap-1 px-2 py-0.5 rounded border text-[10.5px] vc-hover cursor-pointer"
+              :style="{
+                borderColor: 'var(--vc-brand-border)',
+                backgroundColor: 'var(--vc-brand-soft)',
+                color: 'var(--vc-brand)',
+              }"
+              @click="visualizedBlocks[idx] = true"
+            >
+              <BarChart3 class="w-3 h-3" />
+              <span>{{ t('viz.visualizeBtn') }}</span>
+            </button>
+          </div>
+          <div v-html="renderMarkdownChunk('```' + block.lang + '\n' + block.raw + '\n```')" />
+        </div>
+      </div>
+    </template>
+  </div>
 </template>
