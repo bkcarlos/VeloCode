@@ -45,6 +45,7 @@ pnpm test
   - 成功授权后自动启用该配置，按账号返回的顺序列出可选模型。只有身份授权时，需再次点击登录授予订阅使用权限。其他账号或工作区请新建配置。
   - 对话、连接测试、上下文摘要和子任务都会使用该配置的额度。额度受套餐和应用限额约束。可在[管理用量](https://chatgpt.com/settings/usage)中查看用量、限额和额外点数授权。请求失败或额度耗尽不会自动改用 API Key。
   - 退出时会尝试撤销远程会话，清除本地令牌，保留账号注册信息供下次登录。删除配置会同时删除本地注册信息。
+  - 如果下载签名公钥或交换令牌时出现 HTTP 403，请在运行 VS Code 扩展的机器上检查 [OpenAI 公钥地址](https://auth.openai.com/.well-known/jwks.json) 是否返回包含 `keys` 的 JSON。若返回拦截页面，请检查 VPN、代理和网络过滤设置，或联系网络管理员。浏览器能登录不代表扩展主机能访问该地址。若提示账号、工作区或地区限制，请按提示确认使用资格。
 - **Gemini OAuth** 默认通过本机 [Google Cloud CLI](https://cloud.google.com/sdk/docs/install) 登录。点击「使用 Google 账号登录并保存」，在浏览器完成授权，回到 VS Code 选择已启用 Generative Language API 的配额和计费项目。列表不可用时可手动输入项目 ID。账号应有该项目的 `serviceusage.services.use` 权限。此模式使用 Gemini API 的项目配额，不使用 Gemini CLI 的登录状态或订阅额度。
 - 登录时扩展在独立临时目录运行 [gcloud auth application-default login](https://docs.cloud.google.com/sdk/gcloud/reference/auth/application-default/login)，请求 Google Cloud 的 `cloud-platform` 权限。凭证保存在 VS Code SecretStorage，临时目录随后清理。无需手动创建或选择 JSON。
 - 未安装 gcloud 时，仍可选择「改用桌面客户端 JSON 登录」，按照 [Gemini API OAuth 指南](https://ai.google.dev/gemini-api/docs/oauth) 创建桌面客户端。该模式使用 JSON 中的项目 ID。

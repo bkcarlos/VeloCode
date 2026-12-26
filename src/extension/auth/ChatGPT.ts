@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { createRemoteJWKSet, jwtVerify } from 'jose';
+import { createRemoteJWKSet, customFetch, jwtVerify } from 'jose';
 import type { Credentials } from './OAuth.js';
 import { oauthDefaults } from '../../shared/oauth.js';
 
@@ -9,7 +9,16 @@ const resource = oauthDefaults['oauth-chatgpt'].baseUrl;
 const dynamicClient = 'dynamic_agent_client';
 const direct = 'chatgpt.tokens.use.direct';
 const requested = `openid profile email offline_access resource.invoke ${direct}`;
-const jwks = createRemoteJWKSet(new URL('/.well-known/jwks.json', issuer));
+const jwks = createRemoteJWKSet(new URL('/.well-known/jwks.json', issuer), {
+  [customFetch]: async (url, options) => {
+    const response = await fetch(url, options);
+    if (response.status === 403) {
+      void response.body?.cancel().catch(() => {});
+      throw forbidden(response, 'signing key download');
+    }
+    return response;
+  },
+});
 
 export interface Registration {
   hostId: string;
@@ -25,6 +34,29 @@ export function hasPlan(account?: Registration): boolean {
 }
 
 export class SessionExpired extends Error {}
+
+// Only pass curated diagnostics through to the webview. An OAuth response or an
+// HTML block page can contain credentials, account details or the user's IP.
+export class ChatGPTAccessDenied extends Error {}
+
+function forbidden(response: Response, operation: string, code?: string): ChatGPTAccessDenied {
+  const headers = response.headers;
+  let reason = 'Check network access to auth.openai.com and your account or workspace permissions.';
+  if (code === 'unsupported_country_region_territory') {
+    reason = 'OpenAI does not support this country or region.';
+  } else if (code === 'subscription_sharing_user_not_eligible') {
+    reason = 'This account or workspace is not eligible for ChatGPT plan usage.';
+  } else if (code === 'access_denied' || code === 'unauthorized_client') {
+    reason = 'Check whether your account or workspace allows this app.';
+  } else if (headers.get('content-type')?.includes('text/html') || headers.get('cf-mitigated') === 'challenge') {
+    reason = 'Check whether a VPN, proxy or network filter is blocking VS Code access to auth.openai.com.';
+  }
+  const requestId = headers.get('x-request-id');
+  const ray = headers.get('cf-ray');
+  const reference = requestId && /^[a-zA-Z0-9_-]{1,80}$/.test(requestId) ? ` Request ID ${requestId}.`
+    : ray && /^[a-f0-9]{16}(?:-[A-Z]{3})?$/i.test(ray) ? ` Cloudflare Ray ID ${ray}.` : '';
+  return new ChatGPTAccessDenied(`ChatGPT ${operation} blocked (HTTP 403). ${reason}${reference}`);
+}
 
 interface TokenResult {
   access_token?: string;
@@ -42,13 +74,16 @@ async function exchange(params: Record<string, string>, signal?: AbortSignal): P
     body: new URLSearchParams({ ...params, resource }),
     signal: signal ?? AbortSignal.timeout(15_000),
   });
-  const data = await response.json().catch(() => ({})) as TokenResult;
+  const data = (await response.json().catch(() => null) ?? {}) as TokenResult;
   if (!response.ok) {
     const code = typeof data.error === 'string' ? data.error : data.error?.code;
     if (params.grant_type === 'refresh_token' &&
         ['invalid_grant', 'invalid_refresh_token', 'token_expired', 'refresh_token_expired',
           'refresh_token_invalidated', 'refresh_token_reused'].includes(code ?? '')) {
       throw new SessionExpired('ChatGPT authorization expired. Sign in again in Settings.');
+    }
+    if (response.status === 403) {
+      throw forbidden(response, params.grant_type === 'refresh_token' ? 'session refresh' : 'token exchange', code);
     }
     throw new Error(`ChatGPT authorization failed (HTTP ${response.status}). Try signing in again.`);
   }
@@ -67,7 +102,8 @@ async function verifyIdentity(idToken: string, clientId: string, nonce?: string)
       throw new Error();
     }
     return { subject: payload.sub, email: typeof payload.email === 'string' ? payload.email : undefined };
-  } catch {
+  } catch (error) {
+    if (error instanceof ChatGPTAccessDenied) throw error;
     throw new Error('Could not verify the ChatGPT identity. Sign in again.');
   }
 }
@@ -94,6 +130,19 @@ export type BrowserGrant = (
 export async function loginChatGPT(
   grant: BrowserGrant, signal: AbortSignal, hostId: string, previous?: Registration,
 ): Promise<Credentials> {
+  // Obtain the keys needed for ID token verification before asking the user
+  // to authorize a registration that the extension host cannot complete.
+  signal.throwIfAborted();
+  if (!jwks.fresh) {
+    try {
+      await jwks.reload();
+    } catch (error) {
+      signal.throwIfAborted();
+      if (error instanceof ChatGPTAccessDenied) throw error;
+      throw new Error('Could not load ChatGPT signing keys. Check VS Code access to auth.openai.com.');
+    }
+    signal.throwIfAborted();
+  }
   const nonce = randomBytes(32).toString('base64url');
   const params: Record<string, string> = {
     client_id: previous?.clientId ?? dynamicClient, ext_agent_host_id: hostId,

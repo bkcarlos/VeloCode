@@ -93,6 +93,7 @@ function mockChatGPT() {
   const flow = {
     scope: planScope, subject: 'demo-account', wrongNonce: false, callbackId: 'oaiapp_demo',
     ttl: 3600, refreshError: '', denied: false, authorizations: [] as URL[], forms: [] as URLSearchParams[],
+    tokenFailure: undefined as Response | undefined,
   };
   openBrowser.mockImplementation(async (uri: string) => {
     const url = new URL(uri);
@@ -115,6 +116,7 @@ function mockChatGPT() {
     expect(url).toBe('https://auth.openai.com/api/accounts/oauth/token');
     expect(form.get('resource')).toBe('https://api.openai.com/v1');
     expect(form.get('client_id')).toBe('oaiapp_demo');
+    if (flow.tokenFailure) return flow.tokenFailure;
     const tokens = { token_type: 'Bearer', access_token: 'plan-access', refresh_token: 'plan-refresh',
       scope: flow.scope, expires_in: flow.ttl };
     if (form.get('grant_type') === 'refresh_token') {
@@ -183,6 +185,57 @@ describe('OAuth profiles', () => {
     expect(requests[1].path).toContain(':streamGenerateContent');
     await manager.signOut(id);
     expect((await manager.testConnection(id)).ok).toBe(false);
+  });
+
+  it('detects blocked signing keys before opening the browser and hides the block page', async () => {
+    const { manager, secrets } = setup();
+    // Expire any cached keys from previous sign-ins without delaying the callback server.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(Date.now() + 3600_000);
+    try {
+      const fetchKeys = vi.fn(async () => new Response('<html>private address</html>', {
+        status: 403, headers: { 'content-type': 'text/html', 'cf-ray': '0123456789abcdef-LHR' },
+      }));
+      vi.stubGlobal('fetch', fetchKeys);
+      await expect(manager.saveProfile(input)).rejects.toThrow(
+        /^ChatGPT signing key download blocked \(HTTP 403\)\. Check whether a VPN.*auth\.openai\.com\. Cloudflare Ray ID 0123456789abcdef-LHR\.$/,
+      );
+      expect(fetchKeys).toHaveBeenCalledTimes(1);
+      expect(openBrowser).not.toHaveBeenCalled();
+      expect(secrets.size).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps the existing profile on a blocked exchange and shows only safe diagnostics', async () => {
+    const { manager, secrets } = setup();
+    const flow = mockChatGPT();
+    const { profiles: [saved] } = await manager.saveProfile(input);
+    const before = [...secrets];
+    flow.tokenFailure = new Response('<html>private block page</html>', {
+      status: 403, headers: { 'content-type': 'text/html', 'x-request-id': 'req_demo' },
+    });
+    await expect(manager.saveProfile({ ...input, id: saved.id })).rejects.toThrow(
+      /^ChatGPT token exchange blocked \(HTTP 403\)\. Check whether a VPN.*auth\.openai\.com\. Request ID req_demo\.$/,
+    );
+    expect(flow.forms).toHaveLength(2);
+    expect([...secrets]).toEqual(before);
+    expect((await manager.resolveActiveProfile())?.apiKey).toBe('plan-access');
+  });
+
+  it('keeps a session on a regional 403 and omits the server message and malformed request ID', async () => {
+    const { manager } = setup();
+    const flow = mockChatGPT();
+    flow.ttl = 10;
+    await manager.saveProfile(input);
+    flow.tokenFailure = Response.json({
+      error: { code: 'unsupported_country_region_territory', message: 'private details' },
+    }, { status: 403, headers: { 'x-request-id': 'invalid id' } });
+    await expect(manager.resolveActiveProfile()).rejects.toThrow(
+      /^ChatGPT session refresh blocked \(HTTP 403\)\. OpenAI does not support this country or region\.$/,
+    );
+    expect((await manager.listPublicProfiles())[0].signedIn).toBe(true);
   });
 
   it('registers a local client, lists authorized models and uses the public Responses route with Pi', async () => {

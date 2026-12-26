@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { createServer } from 'node:http';
 import * as vscode from 'vscode';
-import { loginChatGPT, renewChatGPT, SessionExpired, type BrowserGrant, type Registration } from './ChatGPT.js';
+import { ChatGPTAccessDenied, loginChatGPT, renewChatGPT, SessionExpired, type BrowserGrant, type Registration } from './ChatGPT.js';
 import { authorizeGoogleCloud, chooseQuotaProject } from './GoogleCloud.js';
 import type { OAuthProtocol } from '../../shared/oauth.js';
 
@@ -162,7 +162,7 @@ export async function refreshCredentials(protocol: OAuthProtocol, old: Credentia
     }
     return await renewChatGPT(old);
   } catch (error) {
-    if (error instanceof SessionExpired) throw error;
+    if (error instanceof SessionExpired || error instanceof ChatGPTAccessDenied) throw error;
     throw new Error('OAuth refresh failed. Check your connection or sign in again in Settings.');
   }
 }
