@@ -1781,14 +1781,12 @@ async function handleSlashCommand(cmd: string, arg?: string): Promise<void> {
             </span>
           </div>
 
-          <!-- Multi-file Inline Diff Review Card (Hunk-level Accept / Reject, REQ-06) -->
+          <!-- Per-file diff previews -->
           <DiffReviewCard
             v-if="msg.fileChanges && msg.fileChanges.length > 0"
             :changes="msg.fileChanges"
-            :checkpoint-uuid="msg.checkpointUuid"
             @open-diff="handleOpenDiff"
             @ask="handleAskAboutDiff"
-            @error="showError"
           />
 
           <!-- Subtle Completed Turn Footer & Copy Action -->

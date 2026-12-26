@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue';
-import { Check, ChevronsUp, ChevronsDown, MessageSquarePlus, RotateCcw, X } from 'lucide-vue-next';
+import { ChevronsUp, ChevronsDown, MessageSquarePlus } from 'lucide-vue-next';
 import type { DiffOp } from '@shared/diff';
-import type { DiffHunkView, DiffReviewAction, FileDiffDetail } from '@shared/types';
+import type { DiffHunkView, FileDiffDetail } from '@shared/types';
 import { useI18n } from '../i18n';
 import { highlightLine, languageFromPath } from '../utils/highlight';
 
@@ -11,11 +11,10 @@ const { t } = useI18n();
 const props = defineProps<{
   detail: FileDiffDetail;
   viewMode: 'unified' | 'split';
-  busy?: boolean;
 }>();
 
 const emit = defineEmits<{
-  review: [action: DiffReviewAction, hunkIds?: number[]];
+  overflow: [overflowing: boolean];
   ask: [selectedText: string];
 }>();
 
@@ -40,8 +39,6 @@ watch(
     askPos.value = null;
   },
 );
-
-const readOnly = computed(() => props.detail.reviewStatus === 'outdated' || Boolean(props.busy));
 
 interface LineCell {
   no?: number;
@@ -222,14 +219,19 @@ const rowsInfo = computed(() => {
 // The parent is the vertical scroller in both inline and fullscreen review.
 let detachScroll: (() => void) | undefined;
 onMounted(() => {
-  const parent = containerRef.value?.parentElement;
-  if (!parent) return;
+  const content = containerRef.value;
+  const parent = content?.parentElement;
+  if (!content || !parent) return;
   const sync = () => {
     scrollTop.value = parent.scrollTop;
     viewport.value = parent.clientHeight;
   };
-  const resize = new ResizeObserver(sync);
+  const resize = new ResizeObserver(() => {
+    sync();
+    emit('overflow', parent.scrollHeight > parent.clientHeight);
+  });
   resize.observe(parent);
+  resize.observe(content);
   parent.addEventListener('scroll', sync, { passive: true });
   sync();
   detachScroll = () => {
@@ -269,12 +271,6 @@ function lineBg(kind: string, state?: DiffHunkView['state']): string {
 
 function signFor(kind: string): string {
   return kind === 'add' ? '+' : kind === 'del' ? '-' : ' ';
-}
-
-function hunkStateLabel(state: DiffHunkView['state']): string {
-  if (state === 'accepted') return t('diff.hunkAccepted');
-  if (state === 'rejected') return t('diff.hunkRejected');
-  return t('diff.hunkPending');
 }
 
 function onMouseUp(): void {
@@ -328,7 +324,7 @@ function askAboutSelection(): void {
         <span>{{ t('diff.expandLines', { count: Math.min(10, row.remaining), total: row.remaining }) }}</span>
       </button>
 
-      <!-- Hunk header with Accept / Reject -->
+      <!-- Hunk header -->
       <div
         v-else-if="row.type === 'header'"
         class="flex items-center justify-between gap-2 px-2 py-0.5 select-none border-y"
@@ -343,47 +339,6 @@ function askAboutSelection(): void {
         <span class="truncate">
           @@ -{{ row.hunk.oldStart }},{{ row.hunk.oldLines }} +{{ row.hunk.newStart }},{{ row.hunk.newLines }} @@
         </span>
-        <div class="flex items-center gap-1 shrink-0 font-sans">
-          <span
-            class="px-1 rounded text-[9.5px]"
-            :style="{
-              color:
-                row.hunk.state === 'accepted'
-                  ? 'var(--vc-success)'
-                  : row.hunk.state === 'rejected'
-                    ? 'var(--vc-fg-muted)'
-                    : 'var(--vc-brand)',
-            }"
-          >
-            {{ hunkStateLabel(row.hunk.state) }}
-          </span>
-          <button
-            v-if="row.hunk.state !== 'accepted'"
-            type="button"
-            class="inline-flex items-center gap-0.5 px-1 py-px rounded text-[10px] cursor-pointer vc-hover disabled:opacity-40 disabled:cursor-not-allowed"
-            :style="{ color: 'var(--vc-success)' }"
-            :disabled="readOnly"
-            :title="row.hunk.state === 'rejected' ? t('diff.reapplyHunk') : t('diff.acceptHunk')"
-            data-testid="diff-hunk-accept"
-            @click="emit('review', 'accept', [row.hunk.id])"
-          >
-            <component :is="row.hunk.state === 'rejected' ? RotateCcw : Check" class="w-3 h-3" />
-            <span>{{ row.hunk.state === 'rejected' ? t('diff.reapply') : t('diff.accept') }}</span>
-          </button>
-          <button
-            v-if="row.hunk.state !== 'rejected'"
-            type="button"
-            class="inline-flex items-center gap-0.5 px-1 py-px rounded text-[10px] cursor-pointer vc-hover disabled:opacity-40 disabled:cursor-not-allowed"
-            :style="{ color: 'var(--vc-danger)' }"
-            :disabled="readOnly"
-            :title="t('diff.rejectHunk')"
-            data-testid="diff-hunk-reject"
-            @click="emit('review', 'reject', [row.hunk.id])"
-          >
-            <X class="w-3 h-3" />
-            <span>{{ t('diff.reject') }}</span>
-          </button>
-        </div>
       </div>
 
       <!-- Unified line -->
