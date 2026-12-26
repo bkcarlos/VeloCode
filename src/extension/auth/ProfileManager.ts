@@ -11,7 +11,7 @@ import {
   normalizeGoogleGeminiEndpoint,
   normalizeModelsListUrl,
 } from '../utils/urlNormalize.js';
-import { runWithDirectFetch, simpleHttpRequest } from '../utils/httpClient.js';
+import { fetchChatGPTModels, runWithDirectFetch, simpleHttpRequest } from '../utils/httpClient.js';
 import { buildPiModel, modelFetchScope, modelStreamOptions } from '../agent/PiModel.js';
 import { isOAuth, oauthDefaults, type OAuthProtocol } from '../../shared/oauth.js';
 import { admissionError } from '../agent/ChatGPTResponses.js';
@@ -407,7 +407,9 @@ export class ProfileManager {
           ? { authorization: `Bearer ${resolved.apiKey}` }
           : { 'x-api-key': resolved.apiKey };
 
-      let response = await requestWithHeaders(primaryAuth);
+      let response = protocol === 'oauth-chatgpt'
+        ? await fetchChatGPTModels(resolved.apiKey, timeoutMs)
+        : await requestWithHeaders(primaryAuth);
 
       // Fallback for third-party gateways that require the alternate auth header
       if (!isOAuth(protocol) && (response.status === 401 || response.status === 403)) {
@@ -471,14 +473,14 @@ export class ProfileManager {
         error instanceof Error ? error.message : String(error);
       const proxySupport = vscode.workspace?.getConfiguration?.('http')?.get<string>('proxySupport');
       const hint =
-        msg.includes('while connecting to ') && proxySupport === 'override'
+        protocol !== 'oauth-chatgpt' && msg.includes('while connecting to ') && proxySupport === 'override'
           ? ' (Detected VS Code http.proxySupport="override" blocking socket creation; set http.proxySupport to "off" in VS Code Settings and reload the window.)'
           : '';
       this.logger?.error(`fetchModels error for ${url}`, msg);
       return {
         ok: false,
         models: this.getStoredProfiles().find(p => p.id === id)?.availableModels ?? [],
-        message: `Failed to fetch models: ${msg}${hint}`,
+        message: `${msg}${hint}`,
         profiles: await this.listPublicProfiles(),
         activeProfileId: this.getActiveProfileId(),
       };

@@ -45,8 +45,7 @@ function getHostname(rawUrl: string): string {
 }
 
 /**
- * Maps a VeloCode ModelProfile into a Pi AI Model calling the configured upstream directly
- * over VeloCode's scoped Direct-TLS transport (`directFetch`).
+ * Maps a VeloCode ModelProfile into a Pi AI Model using the scoped SDK transport.
  */
 export function buildPiModel(profile: ModelProfile): Model<Api> {
   const host = getHostname(profile.baseUrl);

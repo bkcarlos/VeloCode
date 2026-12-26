@@ -15,7 +15,7 @@ VeloCode 采用三层隔离架构：
    - `src/extension/agent/tools.ts` 提供进程内编码工具链（`Read` / `Write` / `Edit` / `Glob` / `Grep` / `Bash`）。
    - `@mariozechner/pi-ai` 原生直连 `anthropic-messages`、`openai-completions`、`openai-responses`、`google-generative-ai`。模型请求无需本地代理。仅 OAuth 登录期间临时监听回环地址以接收浏览器回调。
    - ChatGPT 订阅模式通过 Sign in with ChatGPT 动态注册客户端，校验 OIDC 签名、身份及订阅授权。每个配置的令牌和注册信息独立保存在 SecretStorage，跨窗口串行刷新。模型来自公开的 `/v1/models`，推理使用 `/v1/responses`，本地工具按命名空间分组，流收到 `response.completed` 后才视为成功。
-   - `httpClient.ts` 中的 `directFetch`（`DirectTlsAgent` + `AsyncLocalStorage` 作用域隔离）让 Pi Agent 请求绕开 VS Code Extension Host 被劫持的 `globalThis.fetch`（不影响同一进程内的其他插件），并自动处理第三方网关 `x-api-key` ↔ `Bearer` 鉴权回退。
+   - `httpClient.ts` 通过 `AsyncLocalStorage` 隔离 Pi Agent 请求。ChatGPT 订阅模式的模型列表和流式推理使用与登录相同的扩展宿主 `fetch`，遵循 VS Code 代理设置，限定请求路径并禁止重定向。其他渠道的模型请求继续使用 Direct-TLS，保留第三方网关的鉴权回退逻辑。
 
 ## 2. 目录结构
 

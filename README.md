@@ -2,7 +2,7 @@
 
 轻量级 VS Code AI 编程插件，基于 **Pi Agent SDK**（`@mariozechner/pi-agent-core` + `@mariozechner/pi-ai`）构建，主打：
 - **原生多协议 & 零转译**：原生直连 Anthropic `/v1/messages`、OpenAI `/v1/chat/completions`、OpenAI `/v1/responses` 与 Google Gemini `/v1beta`，支持多套配置一键切换、保存后自动拉取模型列表、以及**会话中途跨 Provider / 跨模型无缝切换**。
-- **凭证安全与零代理 Direct-TLS 直连**：API Key 和 OAuth 凭证统一存入 VS Code `SecretStorage`；通过 `AsyncLocalStorage` 作用域隔离的 `directFetch`（`DirectTlsAgent`）直连上游接口，**无需启动本地代理端口**，彻底规避 macOS TUN / 代理环境下 VS Code Extension Host `fetch` 卡死问题，并自动完成 `x-api-key` ↔ `Bearer` 鉴权回退。
+- **凭证与网络连接**：API Key 和 OAuth 凭证统一存入 VS Code `SecretStorage`。ChatGPT 订阅模式下，登录、模型列表和聊天请求都使用 VS Code 扩展宿主的网络设置。其他渠道的模型请求使用 Direct-TLS 直连。
 - **进程内轻量编码工具链**：零外部二进制依赖，内置 `Read`、`Write`、`Edit`、`Glob`、`Grep`、`Bash`（支持流式输出与超时/中断控制），单轮系统提示词极简轻快，无后台隐藏消耗请求。
 - **编程式零打扰免弹窗审批**：通过 Pi Agent `beforeToolCall` Hook 接管权限逻辑——工作区常规读写与命令静默放行，破坏性命令硬拦截，敏感文件与高危命令在侧边栏内联卡片确认。
 - **原生 Diff 审阅、会话分支与一键回滚**：通过 `afterToolCall` + `SnapshotManager` 配合 `velocode-snapshot:` 虚拟文档与 `vscode.diff` 提供零 Git 污染的整文件对比、单文件回退与整轮回滚；支持项目级会话恢复（Resume）与分支（Fork）。
@@ -46,6 +46,7 @@ pnpm test
   - 对话、连接测试、上下文摘要和子任务都会使用该配置的额度。额度受套餐和应用限额约束。可在[管理用量](https://chatgpt.com/settings/usage)中查看用量、限额和额外点数授权。请求失败或额度耗尽不会自动改用 API Key。
   - 退出时会尝试撤销远程会话，清除本地令牌，保留账号注册信息供下次登录。删除配置会同时删除本地注册信息。
   - 如果下载签名公钥或交换令牌时出现 HTTP 403，请在运行 VS Code 扩展的机器上检查 [OpenAI 公钥地址](https://auth.openai.com/.well-known/jwks.json) 是否返回包含 `keys` 的 JSON。若返回拦截页面，请检查 VPN、代理和网络过滤设置，或联系网络管理员。浏览器能登录不代表扩展主机能访问该地址。若提示账号、工作区或地区限制，请按提示确认使用资格。
+  - 若登录成功但模型列表超时，请检查扩展宿主能否访问 `api.openai.com`。需要使用系统代理时，请确认 VS Code 的 `http.proxySupport` 已启用。重新加载窗口后，点击已保存配置旁的「拉取可用模型列表」即可重试。
 - **Gemini OAuth** 默认通过本机 [Google Cloud CLI](https://cloud.google.com/sdk/docs/install) 登录。点击「使用 Google 账号登录并保存」，在浏览器完成授权，回到 VS Code 选择已启用 Generative Language API 的配额和计费项目。列表不可用时可手动输入项目 ID。账号应有该项目的 `serviceusage.services.use` 权限。此模式使用 Gemini API 的项目配额，不使用 Gemini CLI 的登录状态或订阅额度。
 - 登录时扩展在独立临时目录运行 [gcloud auth application-default login](https://docs.cloud.google.com/sdk/gcloud/reference/auth/application-default/login)，请求 Google Cloud 的 `cloud-platform` 权限。凭证保存在 VS Code SecretStorage，临时目录随后清理。无需手动创建或选择 JSON。
 - 未安装 gcloud 时，仍可选择「改用桌面客户端 JSON 登录」，按照 [Gemini API OAuth 指南](https://ai.google.dev/gemini-api/docs/oauth) 创建桌面客户端。该模式使用 JSON 中的项目 ID。

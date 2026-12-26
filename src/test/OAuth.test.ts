@@ -9,11 +9,11 @@ import { Readable } from 'node:stream';
 import type { ClientRequestArgs } from 'node:http';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ProfileManager } from '../extension/auth/ProfileManager.js';
-import { directFetch, uninstallScopedDirectFetch } from '../extension/utils/httpClient.js';
+import { directFetch, fetchChatGPTModels, runWithDirectFetch, uninstallScopedDirectFetch } from '../extension/utils/httpClient.js';
 import { refreshCredentials, signIn } from '../extension/auth/OAuth.js';
 
-const { openBrowser, welcome, requests, bodies } = vi.hoisted(() => ({
-  openBrowser: vi.fn(), welcome: vi.fn(), bodies: [] as string[], requests: [] as ClientRequestArgs[],
+const { openBrowser, welcome, requests } = vi.hoisted(() => ({
+  openBrowser: vi.fn(), welcome: vi.fn(), requests: [] as ClientRequestArgs[],
 }));
 
 vi.mock('vscode', () => ({
@@ -31,7 +31,7 @@ vi.mock('vscode', () => ({
   })) } },
 }));
 
-// Keep Pi and the extension's transport running, intercept only the final outbound socket request.
+// Gemini still uses the direct socket transport.
 vi.mock('node:http', async (importOriginal) => ({
   ...await importOriginal<typeof import('node:http')>(),
   ClientRequest: class extends EventEmitter {
@@ -39,20 +39,12 @@ vi.mock('node:http', async (importOriginal) => ({
       super();
       requests.push(opts);
     }
-    write(body: Buffer) { bodies.push(body.toString()); }
+    write() {}
     destroy() {}
     end() {
       const payload = this.opts.method === 'GET'
-        ? this.opts.hostname === 'api.openai.com'
-          ? JSON.stringify({ models: [
-              { visibility: 'list', slug: 'z-model', display_name: 'Preferred' },
-              { visibility: 'hide', slug: 'internal' },
-              { visibility: 'list', slug: 'a-model' },
-            ] })
-          : '{"models":[{"name":"models/gemini-test"}]}'
-        : this.opts.hostname === 'api.openai.com'
-          ? 'data: {"type":"response.completed","response":{"status":"completed","output":[]}}\n\n'
-          : 'data: {"candidates":[{"content":{"parts":[{"text":"OK"}],"role":"model"},"finishReason":"STOP"}]}\n\n';
+        ? '{"models":[{"name":"models/gemini-test"}]}'
+        : 'data: {"candidates":[{"content":{"parts":[{"text":"OK"}],"role":"model"},"finishReason":"STOP"}]}\n\n';
       const stream = Readable.from([Buffer.from(payload)]);
       this.respond(Object.assign(stream, { statusCode: 200, headers: { 'content-type': 'text/event-stream' } }));
     }
@@ -94,6 +86,7 @@ function mockChatGPT() {
     scope: planScope, subject: 'demo-account', wrongNonce: false, callbackId: 'oaiapp_demo',
     ttl: 3600, refreshError: '', denied: false, authorizations: [] as URL[], forms: [] as URLSearchParams[],
     tokenFailure: undefined as Response | undefined,
+    api: [] as { url: string; init: RequestInit }[],
   };
   openBrowser.mockImplementation(async (uri: string) => {
     const url = new URL(uri);
@@ -107,6 +100,17 @@ function mockChatGPT() {
     return true;
   });
   vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    if (url.startsWith('https://api.openai.com/')) {
+      flow.api.push({ url, init });
+      if (url.endsWith('/models')) return Response.json({ models: [
+        { visibility: 'list', slug: 'z-model', display_name: 'Preferred' },
+        { visibility: 'hide', slug: 'internal' },
+        { visibility: 'list', slug: 'a-model' },
+      ] });
+      return new Response('data: {"type":"response.completed","response":{"status":"completed","output":[]}}\n\n', {
+        headers: { 'content-type': 'text/event-stream' },
+      });
+    }
     if (url === 'https://auth.openai.com/.well-known/jwks.json') {
       return Response.json({ keys: [await exportJWK((await keys).publicKey)] });
     }
@@ -141,7 +145,6 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.resetAllMocks();
   requests.length = 0;
-  bodies.length = 0;
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
@@ -238,7 +241,7 @@ describe('OAuth profiles', () => {
     expect((await manager.listPublicProfiles())[0].signedIn).toBe(true);
   });
 
-  it('registers a local client, lists authorized models and uses the public Responses route with Pi', async () => {
+  it('uses the same host fetch for sign-in, the model list and Pi Responses without direct sockets', async () => {
     const { manager, state } = setup();
     const flow = mockChatGPT();
     const saved = await manager.saveProfile(input);
@@ -259,16 +262,52 @@ describe('OAuth profiles', () => {
     expect(catalog.profiles[0].modelId).toBe('z-model');
     const result = await manager.testConnection(profile.id);
     expect(result.ok, result.message).toBe(true);
-    expect(requests.map(r => r.path)).toEqual(['/v1/models', '/v1/responses']);
-    for (const req of requests) {
-      expect(req.hostname).toBe('api.openai.com');
-      expect(req.headers).toMatchObject({ authorization: 'Bearer plan-access' });
-      expect(req.headers).not.toHaveProperty('chatgpt-account-id');
+    expect(requests).toHaveLength(0);
+    expect(flow.api.map(({ url, init }) => [url, init.method])).toEqual([
+      ['https://api.openai.com/v1/models', 'GET'],
+      ['https://api.openai.com/v1/responses', 'POST'],
+    ]);
+    for (const { init } of flow.api) {
+      expect(init.redirect).toBe('error');
+      expect(init.headers).toMatchObject({ authorization: 'Bearer plan-access' });
+      expect(init.headers).not.toHaveProperty('chatgpt-account-id');
+      expect(init.signal).toBeInstanceOf(AbortSignal);
     }
-    const body = JSON.parse(bodies[0]);
+    const body = JSON.parse(await new Response(flow.api[1].init.body).text());
     expect(body).toMatchObject({ stream: true, store: false, model: 'z-model' });
     expect(body).not.toHaveProperty('max_output_tokens');
     expect(body.input).toBeInstanceOf(Array);
+  });
+
+  it('times out while reading the model list and never falls back to a direct socket', async () => {
+    vi.stubGlobal('fetch', async (_url: string, { signal }: RequestInit) => new Response(new ReadableStream({
+      start(controller) {
+        signal!.addEventListener('abort', () => controller.error(signal!.reason));
+      },
+    })));
+    await expect(fetchChatGPTModels('plan-access', 20)).rejects.toThrow(/timed out.*proxy settings/);
+    expect(requests).toHaveLength(0);
+  });
+
+  it('keeps cancellation wired after ChatGPT response headers and strips SDK billing overrides', async () => {
+    const abort = new AbortController();
+    let hostSignal: AbortSignal | undefined;
+    vi.stubGlobal('fetch', async (_url: string, init: RequestInit) => {
+      hostSignal = init.signal!;
+      expect(init.headers).not.toHaveProperty('openai-project');
+      expect(init.headers).not.toHaveProperty('openai-organization');
+      return new Response('data: {"type":"response.completed"}\n\n');
+    });
+    const response = await runWithDirectFetch({ oauth: 'oauth-chatgpt', planAccessToken: 'plan' },
+      () => fetch('https://api.openai.com/v1/responses', {
+        method: 'POST', signal: abort.signal, headers: {
+          authorization: 'Bearer plan', 'OpenAI-Project': 'other', 'OpenAI-Organization': 'other',
+        },
+      }));
+    expect(hostSignal?.aborted).toBe(false);
+    abort.abort();
+    expect(hostSignal?.aborted).toBe(true);
+    await response.body?.cancel();
   });
 
   it('rotates once across multiple windows, revokes on signout and retains the same registration', async () => {

@@ -354,6 +354,52 @@ export interface DirectFetchScopeOptions {
 const directFetchStorage = new AsyncLocalStorage<DirectFetchScopeOptions>();
 let originalGlobalFetch: typeof globalThis.fetch | null = null;
 
+// Use the same proxy-aware VS Code fetch as sign-in. Calling the scoped wrapper
+// here would route Pi requests back into directFetch.
+function chatGPTFetch(path: '/models' | '/responses', init: RequestInit): Promise<Response> {
+  const hostFetch = originalGlobalFetch ?? globalThis.fetch;
+  return hostFetch(oauthDefaults['oauth-chatgpt'].baseUrl + path, { ...init, redirect: 'error' });
+}
+
+export async function fetchChatGPTModels(accessToken: string, timeoutMs: number): Promise<SimpleHttpResponse> {
+  const signal = AbortSignal.timeout(timeoutMs);
+  try {
+    const response = await chatGPTFetch('/models', {
+      method: 'GET', signal,
+      headers: { accept: 'application/json', authorization: `Bearer ${accessToken}` },
+    });
+    return {
+      status: response.status,
+      statusText: response.statusText,
+      headers: { 'x-request-id': response.headers.get('x-request-id') ?? undefined },
+      bodyText: await response.text(),
+    };
+  } catch (error) {
+    if (signal.aborted) {
+      throw new Error(`ChatGPT model list timed out after ${timeoutMs / 1000}s. Check VS Code proxy settings for api.openai.com.`);
+    }
+    throw error;
+  }
+}
+
+async function fetchChatGPTStream(init: RequestInit, timeoutMs: number): Promise<Response> {
+  // Limit time to response headers without cutting off a long-running SSE stream.
+  const timeout = new AbortController();
+  const timer = setTimeout(() => timeout.abort(new Error('ChatGPT connection timed out.')), timeoutMs);
+  const signal = init.signal ? AbortSignal.any([init.signal, timeout.signal]) : timeout.signal;
+  try {
+    const response = await chatGPTFetch('/responses', { ...init, signal });
+    if (!response.ok) {
+      const requestId = response.headers.get('x-request-id') ?? undefined;
+      const message = admissionError(await response.text(), response.status, requestId);
+      return Response.json({ error: { message } }, { status: response.status });
+    }
+    return checkedPlanResponse(response);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 function flattenHeaders(raw?: RequestInit['headers']): Record<string, string> {
   const out: Record<string, string> = {};
   if (!raw) {
@@ -448,9 +494,8 @@ function toFetchResponse(res: DirectStreamResponse): Response {
 }
 
 /**
- * WHATWG `fetch`-compatible client backed by `openDirectHttpStream` (`DirectTlsAgent` / `DirectTcpAgent`).
- * Completely bypasses VS Code Extension Host's monkey-patched `globalThis.fetch` so streaming LLM calls
- * connect directly and never stall on macOS TUN / proxy environments.
+ * Scoped SDK transport. ChatGPT plan requests follow VS Code's network settings.
+ * Other providers use the direct socket transport.
  */
 export async function directFetch(
   input: string | URL | Request,
@@ -514,6 +559,9 @@ export async function directFetch(
       : await normalizeFetchBody(rawBody);
 
   const timeoutMs = scope?.connectTimeoutMs ?? 45_000;
+  if (scope?.oauth === 'oauth-chatgpt') {
+    return fetchChatGPTStream({ method: effectiveMethod, headers, body: bodyBuf, signal }, timeoutMs);
+  }
   scope?.logger?.info(`[http] DirectFetch ${effectiveMethod} ${url}`);
 
   let streamRes = await openDirectHttpStream(url, {
@@ -557,18 +605,12 @@ export async function directFetch(
     const message = retryAfter ? `${reason} Retry-After: ${retryAfter}` : reason;
     return Response.json({ error: { message } }, { status: 429 });
   }
-  if (scope?.oauth !== 'oauth-chatgpt') return response;
-  if (!response.ok) {
-    const requestId = response.headers.get('x-request-id') ?? undefined;
-    const message = admissionError(await response.text(), response.status, requestId);
-    return Response.json({ error: { message } }, { status: response.status });
-  }
-  return checkedPlanResponse(response);
+  return response;
 }
 
 /**
  * Installs a lightweight AsyncLocalStorage-scoped wrapper around `globalThis.fetch`.
- * Requests made inside `runWithDirectFetch(...)` use `directFetch` (`DirectTlsAgent`),
+ * Requests made inside `runWithDirectFetch(...)` use the scoped SDK transport,
  * while all other calls in the Extension Host pass straight through to the original `fetch`.
  */
 export function installScopedDirectFetch(): void {
