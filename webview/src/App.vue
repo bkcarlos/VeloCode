@@ -54,6 +54,8 @@ import type {
 import { onExtensionEvent, rpc } from './bridge/vscodeApi';
 import { inferSupportsVision } from '@shared/images';
 import { attachmentSrc, type LightboxImage } from './utils/images';
+import { buildPromptNavItems, findActivePrompt } from '@shared/promptNav';
+import PromptNavDots from './components/PromptNavDots.vue';
 import ImageLightbox from './components/ImageLightbox.vue';
 import { useI18n } from './i18n';
 import Composer from './components/Composer.vue';
@@ -293,7 +295,62 @@ function onScroll(): void {
   if (!el) return;
   const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
   showScrollToBottom.value = distanceFromBottom > 140;
+  // REQ-11: reveal the dot navigator while scrolling and sync the active turn
+  isScrolling.value = true;
+  if (scrollIdleTimer) clearTimeout(scrollIdleTimer);
+  scrollIdleTimer = setTimeout(() => (isScrolling.value = false), 900);
+  scheduleActivePromptSync();
 }
+
+// ---------------------------------------------------------------------------
+// REQ-11: prompt navigation dots
+// ---------------------------------------------------------------------------
+const isScrolling = ref(false);
+let scrollIdleTimer: ReturnType<typeof setTimeout> | null = null;
+const activePromptId = ref<string | null>(null);
+let promptSyncRaf: number | null = null;
+
+const promptNavItems = computed(() => buildPromptNavItems(activeSession.value.messages));
+const longConversation = computed(() => activeSession.value.messages.length > 50);
+
+function syncActivePrompt(): void {
+  promptSyncRaf = null;
+  const container = scrollContainerRef.value;
+  if (!container) return;
+  const cTop = container.getBoundingClientRect().top;
+  const nodes = container.querySelectorAll<HTMLElement>('[data-user-msg]');
+  const positions = Array.from(nodes).map((n) => ({
+    id: n.dataset.userMsg!,
+    top: n.getBoundingClientRect().top - cTop,
+  }));
+  // At the very bottom, the latest prompt is active even if it is below the anchor
+  const atBottom = container.scrollHeight - container.scrollTop - container.clientHeight < 4;
+  activePromptId.value = atBottom && positions.length > 0
+    ? findActivePrompt(positions, container.clientHeight * 0.6)
+    : findActivePrompt(positions, 48);
+}
+
+function scheduleActivePromptSync(): void {
+  if (promptSyncRaf === null) promptSyncRaf = requestAnimationFrame(syncActivePrompt);
+}
+
+function jumpToPrompt(id: string): void {
+  const container = scrollContainerRef.value;
+  const el = container?.querySelector<HTMLElement>(`[data-user-msg="${id}"]`);
+  if (!container || !el) return;
+  const top = el.getBoundingClientRect().top - container.getBoundingClientRect().top + container.scrollTop - 8;
+  container.scrollTo({ top, behavior: 'smooth' });
+  activePromptId.value = id;
+}
+
+function jumpToTop(): void {
+  scrollContainerRef.value?.scrollTo({ top: 0, behavior: 'smooth' });
+}
+
+watch(
+  () => promptNavItems.value.length,
+  () => void nextTick(scheduleActivePromptSync),
+);
 
 function scrollToBottomIfNear(force = false): void {
   void nextTick(() => {
@@ -1247,6 +1304,7 @@ async function handleSlashCommand(cmd: string, arg?: string): Promise<void> {
       <main
         ref="scrollContainerRef"
         class="flex-1 overflow-y-auto px-3.5 py-4 space-y-5"
+        :class="{ 'pr-6': promptNavItems.length > 2 }"
         @scroll="onScroll"
       >
       <!-- Loaded Memory Indicator (REQ-13) -->
@@ -1330,7 +1388,7 @@ async function handleSlashCommand(cmd: string, arg?: string): Promise<void> {
       <!-- Messages Feed -->
       <template v-for="msg in activeSession.messages" :key="msg.id">
         <!-- User Turn -->
-        <div v-if="msg.role === 'user'" class="group">
+        <div v-if="msg.role === 'user'" class="group" :class="{ 'vc-cv': longConversation }" :data-user-msg="msg.id">
           <div
             class="rounded-xl px-3.5 py-2.5 text-[13px] border relative"
             :style="{
@@ -1398,6 +1456,7 @@ async function handleSlashCommand(cmd: string, arg?: string): Promise<void> {
         <div
           v-else-if="msg.role === 'system'"
           class="rounded-lg border px-3 py-2 text-xs space-y-1.5"
+          :class="{ 'vc-cv': longConversation }"
           :style="{
             borderColor: 'var(--vc-border)',
             backgroundColor: 'var(--vc-bg-subtle)',
@@ -1444,7 +1503,7 @@ async function handleSlashCommand(cmd: string, arg?: string): Promise<void> {
         </div>
 
         <!-- Assistant Turn (Interleaved Chronological Timeline) -->
-        <div v-else class="group/assistant space-y-2.5">
+        <div v-else class="group/assistant space-y-2.5" :class="{ 'vc-cv': longConversation && !msg.isStreaming }">
           <!-- Dynamic Task Checklist (TodoWrite / UpdatePlan) -->
           <TaskChecklist
             v-if="msg.plan && msg.plan.items.length > 0"
@@ -1706,6 +1765,16 @@ async function handleSlashCommand(cmd: string, arg?: string): Promise<void> {
         </div>
       </template>
       </main>
+
+      <!-- Prompt Navigation Dots (REQ-11) -->
+      <PromptNavDots
+        :items="promptNavItems"
+        :active-id="activePromptId"
+        :scrolling="isScrolling"
+        @jump="jumpToPrompt"
+        @top="jumpToTop"
+        @latest="scrollToBottomIfNear(true)"
+      />
 
       <!-- Floating Jump-to-Bottom Button -->
       <div

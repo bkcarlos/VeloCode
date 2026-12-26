@@ -278,6 +278,10 @@ export const en = {
   'codeRef.changed': 'Original location has changed since this was sent — showing the code as sent.',
   'codeRef.missing': 'Original file no longer exists — showing the code as sent.',
   'read.wholeFile': 'whole file',
+  'promptNav.turn': 'Prompt #{index}',
+  'promptNav.jumpTo': 'Jump to prompt #{index}',
+  'promptNav.top': 'Back to top',
+  'promptNav.latest': 'Jump to latest',
 
   // Images (REQ-10)
   'composer.attachImage': 'Attach images (or paste / drop screenshots)',

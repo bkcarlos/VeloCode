@@ -280,6 +280,10 @@ export const zhCN: Record<MessageKey, string> = {
   'codeRef.changed': '原位置已变更 —— 当前显示的是发送时的代码快照。',
   'codeRef.missing': '原文件已不存在 —— 当前显示的是发送时的代码快照。',
   'read.wholeFile': '全文',
+  'promptNav.turn': '第 {index} 轮输入',
+  'promptNav.jumpTo': '跳转到第 {index} 轮输入',
+  'promptNav.top': '回到顶部',
+  'promptNav.latest': '跳到最新',
 
   // Images (REQ-10)
   'composer.attachImage': '添加图片（也可直接粘贴 / 拖拽截图）',
