@@ -279,6 +279,11 @@ export const zhCN: Record<MessageKey, string> = {
   'codeRef.toggleTitle': '点击展开 / 收起引用的代码',
   'codeRef.changed': '原位置已变更 —— 当前显示的是发送时的代码快照。',
   'codeRef.missing': '原文件已不存在 —— 当前显示的是发送时的代码快照。',
+  'read.wholeFile': '全文',
+  'read.raw': '原文',
+  'read.rendered': '渲染',
+  'read.truncated': '已截断',
+  'read.truncatedTitle': '内容在发送给模型前被截断（预览展示的正是模型看到的内容）。',
 
   // Background commands (REQ-04)
   'bg.summary': '后台任务：运行中 {running} / 共 {total}',

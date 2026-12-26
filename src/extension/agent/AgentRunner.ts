@@ -21,6 +21,7 @@ import type {
   PendingApproval,
   PendingSteer,
   ProtocolType,
+  ReadMeta,
   ReasoningEffort,
   TaskPlanState,
   ThinkingDisplayMode,
@@ -332,6 +333,20 @@ function extractResultText(result: unknown): string {
 function summarizeToolResult(result: unknown): string {
   const text = extractResultText(result);
   return text.length > 800 ? `${text.slice(0, 800)}\n... [truncated]` : text;
+}
+
+/** REQ-09: exact Read range + content (no 800-char preview truncation) for hover previews. */
+function extractReadMeta(result: unknown): ReadMeta | undefined {
+  const details = asRecord(asRecord(result).details);
+  if (typeof details.filePath !== 'string' || typeof details.startLine !== 'number') return undefined;
+  return {
+    filePath: details.filePath,
+    startLine: details.startLine,
+    endLine: typeof details.endLine === 'number' ? details.endLine : details.startLine,
+    totalLines: typeof details.totalLines === 'number' ? details.totalLines : 0,
+    truncated: details.truncated === true,
+    content: typeof details.content === 'string' ? details.content : undefined,
+  };
 }
 
 function asRecord(value: unknown): Record<string, unknown> {
@@ -1598,6 +1613,7 @@ export class AgentRunner {
               isError: event.isError,
               startedAt: existing?.startedAt ?? Date.now(),
               endedAt: Date.now(),
+              readMeta: !event.isError && event.toolName === 'Read' ? extractReadMeta(event.result) : undefined,
             });
             break;
           }

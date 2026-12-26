@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
 import { ChevronDown, ChevronRight } from 'lucide-vue-next';
+import { readFilePathOf } from '@shared/readLabel';
 import type { ApprovalDecision, FileChangeRecord, ToolCallState } from '@shared/types';
 import { useI18n } from '../i18n';
+import ReadToolLabel from './ReadToolLabel.vue';
 import ToolCallCard from './ToolCallCard.vue';
 
 const { t } = useI18n();
@@ -192,6 +194,37 @@ const visibleTools = computed(() => {
   return props.tools.slice(hiddenEarlierCount.value);
 });
 
+// REQ-09: merge multiple reads of the same file into a single `read file:1-50, 180-240` row
+type DisplayItem =
+  | { kind: 'read'; key: string; tools: ToolCallState[] }
+  | { kind: 'tool'; key: string; tool: ToolCallState };
+
+const displayItems = computed<DisplayItem[]>(() => {
+  const items: DisplayItem[] = [];
+  const readIndex = new Map<string, number>();
+  for (const tool of visibleTools.value) {
+    const isPlainRead =
+      tool.toolName === 'Read' &&
+      tool.status !== 'error' &&
+      tool.status !== 'denied' &&
+      tool.status !== 'awaiting-approval';
+    if (isPlainRead) {
+      const fp = readFilePathOf(tool);
+      const idx = readIndex.get(fp);
+      if (idx !== undefined) {
+        const item = items[idx];
+        if (item.kind === 'read') item.tools.push(tool);
+        continue;
+      }
+      readIndex.set(fp, items.length);
+      items.push({ kind: 'read', key: tool.toolUseId, tools: [tool] });
+    } else {
+      items.push({ kind: 'tool', key: tool.toolUseId, tool });
+    }
+  }
+  return items;
+});
+
 function matchFileChange(tool: ToolCallState): FileChangeRecord | undefined {
   if (!props.fileChanges?.length) return undefined;
   const rawPath =
@@ -289,15 +322,17 @@ function matchFileChange(tool: ToolCallState): FileChangeRecord | undefined {
         {{ t('toolGroup.showEarlier', { count: hiddenEarlierCount }) }}
       </button>
 
-      <ToolCallCard
-        v-for="tool in visibleTools"
-        :key="tool.toolUseId"
-        :tool="tool"
-        :file-change="matchFileChange(tool)"
-        :compact="true"
-        @respond-approval="(reqId, dec) => emit('respondApproval', reqId, dec)"
-        @open-diff="(changeId) => emit('openDiff', changeId)"
-      />
+      <template v-for="item in displayItems" :key="item.key">
+        <ReadToolLabel v-if="item.kind === 'read'" :tools="item.tools" />
+        <ToolCallCard
+          v-else
+          :tool="item.tool"
+          :file-change="matchFileChange(item.tool)"
+          :compact="true"
+          @respond-approval="(reqId, dec) => emit('respondApproval', reqId, dec)"
+          @open-diff="(changeId) => emit('openDiff', changeId)"
+        />
+      </template>
     </div>
   </div>
 </template>

@@ -277,6 +277,11 @@ export const en = {
   'codeRef.toggleTitle': 'Click to expand / collapse the referenced code',
   'codeRef.changed': 'Original location has changed since this was sent — showing the code as sent.',
   'codeRef.missing': 'Original file no longer exists — showing the code as sent.',
+  'read.wholeFile': 'whole file',
+  'read.raw': 'Raw',
+  'read.rendered': 'Preview',
+  'read.truncated': 'truncated',
+  'read.truncatedTitle': 'Output was truncated before being sent to the model (the preview shows exactly what the model saw).',
 
   // Background commands (REQ-04)
   'bg.summary': 'Background tasks: {running} running / {total}',

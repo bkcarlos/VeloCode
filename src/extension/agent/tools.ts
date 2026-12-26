@@ -225,6 +225,8 @@ export function createCodingTools(
         endLine: shownEnd,
         totalLines,
         truncated,
+        // REQ-09: exact line-numbered content the model sees (for hover previews)
+        content: text,
       });
     },
   };

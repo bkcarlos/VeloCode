@@ -9,6 +9,7 @@ import {
 } from 'lucide-vue-next';
 import type { ApprovalDecision, FileChangeRecord, ToolCallState } from '@shared/types';
 import { useI18n } from '../i18n';
+import ReadToolLabel from './ReadToolLabel.vue';
 
 const { t } = useI18n();
 
@@ -25,6 +26,13 @@ const emit = defineEmits<{
 
 const expanded = ref(false);
 const showRawJson = ref(false);
+
+// REQ-09: successful/running Read calls render as the compact `read file:range` label with hover preview
+const isPlainRead = computed(
+  () =>
+    props.tool.toolName === 'Read' &&
+    (props.tool.status === 'completed' || props.tool.status === 'running'),
+);
 
 // REQ-04: "Move to background" for long-running foreground Bash commands
 const foregroundCommands = inject<Set<string>>('vcForegroundCommands', new Set());
@@ -233,7 +241,8 @@ function onDecision(decision: ApprovalDecision): void {
 </script>
 
 <template>
-  <div class="text-xs">
+  <ReadToolLabel v-if="isPlainRead" :tools="[tool]" />
+  <div v-else class="text-xs">
     <!-- Claude Code Style Compact Tool Timeline Row -->
     <div
       class="group flex items-center gap-1.5 rounded-md px-1.5 py-1 vc-hover select-none"

@@ -133,6 +133,18 @@ export interface ToolCallState {
   startedAt: number;
   endedAt?: number;
   approval?: PendingApproval;
+  /** REQ-09: exact range & content sent to the model by the Read tool */
+  readMeta?: ReadMeta;
+}
+
+export interface ReadMeta {
+  filePath: string;
+  startLine: number;
+  endLine: number;
+  totalLines: number;
+  truncated: boolean;
+  /** Exactly what the model received (line-numbered `N | text`, incl. truncation markers) */
+  content?: string;
 }
 
 export interface FileChangeRecord {
