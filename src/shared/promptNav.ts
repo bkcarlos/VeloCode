@@ -20,10 +20,18 @@ export function findActivePrompt(
   positions: Array<{ id: string; top: number }>,
   anchor: number,
 ): string | null {
-  let active: string | null = positions[0]?.id ?? null;
-  for (const p of positions) {
-    if (p.top <= anchor) active = p.id;
-    else break;
+  const index = activePromptIndex(positions.length, i => positions[i].top, anchor);
+  return positions[index]?.id ?? null;
+}
+
+/** Read only O(log n) DOM positions even when a fast jump skips observer thresholds. */
+export function activePromptIndex(count: number, topAt: (index: number) => number, anchor: number): number {
+  let lo = 0;
+  let hi = count;
+  while (lo < hi) {
+    const mid = Math.floor((lo + hi) / 2);
+    if (topAt(mid) <= anchor) lo = mid + 1;
+    else hi = mid;
   }
-  return active;
+  return count ? Math.max(0, lo - 1) : -1;
 }

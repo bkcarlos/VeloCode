@@ -1,3 +1,4 @@
+import { toolDataset } from '../../shared/visualization.js';
 import type { AgentTool, AgentToolResult } from '@mariozechner/pi-agent-core';
 import type { TSchema } from '@mariozechner/pi-ai';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -460,7 +461,8 @@ export class McpManager {
         .join('\n');
       throw new Error(msg || `MCP tool ${toolName} reported an error.`);
     }
-    return { content, details: { server: runtime.config.name, tool: toolName } };
+    const dataset = toolDataset(structured) ?? toolDataset(content.find(c => c.type === 'text')?.text);
+    return { content, details: { server: runtime.config.name, tool: toolName, dataset } };
   }
 
   // ---- configuration mutations (persisted, then hot-reloaded) ----

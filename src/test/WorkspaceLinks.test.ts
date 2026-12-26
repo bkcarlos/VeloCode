@@ -66,6 +66,14 @@ describe('extractPathCandidates', () => {
     expect(pick('the src/components/ dir')).toEqual([{ path: 'src/components', line: undefined, column: undefined, endLine: undefined }]);
   });
 
+  it('keeps Unicode and quoted spaces in paths, preserving location and offsets', () => {
+    const text = '见：源码/入口.ts:22 和 `项目 目录/文件 名.ts#L3-L8`';
+    const hits = extractPathCandidates(text);
+    expect(hits.map(h => h.path)).toEqual(['源码/入口.ts', '项目 目录/文件 名.ts']);
+    expect(hits[1]).toMatchObject({ line: 3, endLine: 8 });
+    for (const h of hits) expect(text.slice(h.start, h.end)).toBe(h.raw);
+  });
+
   it('extracts paths from stack traces', () => {
     const trace = 'TypeError: x is undefined\n    at run (src/extension/agent/AgentRunner.ts:812:17)\n    at Object.<anonymous> (node_modules/pkg/index.js:5:3)';
     const res = pick(trace).map((c) => `${c.path}:${c.line}:${c.column}`);

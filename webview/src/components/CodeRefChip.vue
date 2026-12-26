@@ -34,7 +34,7 @@ const lines = computed(() =>
 );
 
 async function checkDrift(): Promise<void> {
-  if (checking || drift.value !== 'unknown') return;
+  if (checking) return;
   checking = true;
   try {
     const res = await rpc('ide:readRange', {

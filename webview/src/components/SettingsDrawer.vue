@@ -311,6 +311,7 @@ const denyPatternsText = ref('');
 const askPatternsText = ref('');
 const sensitiveFilesText = ref('');
 const allowedPrefixesText = ref('');
+const visibleHook = ref<string | null>(null);
 const hooksDraft = ref<ToolHookConfig[]>([]);
 const sandboxEnabled = ref(false);
 const sandboxAllowNetwork = ref(true);
@@ -369,6 +370,7 @@ watch(
       askPatternsText.value = props.securityPolicy.customAskPatterns.join('\n');
       sensitiveFilesText.value = props.securityPolicy.sensitiveFilePatterns.join('\n');
       allowedPrefixesText.value = (props.securityPolicy.allowedCommandPrefixes ?? []).join('\n');
+      visibleHook.value = null;
       hooksDraft.value = (props.securityPolicy.hooks ?? []).map((h) => ({ ...h }));
       sandboxEnabled.value = Boolean(props.securityPolicy.sandbox?.enabled);
       sandboxAllowNetwork.value = props.securityPolicy.sandbox?.allowNetwork !== false;
@@ -1215,9 +1217,14 @@ onUnmounted(() => {
                   <Trash2 class="w-3 h-3" :style="{ color: 'var(--vc-danger)' }" />
                 </button>
               </div>
+              <button type="button" class="vc-hover text-[10px] px-1"
+                @click="visibleHook = visibleHook === hook.id ? null : hook.id">
+                {{ visibleHook === hook.id ? t('security.hideHook') : t('security.showHook') }}
+              </button>
               <input
                 v-model="hook.command"
-                type="text"
+                autocomplete="off"
+                :type="visibleHook === hook.id ? 'text' : 'password'"
                 class="w-full px-1.5 py-1 rounded border font-mono text-[11px] outline-none"
                 :style="{ backgroundColor: 'var(--vc-bg-input)', borderColor: 'var(--vc-border)' }"
                 :placeholder="t('security.hookCmdPlaceholder')"

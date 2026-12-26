@@ -1,3 +1,4 @@
+import { COMPACTION_SUMMARY_TAG, STEERING_PROMPT_PREFIX } from '../../shared/compaction.js';
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
@@ -105,21 +106,39 @@ export function sliceAgentMessagesForTurn(
   const lastUi = slicedUi[slicedUi.length - 1];
   const includeAssistantReply = lastUi?.role !== 'user';
 
-  let seenUsers = 0;
-  for (let i = 0; i < agentMessages.length; i++) {
-    const entry = agentMessages[i] as { role?: string } | null | undefined;
-    if (entry?.role === 'user') {
-      seenUsers++;
-      if (!includeAssistantReply && seenUsers === userTurnsInSlice) {
-        return JSON.parse(JSON.stringify(agentMessages.slice(0, i + 1)));
-      }
-      if (includeAssistantReply && seenUsers === userTurnsInSlice + 1) {
-        return JSON.parse(JSON.stringify(agentMessages.slice(0, i)));
+  // Steering is persisted as a Pi user message, but belongs to the current UI turn.
+  const starts: number[] = [];
+  let compacted = false;
+  agentMessages.forEach((raw, index) => {
+    const entry = raw as { role?: string; content?: unknown } | null;
+    if (entry?.role !== 'user') return;
+    const text = Array.isArray(entry.content) ? entry.content.find(block => block?.type === 'text')?.text : entry.content;
+    if (typeof text === 'string') {
+      if (text.startsWith(STEERING_PROMPT_PREFIX)) return;
+      if (index === 0 && text.startsWith(COMPACTION_SUMMARY_TAG)) {
+        compacted = true;
+        return;
       }
     }
+    starts.push(index);
+  });
+  const missing = compacted ? Math.max(0, messages.filter(m => m.role === 'user').length - starts.length) : 0;
+  const turn = userTurnsInSlice - missing - 1;
+  if (turn < 0) {
+    // An aggregate summary may contain future answers. Recover only the visible prefix.
+    return slicedUi.filter(m => m.role !== 'system' && m.content).map(m => ({
+      role: m.role,
+      content: [{ type: 'text', text: m.content }],
+      timestamp: m.createdAt,
+      ...(m.role === 'assistant' ? {
+        api: 'openai-completions', provider: 'velocode-history', model: m.modelId ?? 'history', stopReason: 'stop',
+        usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+      } : {}),
+    }));
   }
-
-  return JSON.parse(JSON.stringify(agentMessages));
+  const end = includeAssistantReply ? starts[turn + 1] : starts[turn] !== undefined ? starts[turn] + 1 : undefined;
+  return JSON.parse(JSON.stringify(agentMessages.slice(0, end)));
 }
 
 export function formatSessionAsMarkdown(detail: SessionDetail): string {

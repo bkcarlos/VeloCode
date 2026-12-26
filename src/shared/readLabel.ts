@@ -29,7 +29,7 @@ export function readRangeOf(tool: ReadLikeTool): ReadRangeInfo {
   const running = tool.status === 'running';
   const meta = tool.readMeta;
   if (meta) {
-    const isAll = meta.startLine <= 1 && meta.endLine >= meta.totalLines && !meta.truncated;
+    const isAll = !running && meta.startLine <= 1 && meta.endLine >= meta.totalLines && !meta.truncated;
     return {
       toolUseId: tool.toolUseId,
       start: meta.startLine,

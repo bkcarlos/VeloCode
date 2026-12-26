@@ -35,6 +35,24 @@ afterEach(async () => {
 });
 
 describe('REQ-05 Multi-Agent Parallel Collaboration & Git Worktree Isolation', () => {
+  it('pauses independently, resumes, and releases paused runners on cancellation', async () => {
+    const manager = new SubAgentManager();
+    managers.push(manager);
+    const start = (title: string) => manager.runSubAgent({ title, goal: title, mode: 'read-only', workspaceRoot: '.' },
+      async ctx => {
+        manager.setPaused(ctx.id, true);
+        await ctx.waitUntilRunning();
+        return 'done';
+      });
+    const a = start('a'), b = start('b');
+    const id = (title: string) => manager.list().find(item => item.title === title)!.id;
+    expect(manager.setPaused(id('a'), false)).toBe(true);
+    expect((await a).status).toBe('completed');
+    expect(manager.get(id('b'))?.paused).toBe(true);
+    expect(manager.cancel(id('b'))).toBe(true);
+    expect((await b).status).toBe('aborted');
+  });
+
   it('runs 3+ sub-agents concurrently with isolated contexts and Git worktree write isolation', async () => {
     const repoDir = await makeTempGitRepo();
     const updates: number[] = [];

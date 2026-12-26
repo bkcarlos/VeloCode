@@ -22,7 +22,7 @@ export interface PathCandidate {
 
 // Path body: optional root prefix + segments; location suffix variants captured separately.
 const PATH_RE =
-  /(?<![\w/\\.:@$#%&=?~-])((?:[A-Za-z]:[\\/]|~\/|\.{1,2}[\\/]|\/)?(?:[\w@+\-.]+[\\/])*[\w@+\-.]*[\w@+\-])(?::(\d+)(?::(\d+))?(?:-(\d+))?|#L(\d+)(?:-L?(\d+))?|\((\d+)(?:,\s?(\d+))?\))?/g;
+  /(?<![\w\p{L}\p{M}\p{N}/\\.:@$#%&=?~-])((?:(?<=["'`])(?:[A-Za-z]:)?[\w\p{L}\p{M}\p{N}@+./\\ -]{1,400}(?=["'`:]|#L\d)|(?:[A-Za-z]:[\\/]|~\/|\.{1,2}[\\/]|\/)?(?:[\w\p{L}\p{M}\p{N}@+\-.]+[\\/])*[\w\p{L}\p{M}\p{N}@+\-.]*[\w\p{L}\p{M}\p{N}@+\-]))(?::(\d+)(?::(\d+))?(?:-(\d+))?|#L(\d+)(?:-L?(\d+))?|\((\d+)(?:,\s?(\d+))?\))?/gu;
 
 const EXT_RE = /\.[A-Za-z][A-Za-z0-9_-]{0,11}$/;
 const VERSION_RE = /^v?\d+(?:\.\d+)+$/;

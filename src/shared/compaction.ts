@@ -1,5 +1,10 @@
 import type { CompactionNotice } from './types.js';
 
+export const STEERING_PROMPT_PREFIX =
+  '[Real-time steering from the user — apply this guidance to your very next decisions without discarding prior progress]';
+
+export const COMPACTION_SUMMARY_TAG = '[VeloCode Context Summary]';
+
 /**
  * Appends a compaction notice to an assistant turn's notice list, coalescing
  * consecutive L1 pruning notices into a single cumulative row so long runs do

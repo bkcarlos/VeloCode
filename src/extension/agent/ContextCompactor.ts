@@ -1,3 +1,4 @@
+import { COMPACTION_SUMMARY_TAG } from '../../shared/compaction.js';
 import type { AgentMessage } from '@mariozechner/pi-agent-core';
 import type { Api, AssistantMessage, ToolResultMessage, UserMessage } from '@mariozechner/pi-ai';
 import type { CompactionNotice } from '../../shared/types.js';
@@ -58,7 +59,6 @@ export interface ManualCompactResult {
   notice: CompactionNotice;
 }
 
-const COMPACTION_SUMMARY_TAG = '[VeloCode Context Summary]';
 
 /**
  * Infers a realistic model context window size from the model ID.

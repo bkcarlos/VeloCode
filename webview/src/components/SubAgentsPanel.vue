@@ -53,6 +53,14 @@ function statusColor(a: SubAgentInfo): string {
   return 'var(--vc-danger)';
 }
 
+async function togglePaused(agent: SubAgentInfo): Promise<void> {
+  try {
+    await rpc('subagent:setPaused', { id: agent.id, paused: !agent.paused });
+  } catch (err) {
+    emit('error', err instanceof Error ? err.message : String(err));
+  }
+}
+
 async function cancelAgent(id: string): Promise<void> {
   try {
     await rpc('subagent:cancel', { id });
@@ -173,7 +181,7 @@ onUnmounted(() => {
           >
             <span
               class="w-2 h-2 rounded-full shrink-0"
-              :class="{ 'vc-dot-running': agent.status === 'running' }"
+              :class="{ 'vc-dot-running': agent.status === 'running' && !agent.paused }"
               :style="{ backgroundColor: statusColor(agent) }"
             />
             <span class="font-medium truncate">{{ agent.title }}</span>
@@ -191,6 +199,8 @@ onUnmounted(() => {
           </button>
 
           <div class="flex items-center gap-1 shrink-0">
+            <button v-if="agent.status === 'running'" type="button" class="vc-hover text-[10px] px-1"
+              @click="togglePaused(agent)">{{ agent.paused ? t('queue.resumeNow') : t('subagent.pause') }}</button>
             <button
               v-if="agent.status === 'running'"
               type="button"

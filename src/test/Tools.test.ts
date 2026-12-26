@@ -29,6 +29,18 @@ describe('createCodingTools (in-process Pi Agent toolset)', () => {
     return dir;
   }
 
+  it('reports incremental Read ranges without sending duplicate file content', async () => {
+    const cwd = await makeWorkspace();
+    await fs.writeFile(path.join(cwd, 'long.txt'), 'line\n'.repeat(400));
+    const read = createCodingTools(cwd, Type).find(t => t.name === 'Read')!;
+    const updates: unknown[] = [];
+    const result = await read.execute('r', { file_path: 'long.txt', offset: 8, limit: 300 }, undefined,
+      update => { updates.push(update.details); });
+    expect(updates).toMatchObject([{ startLine: 8, endLine: 135 }, { startLine: 8, endLine: 263 }]);
+    expect(updates[0]).not.toHaveProperty('content');
+    expect(result.details).toMatchObject({ endLine: 307, totalLines: 401 });
+  });
+
   it('Write, Read, Edit, Glob, Grep, and Bash work end-to-end', async () => {
     const cwd = await makeWorkspace();
     const tools = createCodingTools(cwd, Type);

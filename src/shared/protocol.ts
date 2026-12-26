@@ -223,7 +223,7 @@ export interface RpcMethodMap {
     result: { exists: boolean; text?: string };
   };
   'ide:readImage': {
-    params: { path: string };
+    params: { path: string; toolUseId?: string; digest?: string };
     result: { dataUrl?: string; width?: number; height?: number; bytes?: number; error?: string };
   };
   'memory:list': { params: undefined; result: MemoryState };
@@ -273,6 +273,7 @@ export interface RpcMethodMap {
   'bash:moveToBackground': { params: { toolUseId: string }; result: { moved: boolean; id?: string } };
   /** REQ-05: Multi-Agent collaboration & worktree management */
   'subagent:list': { params: undefined; result: { subAgents: SubAgentInfo[] } };
+  'subagent:setPaused': { params: { id: string; paused: boolean }; result: { updated: boolean } };
   'subagent:cancel': { params: { id: string }; result: { cancelled: boolean } };
   'subagent:merge': {
     params: { id: string };

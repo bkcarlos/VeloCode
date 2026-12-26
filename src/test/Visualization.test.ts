@@ -6,9 +6,20 @@ import {
   parseDeclarativeChartJson,
   parseMarkdownTable,
   splitMarkdownBlocks,
+  toolDataset,
 } from '../shared/visualization.js';
 
 describe('REQ-12 In-Chat Auto Data Visualization & Mermaid', () => {
+  it('visualizes structured MCP and SQL results without evaluating malformed output', () => {
+    const rows = [{ city: '深圳', count: 2 }, { city: '成都', count: 3 }];
+    expect(toolDataset({ rows })?.rows).toEqual(rows);
+    expect(toolDataset(JSON.stringify({ results: rows }))?.rows).toEqual(rows);
+    expect(toolDataset({ columns: ['city', 'count'], rows: [['深圳', 2], ['成都', 3]] })?.rows).toEqual(rows);
+    expect(toolDataset('city,count\n深圳,2\n成都,3')?.rows).toEqual(rows);
+    expect(toolDataset('[{broken')).toBeUndefined();
+    expect(toolDataset({ rows: Array(501).fill(rows[0]) })).toBeUndefined();
+  });
+
   it('parses Markdown tables & CSV data and infers optimal chart types (line/bar/pie/scatter)', () => {
     const mdTable = [
       '| Month | Revenue | Cost |',

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, reactive, ref, watch } from 'vue';
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue';
 import { Check, ChevronsUp, ChevronsDown, MessageSquarePlus, RotateCcw, X } from 'lucide-vue-next';
 import type { DiffOp } from '@shared/diff';
 import type { DiffHunkView, DiffReviewAction, FileDiffDetail } from '@shared/types';
@@ -20,19 +20,23 @@ const emit = defineEmits<{
 }>();
 
 const EXPAND_STEP = 10;
-const INITIAL_LINE_BUDGET = 600;
+const LINE_HEIGHT = 17;
+const CONTROL_HEIGHT = 26;
 
 const lang = computed(() => languageFromPath(props.detail.relativePath));
-const expandAbove = reactive<Record<string, number>>({});
-const showAll = ref(false);
+const expandedLines = reactive<Record<string, number>>({});
+const scrollTop = ref(0);
+const viewport = ref(420);
 const containerRef = ref<HTMLElement | null>(null);
 const askPos = ref<{ top: number; left: number; text: string } | null>(null);
 
 watch(
   () => props.detail.changeId,
   () => {
-    for (const k of Object.keys(expandAbove)) delete expandAbove[k];
-    showAll.value = false;
+    for (const k of Object.keys(expandedLines)) delete expandedLines[k];
+    const parent = containerRef.value?.parentElement;
+    if (parent) parent.scrollTop = 0;
+    scrollTop.value = 0;
     askPos.value = null;
   },
 );
@@ -41,7 +45,7 @@ const readOnly = computed(() => props.detail.reviewStatus === 'outdated' || Bool
 
 interface LineCell {
   no?: number;
-  html: string;
+  text: string;
   kind: 'ctx' | 'add' | 'del' | 'empty';
 }
 
@@ -54,7 +58,7 @@ type Row =
       kind: 'ctx' | 'add' | 'del';
       oldNo?: number;
       newNo?: number;
-      html: string;
+      text: string;
       state?: DiffHunkView['state'];
     }
   | { type: 'pair'; key: string; left: LineCell; right: LineCell; state?: DiffHunkView['state'] };
@@ -74,16 +78,15 @@ function contextRows(fromNew: number, toNew: number, delta: number, keyPrefix: s
   const rows: Row[] = [];
   for (let n = fromNew; n <= toNew; n++) {
     const text = src[n - 1] ?? '';
-    const html = highlightLine(text, lang.value);
     if (props.viewMode === 'split') {
       rows.push({
         type: 'pair',
         key: `${keyPrefix}:${n}`,
-        left: { no: n + delta, html, kind: 'ctx' },
-        right: { no: n, html, kind: 'ctx' },
+        left: { no: n + delta, text, kind: 'ctx' },
+        right: { no: n, text, kind: 'ctx' },
       });
     } else {
-      rows.push({ type: 'line', key: `${keyPrefix}:${n}`, kind: 'ctx', oldNo: n + delta, newNo: n, html });
+      rows.push({ type: 'line', key: `${keyPrefix}:${n}`, kind: 'ctx', oldNo: n + delta, newNo: n, text });
     }
   }
   return rows;
@@ -99,7 +102,7 @@ function hunkLineRows(hunk: DiffHunkView): Row[] {
         kind: op.kind,
         oldNo: op.oldLine,
         newNo: op.newLine,
-        html: highlightLine(op.text, lang.value),
+        text: op.text,
         state: hunk.state,
       });
     });
@@ -111,12 +114,12 @@ function hunkLineRows(hunk: DiffHunkView): Row[] {
   while (i < ops.length) {
     const op = ops[i];
     if (op.kind === 'ctx') {
-      const html = highlightLine(op.text, lang.value);
+      const text = op.text;
       rows.push({
         type: 'pair',
         key: `h${hunk.id}:${i}`,
-        left: { no: op.oldLine, html, kind: 'ctx' },
-        right: { no: op.newLine, html, kind: 'ctx' },
+        left: { no: op.oldLine, text, kind: 'ctx' },
+        right: { no: op.newLine, text, kind: 'ctx' },
         state: hunk.state,
       });
       i++;
@@ -134,11 +137,11 @@ function hunkLineRows(hunk: DiffHunkView): Row[] {
         type: 'pair',
         key: `h${hunk.id}:p${i}:${j}`,
         left: d
-          ? { no: d.oldLine, html: highlightLine(d.text, lang.value), kind: 'del' }
-          : { html: '', kind: 'empty' },
+          ? { no: d.oldLine, text: d.text, kind: 'del' }
+          : { text: '', kind: 'empty' },
         right: a
-          ? { no: a.newLine, html: highlightLine(a.text, lang.value), kind: 'add' }
-          : { html: '', kind: 'empty' },
+          ? { no: a.newLine, text: a.text, kind: 'add' }
+          : { text: '', kind: 'empty' },
         state: hunk.state,
       });
     }
@@ -152,14 +155,7 @@ const rowsInfo = computed(() => {
   const totalNew = props.detail.newContentLines?.length ?? 0;
   const canExpand = Boolean(props.detail.newContentLines);
   let prevLastNew = 0;
-  let lineBudget = showAll.value ? Number.POSITIVE_INFINITY : INITIAL_LINE_BUDGET;
-  let truncated = false;
-
   for (const hunk of hunks) {
-    if (lineBudget <= 0) {
-      truncated = true;
-      break;
-    }
     const firstNew = firstWith(hunk.lines, 'newLine') ?? hunk.newStart;
     const firstOld = firstWith(hunk.lines, 'oldLine') ?? hunk.oldStart;
     const ctxOp = hunk.lines.find((l) => l.kind === 'ctx');
@@ -173,9 +169,15 @@ const rowsInfo = computed(() => {
     const gapKey = `g${hunk.id}`;
     if (canExpand && gapEnd >= gapStart) {
       const gapSize = gapEnd - gapStart + 1;
-      const revealed = Math.min(gapSize, expandAbove[gapKey] ?? 0);
-      const remaining = gapSize - revealed;
+      const revealed = Math.min(gapSize, expandedLines[gapKey] ?? 0);
+      const downKey = `down:${gapKey}`;
+      const below = Math.min(gapSize - revealed, expandedLines[downKey] ?? 0);
+      const remaining = gapSize - revealed - below;
+      if (below > 0) rows.push(...contextRows(gapStart, gapStart + below - 1, delta, gapKey));
       if (remaining > 0) {
+        if (hunk !== hunks[0]) {
+          rows.push({ type: 'expand', key: downKey, gapKey: downKey, remaining, direction: 'down' });
+        }
         rows.push({ type: 'expand', key: `x${gapKey}`, gapKey, remaining, direction: 'up' });
       }
       if (revealed > 0) {
@@ -185,18 +187,17 @@ const rowsInfo = computed(() => {
 
     rows.push({ type: 'header', key: `hdr${hunk.id}`, hunk });
     const lineRows = hunkLineRows(hunk);
-    rows.push(...lineRows);
-    lineBudget -= lineRows.length;
+    for (const row of lineRows) rows.push(row);
     prevLastNew = lastWith(hunk.lines, 'newLine') ?? prevLastNew;
   }
 
   // Tail expansion after the last hunk
-  if (!truncated && canExpand && hunks.length > 0 && prevLastNew < totalNew) {
+  if (canExpand && hunks.length > 0 && prevLastNew < totalNew) {
     const last = hunks[hunks.length - 1];
     const lastOld = lastWith(last.lines, 'oldLine') ?? 0;
     const delta = lastOld - prevLastNew;
     const tailSize = totalNew - prevLastNew;
-    const revealed = Math.min(tailSize, expandAbove.tail ?? 0);
+    const revealed = Math.min(tailSize, expandedLines.tail ?? 0);
     if (revealed > 0) {
       rows.push(...contextRows(prevLastNew + 1, prevLastNew + revealed, delta, 'tail'));
     }
@@ -210,11 +211,52 @@ const rowsInfo = computed(() => {
       });
     }
   }
-  return { rows, truncated };
+  const offsets = [0];
+  for (const row of rows) {
+    const height = row.type === 'header' || row.type === 'expand' ? CONTROL_HEIGHT : LINE_HEIGHT;
+    offsets.push(offsets[offsets.length - 1] + height);
+  }
+  return { rows, offsets };
+});
+
+// The parent is the vertical scroller in both inline and fullscreen review.
+let detachScroll: (() => void) | undefined;
+onMounted(() => {
+  const parent = containerRef.value?.parentElement;
+  if (!parent) return;
+  const sync = () => {
+    scrollTop.value = parent.scrollTop;
+    viewport.value = parent.clientHeight;
+  };
+  const resize = new ResizeObserver(sync);
+  resize.observe(parent);
+  parent.addEventListener('scroll', sync, { passive: true });
+  sync();
+  detachScroll = () => {
+    resize.disconnect();
+    parent.removeEventListener('scroll', sync);
+  };
+});
+onUnmounted(() => detachScroll?.());
+
+const visible = computed(() => {
+  const { rows, offsets } = rowsInfo.value;
+  function indexAt(y: number): number {
+    let lo = 0, hi = rows.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (offsets[mid + 1] <= y) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo;
+  }
+  const first = Math.max(0, indexAt(scrollTop.value) - 40);
+  const end = Math.min(rows.length, indexAt(scrollTop.value + viewport.value) + 41);
+  return { before: offsets[first], after: offsets[rows.length] - offsets[end], rows: rows.slice(first, end) };
 });
 
 function expand(gapKey: string): void {
-  expandAbove[gapKey] = (expandAbove[gapKey] ?? 0) + EXPAND_STEP;
+  expandedLines[gapKey] = (expandedLines[gapKey] ?? 0) + EXPAND_STEP;
 }
 
 function lineBg(kind: string, state?: DiffHunkView['state']): string {
@@ -272,13 +314,14 @@ function askAboutSelection(): void {
       {{ t('diff.noTextChanges') }}
     </div>
 
-    <template v-for="row in rowsInfo.rows" :key="row.key">
+    <div aria-hidden="true" :style="{ height: `${visible.before}px` }" />
+    <template v-for="row in visible.rows" :key="row.key">
       <!-- Context expansion control -->
       <button
         v-if="row.type === 'expand'"
+        :style="{ height: `${CONTROL_HEIGHT}px`, color: 'var(--vc-link)', backgroundColor: 'var(--vc-bg-subtle)' }"
         type="button"
         class="w-full flex items-center gap-1.5 px-2 py-0.5 text-[10.5px] font-sans cursor-pointer vc-hover select-none"
-        :style="{ color: 'var(--vc-link)', backgroundColor: 'var(--vc-bg-subtle)' }"
         @click="expand(row.gapKey)"
       >
         <component :is="row.direction === 'up' ? ChevronsUp : ChevronsDown" class="w-3 h-3" />
@@ -290,6 +333,7 @@ function askAboutSelection(): void {
         v-else-if="row.type === 'header'"
         class="flex items-center justify-between gap-2 px-2 py-0.5 select-none border-y"
         :style="{
+          height: `${CONTROL_HEIGHT}px`,
           borderColor: 'var(--vc-border-subtle)',
           backgroundColor: 'var(--vc-bg-subtle)',
           color: 'var(--vc-fg-faint)',
@@ -345,7 +389,7 @@ function askAboutSelection(): void {
       <!-- Unified line -->
       <div
         v-else-if="row.type === 'line'"
-        class="flex min-w-max"
+        class="flex min-w-max h-[17px]"
         :style="{
           backgroundColor: lineBg(row.kind, row.state),
           opacity: row.state === 'rejected' && row.kind !== 'ctx' ? 0.5 : 1,
@@ -374,12 +418,12 @@ function askAboutSelection(): void {
         <span
           class="whitespace-pre pr-3 hljs"
           :class="{ 'line-through': row.state === 'rejected' && row.kind === 'add' }"
-          v-html="row.html || ' '"
+          v-html="highlightLine(row.text, lang) || ' '"
         />
       </div>
 
       <!-- Split (side-by-side) pair -->
-      <div v-else-if="row.type === 'pair'" class="grid grid-cols-2 min-w-max">
+      <div v-else-if="row.type === 'pair'" class="grid grid-cols-2 min-w-max h-[17px]">
         <div
           class="flex border-r"
           :style="{
@@ -392,7 +436,7 @@ function askAboutSelection(): void {
             {{ row.left.no ?? '' }}
           </span>
           <!-- eslint-disable-next-line vue/no-v-html -->
-          <span class="whitespace-pre pr-2 pl-1 hljs" v-html="row.left.html || ' '" />
+          <span class="whitespace-pre pr-2 pl-1 hljs" v-html="highlightLine(row.left.text, lang) || ' '" />
         </div>
         <div
           class="flex"
@@ -408,21 +452,13 @@ function askAboutSelection(): void {
           <span
             class="whitespace-pre pr-2 pl-1 hljs"
             :class="{ 'line-through': row.state === 'rejected' && row.right.kind === 'add' }"
-            v-html="row.right.html || ' '"
+            v-html="highlightLine(row.right.text, lang) || ' '"
           />
         </div>
       </div>
     </template>
 
-    <button
-      v-if="rowsInfo.truncated"
-      type="button"
-      class="w-full px-2 py-1 text-[11px] font-sans cursor-pointer vc-hover"
-      :style="{ color: 'var(--vc-link)', backgroundColor: 'var(--vc-bg-subtle)' }"
-      @click="showAll = true"
-    >
-      {{ t('diff.showAllHunks') }}
-    </button>
+    <div aria-hidden="true" :style="{ height: `${visible.after}px` }" />
 
     <!-- Selection "Ask about this" floating action -->
     <button

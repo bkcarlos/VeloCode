@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
@@ -225,7 +226,7 @@ export function createCodingTools(
         }),
       ),
     }),
-    async execute(_toolCallId, rawParams) {
+    async execute(_toolCallId, rawParams, signal, onUpdate) {
       const params = rawParams as { file_path: string; offset?: number; limit?: number; pages?: string };
       const fullPath = resolveWorkspacePath(params.file_path, cwd);
       const rel = path.relative(cwd, fullPath) || fullPath;
@@ -266,7 +267,7 @@ export function createCodingTools(
         const imgBuf = await fs.readFile(fullPath);
         const dims = imageDimensions(imgBuf);
         const dimText = dims ? `${dims.width}×${dims.height}` : 'unknown size';
-        const meta = { filePath: fullPath, mimeType: imageMime, width: dims?.width, height: dims?.height, bytes: imgBuf.length };
+        const meta = { filePath: fullPath, digest: createHash('sha256').update(imgBuf).digest('hex'), mimeType: imageMime, width: dims?.width, height: dims?.height, bytes: imgBuf.length };
         if (hooks?.visionSupported === false) {
           return textResult(
             `Image ${rel} (${dimText}, ${formatBytes(imgBuf.length)}) was NOT sent: the current model does not support image input. Ask the user to switch to a vision-capable model if the image content is needed.`,
@@ -301,9 +302,16 @@ export function createCodingTools(
       const slice = lines.slice(startLine - 1, startLine - 1 + maxLines);
 
       const width = String(startLine + slice.length).length;
-      const formatted = slice
-        .map((line, idx) => `${String(startLine + idx).padStart(width, ' ')} | ${line}`)
-        .join('\n');
+      const numbered: string[] = [];
+      for (let idx = 0; idx < slice.length; idx++) {
+        if (onUpdate && idx > 0 && idx % 128 === 0) {
+          onUpdate(textResult('', { filePath: fullPath, startLine, endLine: startLine + idx - 1, totalLines }));
+          await new Promise<void>(resolve => setImmediate(resolve));
+          signal?.throwIfAborted();
+        }
+        numbered.push(`${String(startLine + idx).padStart(width, ' ')} | ${slice[idx]}`);
+      }
+      const formatted = numbered.join('\n');
 
       const { text, truncated } = truncateText(formatted, MAX_READ_CHARS);
       const shownEnd = startLine - 1 + slice.length;
@@ -322,7 +330,7 @@ export function createCodingTools(
         content: text,
         // REQ-10: SVGs are read as text but still previewable as images in the UI
         image: isSvgPath(fullPath)
-          ? { filePath: fullPath, mimeType: 'image/svg+xml', bytes: buf.length, visionStatus: 'svg-text' }
+          ? { filePath: fullPath, mimeType: 'image/svg+xml', digest: createHash('sha256').update(buf).digest('hex'), bytes: buf.length, visionStatus: 'svg-text' }
           : undefined,
       });
     },

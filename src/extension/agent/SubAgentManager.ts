@@ -22,6 +22,7 @@ export interface SubAgentExecutionContext {
   mode: SubAgentMode;
   goal: string;
   signal: AbortSignal;
+  waitUntilRunning: () => Promise<void>;
   onLog: (entry: SubAgentLogEntry) => void;
   onToolCall: () => void;
 }
@@ -31,6 +32,7 @@ export type SubAgentRunnerFn = (ctx: SubAgentExecutionContext) => Promise<string
 interface ManagedSubAgent {
   info: SubAgentInfo;
   controller: AbortController;
+  gate?: { wait: Promise<void>; release: () => void };
   worktree?: WorktreeHandle;
 }
 
@@ -105,6 +107,12 @@ export class SubAgentManager {
     };
 
     const managed: ManagedSubAgent = { info, controller };
+    const release = () => {
+      managed.gate?.release();
+      managed.gate = undefined;
+      info.paused = false;
+    };
+    controller.signal.addEventListener('abort', release, { once: true });
     this.agents.set(id, managed);
     this.pruneOld();
     this.emit();
@@ -150,6 +158,10 @@ export class SubAgentManager {
         mode: worktree ? 'worktree' : 'read-only',
         goal: request.goal,
         signal: controller.signal,
+        waitUntilRunning: async () => {
+          while (managed.gate) await managed.gate.wait;
+          controller.signal.throwIfAborted();
+        },
         onLog: pushLog,
         onToolCall: () => {
           info.toolCallCount += 1;
@@ -167,6 +179,7 @@ export class SubAgentManager {
         }
       }
 
+      release();
       info.status = controller.signal.aborted ? 'aborted' : 'completed';
       info.summary = summary.trim() || '(Sub-agent completed with no text output)';
       info.endedAt = Date.now();
@@ -174,6 +187,7 @@ export class SubAgentManager {
       return this.get(id)!;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
+      release();
       info.status = controller.signal.aborted ? 'aborted' : 'failed';
       info.error = msg;
       info.endedAt = Date.now();
@@ -190,8 +204,27 @@ export class SubAgentManager {
       this.emit();
       return this.get(id)!;
     } finally {
+      controller.signal.removeEventListener('abort', release);
       parentSignal?.removeEventListener('abort', onParentAbort);
     }
+  }
+
+  /** Cooperative pause: finish in-flight work before starting the next tool or model call. */
+  setPaused(id: string, paused: boolean): boolean {
+    const entry = this.agents.get(id);
+    if (!entry || entry.info.status !== 'running' || entry.controller.signal.aborted) return false;
+    if (Boolean(entry.gate) === paused) return true;
+    if (paused) {
+      let release!: () => void;
+      const wait = new Promise<void>(resolve => { release = resolve; });
+      entry.gate = { wait, release };
+    } else {
+      entry.gate?.release();
+      entry.gate = undefined;
+    }
+    entry.info.paused = paused;
+    this.emit();
+    return true;
   }
 
   cancel(id: string): boolean {
@@ -290,7 +323,12 @@ export async function executePiSubAgent(opts: {
     },
     getApiKey,
     streamFn,
+    transformContext: async messages => {
+      await ctx.waitUntilRunning();
+      return messages;
+    },
     beforeToolCall: async ({ toolCall }) => {
+      await ctx.waitUntilRunning();
       if (ctx.signal.aborted) {
         return { block: true, reason: 'Sub-agent cancelled by user.' };
       }

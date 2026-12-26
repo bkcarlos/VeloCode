@@ -1,3 +1,4 @@
+import { COMPACTION_SUMMARY_TAG, STEERING_PROMPT_PREFIX } from '../shared/compaction.js';
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -33,6 +34,21 @@ afterEach(async () => {
     const dir = tmpDirs.pop()!;
     await fs.rm(dir, { recursive: true, force: true }).catch(() => {});
   }
+});
+
+it('keeps steering in the original turn and never forks future summaries into earlier turns', () => {
+  const ui: ChatMessage[] = ['q1', 'a1', 'q2', 'a2', 'q3', 'a3'].map((content, i) => ({
+    id: content, content, createdAt: i, role: i % 2 ? 'assistant' : 'user',
+  }));
+  const steer = { role: 'user', content: [{ type: 'text', text: STEERING_PROMPT_PREFIX + '\nstop' }] };
+  const raw = [ui[0], steer, ...ui.slice(1)];
+  expect(sliceAgentMessagesForTurn(ui, raw, 1)).toEqual(raw.slice(0, 3));
+  expect(sliceAgentMessagesForTurn(ui, raw, 2)).toEqual(raw.slice(0, 4));
+  const compact = [{ role: 'user', content: COMPACTION_SUMMARY_TAG + ' future' }, ui[3], ...ui.slice(4)];
+  const early = sliceAgentMessagesForTurn(ui, compact, 1);
+  expect(early).toHaveLength(2);
+  expect(JSON.stringify(early)).not.toContain('future');
+  expect(sliceAgentMessagesForTurn(ui, compact, 4)).toEqual(compact.slice(0, 3));
 });
 
 describe('REQ-14 History Conversation Management', () => {

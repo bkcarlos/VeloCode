@@ -2,7 +2,7 @@ import * as crypto from 'node:crypto';
 import * as vscode from 'vscode';
 import type { Agent, AgentEvent, AgentMessage } from '@mariozechner/pi-agent-core';
 import type { Api, AssistantMessage, Model } from '@mariozechner/pi-ai';
-import { appendCompactionNotice } from '../../shared/compaction.js';
+import { appendCompactionNotice, STEERING_PROMPT_PREFIX } from '../../shared/compaction.js';
 import { DEFAULT_EXECUTION_BUDGET, DEFAULT_THINKING_PREFERENCES } from '../../shared/defaults.js';
 import { resolveThinkingLevel } from '../../shared/thinkingIntent.js';
 import { inferSupportsVision, MAX_IMAGE_BYTES } from '../../shared/images.js';
@@ -106,8 +106,7 @@ interface PendingApprovalEntry {
   resolve: (decision: ApprovalDecision) => void;
 }
 
-export const STEERING_PROMPT_PREFIX =
-  '[Real-time steering from the user — apply this guidance to your very next decisions without discarding prior progress]';
+export { STEERING_PROMPT_PREFIX };
 
 export function formatSteeringPrompt(text: string): string {
   return `${STEERING_PROMPT_PREFIX}\n${text}`;
@@ -1691,6 +1690,7 @@ export class AgentRunner {
               input: existing?.input ?? asRecord(event.args),
               status: 'running',
               resultPreview: summarizeToolResult(event.partialResult),
+              readMeta: event.toolName === 'Read' ? extractReadMeta(event.partialResult) : undefined,
               startedAt: existing?.startedAt ?? Date.now(),
             });
             break;
@@ -1707,6 +1707,9 @@ export class AgentRunner {
               input: existing?.input ?? {},
               status: event.isError ? 'error' : 'completed',
               resultPreview: summarizeToolResult(event.result),
+              dataset: !event.isError && event.toolName.startsWith('mcp__')
+                ? asRecord(asRecord(event.result).details).dataset as ToolCallState['dataset']
+                : undefined,
               isError: event.isError,
               startedAt: existing?.startedAt ?? Date.now(),
               endedAt: Date.now(),

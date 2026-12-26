@@ -644,6 +644,20 @@ export class VeloCodeViewProvider implements vscode.WebviewViewProvider, vscode.
       case 'ide:readImage': {
         const p = params as RpcMethodMap['ide:readImage']['params'];
         const resolved = await this.linkService.resolvePath(p.path);
+        if (p.toolUseId) {
+          const history = this.sessionManager.getActiveSession()?.agentMessages ?? [];
+          for (const raw of history) {
+            const entry = raw as { role?: string; toolCallId?: string; toolName?: string;
+              details?: { image?: { filePath?: string } }; content?: Array<{ type: string; data?: string; mimeType?: string }> } | null;
+            if (entry?.role !== 'toolResult' || entry.toolName !== 'Read' || entry.toolCallId !== p.toolUseId ||
+                entry.details?.image?.filePath !== p.path || !Array.isArray(entry.content)) continue;
+            const img = entry.content.find(block => block.type === 'image');
+            if (img?.data && img.mimeType && img.mimeType === imageMimeFromPath(p.path)) {
+              if (p.digest && crypto.createHash('sha256').update(img.data, 'base64').digest('hex') !== p.digest) continue;
+              return { dataUrl: `data:${img.mimeType};base64,${img.data}` } as RpcMethodMap[M]['result'];
+            }
+          }
+        }
         if (!resolved.exists || !resolved.resolvedPath || resolved.isDirectory) {
           return { error: 'Image not found in workspace.' } as RpcMethodMap[M]['result'];
         }
@@ -652,6 +666,9 @@ export class VeloCodeViewProvider implements vscode.WebviewViewProvider, vscode.
         const buf = await fs.readFile(resolved.resolvedPath);
         if (buf.length > 15 * 1024 * 1024) {
           return { error: 'Image is too large to preview.', bytes: buf.length } as RpcMethodMap[M]['result'];
+        }
+        if (p.digest && crypto.createHash('sha256').update(buf).digest('hex') !== p.digest) {
+          return { error: 'Image changed since this read.' } as RpcMethodMap[M]['result'];
         }
         const dims = mime === 'image/svg+xml' ? undefined : imageDimensions(buf);
         return {
@@ -865,6 +882,11 @@ export class VeloCodeViewProvider implements vscode.WebviewViewProvider, vscode.
 
       case 'subagent:list': {
         return { subAgents: this.subAgentManager?.list() ?? [] } as RpcMethodMap[M]['result'];
+      }
+
+      case 'subagent:setPaused': {
+        const p = params as RpcMethodMap['subagent:setPaused']['params'];
+        return { updated: this.subAgentManager?.setPaused(p.id, p.paused) ?? false } as RpcMethodMap[M]['result'];
       }
 
       case 'subagent:cancel': {

@@ -12,6 +12,8 @@ import { basenameOf } from '@shared/codeRef';
 import { toolFileLabel, toolFilePaths, toolSecondaryLabel } from '@shared/toolLabel';
 import { useI18n } from '../i18n';
 import ReadToolLabel from './ReadToolLabel.vue';
+import ChartCard from './ChartCard.vue';
+import { toolDataset } from '@shared/visualization';
 import ImageReadLabel from './ImageReadLabel.vue';
 
 const { t } = useI18n();
@@ -28,6 +30,11 @@ const emit = defineEmits<{
 }>();
 
 const expanded = ref(false);
+const showChart = ref(false);
+const dataset = computed(() => props.tool.dataset ?? (
+  props.tool.status === 'completed' && !props.tool.isError && !props.tool.resultPreview?.endsWith('[truncated]')
+    ? toolDataset(props.tool.resultPreview) : undefined
+));
 const showRawJson = ref(false);
 
 // REQ-09: successful/running Read calls render as the compact `read file:range` label with hover preview
@@ -549,6 +556,11 @@ function onDecision(decision: ApprovalDecision): void {
       </div>
 
       <!-- Tool Result / Error Output -->
+      <div v-if="dataset" class="my-1">
+        <ChartCard v-if="showChart" :dataset="dataset" dismissible @close="showChart = false" />
+        <button v-else type="button" class="text-xs hover:underline" :style="{ color: 'var(--vc-brand)' }"
+          @click="showChart = true">{{ t('viz.visualizeBtn') }}</button>
+      </div>
       <div v-if="tool.resultPreview">
         <pre
           v-path-links

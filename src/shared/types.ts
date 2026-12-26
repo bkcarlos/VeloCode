@@ -168,6 +168,7 @@ export interface ToolCallState {
   input: Record<string, unknown>;
   status: 'running' | 'awaiting-approval' | 'completed' | 'denied' | 'error';
   resultPreview?: string;
+  dataset?: import('./visualization.js').TabularDataset;
   isError?: boolean;
   startedAt: number;
   endedAt?: number;
@@ -181,6 +182,7 @@ export interface ToolCallState {
 export type ImageVisionStatus = 'sent' | 'unsupported' | 'too-large' | 'svg-text';
 
 export interface ImageMeta {
+  digest?: string;
   filePath: string;
   mimeType: string;
   width?: number;
@@ -494,6 +496,7 @@ export interface SubAgentInfo {
   goal: string;
   mode: SubAgentMode;
   status: SubAgentStatus;
+  paused?: boolean;
   startedAt: number;
   endedAt?: number;
   toolCallCount: number;

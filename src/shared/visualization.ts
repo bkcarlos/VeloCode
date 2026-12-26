@@ -425,6 +425,34 @@ export function rowsArrayToDataset(rawRows: unknown[]): TabularDataset | null {
   return { columns, rows };
 }
 
+/** Extract bounded tabular data before the plain-text tool preview is truncated. */
+export function toolDataset(value: unknown): TabularDataset | undefined {
+  try {
+    if (typeof value === 'string') {
+      if (value.length > 200_000) return;
+      const text = value.trim();
+      if (/^[{\[]/.test(text)) value = JSON.parse(text);
+      else {
+        const table = text.startsWith('|') ? parseMarkdownTable(text) : parseCsvData(text);
+        return isVisualizableDataset(table) ? table : undefined;
+      }
+    }
+    const result = value as Record<string, unknown> | null;
+    let rows = Array.isArray(value) ? value : result?.rows ?? result?.data ?? result?.results;
+    if (!Array.isArray(rows) || !rows.length || rows.length > MAX_ROWS) return;
+    const columns = result?.columns;
+    if (Array.isArray(columns) && Array.isArray(rows[0])) {
+      if (columns.length > MAX_COLUMNS || !columns.every(c => typeof c === 'string')) return;
+      rows = rows.map(row => Object.fromEntries(columns.map((c, i) => [c, row[i]])));
+    }
+    if (!Array.isArray(rows)) return;
+    const table = rowsArrayToDataset(rows);
+    if (isVisualizableDataset(table) && JSON.stringify(table).length <= 100_000) return table;
+  } catch {
+    // Unrecognized external output stays plain text.
+  }
+}
+
 const CHART_FENCE_LANGS = new Set(['chart', 'velochart', 'echarts', 'vega-lite', 'vegalite']);
 
 /**

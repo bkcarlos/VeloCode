@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, inject, onMounted, ref } from 'vue';
+import { computed, inject, watch, ref } from 'vue';
 import { AlertTriangle, Eye, ImageIcon } from 'lucide-vue-next';
 import { formatBytes } from '@shared/images';
 import type { ToolCallState } from '@shared/types';
@@ -22,7 +22,7 @@ const props = defineProps<{
 const openLightbox = inject<(images: LightboxImage[], index: number) => void>('vcOpenLightbox', () => {});
 
 const thumbs = ref<Record<string, string | undefined>>({});
-const failed = ref<Record<string, boolean>>({});
+const requested = new Set<string>();
 
 const items = computed(() =>
   props.tools
@@ -34,29 +34,33 @@ const items = computed(() =>
     }),
 );
 
-async function loadSrc(path: string): Promise<string | undefined> {
+async function loadSrc(tool: ToolCallState): Promise<string | undefined> {
   try {
-    const res = await rpc('ide:readImage', { path });
+    const { filePath: path, digest } = tool.imageMeta!;
+    const res = await rpc('ide:readImage', { path, digest, toolUseId: tool.toolUseId });
     return res.dataUrl;
   } catch {
     return undefined;
   }
 }
 
-onMounted(async () => {
-  for (const item of items.value) {
-    const id = item.tool.toolUseId;
-    if (thumbs.value[id] !== undefined) continue;
-    const src = await loadSrc(item.meta.filePath);
-    thumbs.value = { ...thumbs.value, [id]: src };
-    if (!src) failed.value = { ...failed.value, [id]: true };
+watch(items, list => {
+  for (const { tool } of list) {
+    const id = tool.toolUseId;
+    if (requested.has(id)) continue;
+    requested.add(id);
+    void loadSrc(tool).then(src => { thumbs.value[id] = src; });
   }
-});
+}, { immediate: true });
+
+function openInEditor(path: string): void {
+  void rpc('ide:openFile', { path }).catch(() => undefined);
+}
 
 function lightboxImages(): LightboxImage[] {
   return items.value.map((item) => ({
     src: thumbs.value[item.tool.toolUseId],
-    load: () => loadSrc(item.meta.filePath),
+    load: () => loadSrc(item.tool),
     name: item.name,
     path: item.meta.filePath,
     width: item.meta.width,
@@ -90,6 +94,8 @@ function statusInfo(status: string): { text: string; color: string; warn: boolea
         :subtitle="item.meta.width ? `${item.meta.width}×${item.meta.height}` : undefined"
         :pin-on-click="false"
         :width="360"
+        openable
+        @open-editor="openInEditor(item.meta.filePath)"
       >
         <button
           type="button"
