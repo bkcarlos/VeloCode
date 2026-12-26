@@ -9,6 +9,7 @@ import type {
   RpcRequestMessage,
   RpcResponseMessage,
 } from '../../shared/protocol.js';
+import { imageDimensions, imageMimeFromPath, isSvgPath } from '../../shared/images.js';
 import type {
   ExecutionBudgetConfig,
   Locale,
@@ -247,7 +248,7 @@ export class VeloCodeViewProvider implements vscode.WebviewViewProvider, vscode.
 
       case 'chat:send': {
         const p = params as RpcMethodMap['chat:send']['params'];
-        const result = await this.agentRunner.submitMessage(p.text, p.context);
+        const result = await this.agentRunner.submitMessage(p.text, p.context, p.images);
         return result as RpcMethodMap[M]['result'];
       }
 
@@ -271,6 +272,7 @@ export class VeloCodeViewProvider implements vscode.WebviewViewProvider, vscode.
               text: removed.text,
               context: removed.context,
               contextLabels: removed.contextLabels,
+              images: removed.images,
               createdAt: removed.createdAt,
             }
           : undefined;
@@ -525,6 +527,27 @@ export class VeloCodeViewProvider implements vscode.WebviewViewProvider, vscode.
         const p = params as RpcMethodMap['ide:openFile']['params'];
         const res = await this.linkService.openFile(p);
         return res as RpcMethodMap[M]['result'];
+      }
+
+      case 'ide:readImage': {
+        const p = params as RpcMethodMap['ide:readImage']['params'];
+        const resolved = await this.linkService.resolvePath(p.path);
+        if (!resolved.exists || !resolved.resolvedPath || resolved.isDirectory) {
+          return { error: 'Image not found in workspace.' } as RpcMethodMap[M]['result'];
+        }
+        const mime = imageMimeFromPath(resolved.resolvedPath) ?? (isSvgPath(resolved.resolvedPath) ? 'image/svg+xml' : undefined);
+        if (!mime) return { error: 'Unsupported image type.' } as RpcMethodMap[M]['result'];
+        const buf = await fs.readFile(resolved.resolvedPath);
+        if (buf.length > 15 * 1024 * 1024) {
+          return { error: 'Image is too large to preview.', bytes: buf.length } as RpcMethodMap[M]['result'];
+        }
+        const dims = mime === 'image/svg+xml' ? undefined : imageDimensions(buf);
+        return {
+          dataUrl: `data:${mime};base64,${buf.toString('base64')}`,
+          width: dims?.width,
+          height: dims?.height,
+          bytes: buf.length,
+        } as RpcMethodMap[M]['result'];
       }
 
       case 'ide:readRange': {

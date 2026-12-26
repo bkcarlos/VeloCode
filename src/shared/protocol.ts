@@ -10,6 +10,7 @@ import type {
   FileChangeRecord,
   FileDiffDetail,
   IdeContextState,
+  ImageAttachment,
   Locale,
   McpScope,
   McpServerConfigInput,
@@ -38,7 +39,7 @@ import type {
 export interface RpcMethodMap {
   'bootstrap': { params: undefined; result: BootstrapState };
   'chat:send': {
-    params: { text: string; context?: AttachedContext };
+    params: { text: string; context?: AttachedContext; images?: ImageAttachment[] };
     /** When a turn is already running the message is queued instead (`queued: true`). */
     result: { started: boolean; turnId: string; queued?: boolean; queueItemId?: string };
   };
@@ -182,6 +183,10 @@ export interface RpcMethodMap {
   'ide:readRange': {
     params: { path: string; startLine: number; endLine: number };
     result: { exists: boolean; text?: string };
+  };
+  'ide:readImage': {
+    params: { path: string };
+    result: { dataUrl?: string; width?: number; height?: number; bytes?: number; error?: string };
   };
   'memory:list': { params: undefined; result: MemoryState };
   'memory:add': { params: { scope: MemoryScope; content: string }; result: MemoryState };

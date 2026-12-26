@@ -35,6 +35,7 @@ import type {
   ExecutionBudgetConfig,
   FileChangeRecord,
   IdeContextState,
+  ImageAttachment,
   Locale,
   McpState,
   MemoryNotice,
@@ -51,6 +52,9 @@ import type {
   ToolCallState,
 } from '@shared/types';
 import { onExtensionEvent, rpc } from './bridge/vscodeApi';
+import { inferSupportsVision } from '@shared/images';
+import { attachmentSrc, type LightboxImage } from './utils/images';
+import ImageLightbox from './components/ImageLightbox.vue';
 import { useI18n } from './i18n';
 import Composer from './components/Composer.vue';
 import BackgroundProcessBar from './components/BackgroundProcessBar.vue';
@@ -139,6 +143,30 @@ const activeModelSupportsReasoning = computed(() => {
   const p = profiles.value.find((item) => item.id === activeProfileId.value);
   return p?.modelId ? inferSupportsReasoning(p.modelId) : true;
 });
+
+const activeModelSupportsVision = computed(() => {
+  const p = profiles.value.find((item) => item.id === activeProfileId.value);
+  return p?.modelId ? inferSupportsVision(p.modelId) : true;
+});
+
+// REQ-10: shared image lightbox (gallery) for user attachments and images read by tools
+const lightbox = ref<{ images: LightboxImage[]; index: number } | null>(null);
+function openLightbox(images: LightboxImage[], index: number): void {
+  lightbox.value = { images, index };
+}
+provide('vcOpenLightbox', openLightbox);
+
+function openAttachmentLightbox(msg: ChatMessage, index: number): void {
+  openLightbox(
+    (msg.attachedImages ?? []).map((img) => ({
+      src: attachmentSrc(img),
+      name: img.name ?? 'image',
+      width: img.width,
+      height: img.height,
+    })),
+    index,
+  );
+}
 
 const starterPrompts = computed(() => {
   const prompts: Array<{ label: string; prompt: string }> = [];
@@ -883,10 +911,14 @@ onUnmounted(() => {
   }
 });
 
-async function handleSend(text: string, context: AttachedContext): Promise<void> {
+async function handleSend(
+  text: string,
+  context: AttachedContext,
+  images?: ImageAttachment[],
+): Promise<void> {
   errorBanner.value = null;
   try {
-    await rpc('chat:send', { text, context });
+    await rpc('chat:send', { text, context, images });
   } catch (err) {
     showError(err instanceof Error ? err.message : String(err));
   }
@@ -1306,6 +1338,31 @@ async function handleSlashCommand(cmd: string, arg?: string): Promise<void> {
               borderColor: 'var(--vc-border-subtle)',
             }"
           >
+            <div v-if="msg.attachedImages?.length" class="flex flex-wrap gap-1.5 mb-1.5" data-testid="user-images">
+              <button
+                v-for="(img, imgIdx) in msg.attachedImages"
+                :key="img.id"
+                type="button"
+                class="w-16 h-16 rounded-md border overflow-hidden cursor-zoom-in"
+                :style="{ borderColor: 'var(--vc-border)' }"
+                :title="`${img.name ?? ''} ${img.width ?? ''}×${img.height ?? ''}`"
+                @click="openAttachmentLightbox(msg, imgIdx)"
+              >
+                <img :src="attachmentSrc(img)" :alt="img.name" class="w-full h-full object-cover" />
+              </button>
+            </div>
+            <div
+              v-if="msg.imageNotice"
+              class="flex items-center gap-1 mb-1.5 text-[11px]"
+              :style="{ color: 'var(--vc-warn)' }"
+            >
+              <AlertTriangle class="w-3 h-3 shrink-0" />
+              <span>{{
+                msg.imageNotice.startsWith('unsupported')
+                  ? t('image.notSentUnsupported', { model: msg.imageNotice.split(':').slice(1).join(':') })
+                  : t('image.notSentTooLarge')
+              }}</span>
+            </div>
             <div v-if="msg.attachedSnippets?.length" class="flex flex-col items-start gap-1 mb-1.5">
               <CodeRefChip v-for="snip in msg.attachedSnippets" :key="snip.id" :snippet="snip" />
             </div>
@@ -1696,6 +1753,7 @@ async function handleSlashCommand(cmd: string, arg?: string): Promise<void> {
       :approval-mode="securityPolicy.approvalMode"
       :reasoning-effort="thinkingPreferences.reasoningEffort"
       :active-model-supports-reasoning="activeModelSupportsReasoning"
+      :active-model-supports-vision="activeModelSupportsVision"
       :is-running="isRunning"
       :has-active-profile="hasActiveProfile"
       @send="handleSend"
@@ -1711,6 +1769,13 @@ async function handleSlashCommand(cmd: string, arg?: string): Promise<void> {
         }
       "
       @open-settings="openSettingsTab('profiles')"
+    />
+
+    <ImageLightbox
+      v-if="lightbox"
+      :images="lightbox.images"
+      :start-index="lightbox.index"
+      @close="lightbox = null"
     />
 
     <SettingsDrawer

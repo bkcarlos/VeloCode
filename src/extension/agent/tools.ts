@@ -4,6 +4,7 @@ import * as path from 'node:path';
 import type { AgentTool, AgentToolResult } from '@mariozechner/pi-agent-core';
 import type { TSchema } from '@mariozechner/pi-ai';
 import type { TaskPlanState, TodoItem, TodoItemStatus } from '../../shared/types.js';
+import { formatBytes, imageDimensions, imageMimeFromPath, isSvgPath, MAX_IMAGE_BYTES } from '../../shared/images.js';
 import { isLikelyDaemonCommand, killProcessTree, type BackgroundProcessManager } from './BackgroundProcessManager.js';
 
 export type TypeBoxFactory = typeof import('@mariozechner/pi-ai').Type;
@@ -25,6 +26,8 @@ export interface CodingToolsHooks {
    * background) and again with `null` when it finishes.
    */
   onForegroundCommand?: (toolCallId: string, moveToBackground: (() => string | undefined) | null) => void;
+  /** REQ-10: whether the active model accepts image input (images are returned natively when true) */
+  visionSupported?: boolean;
 }
 
 const MAX_READ_CHARS = 30_000;
@@ -182,7 +185,7 @@ export function createCodingTools(
     name: 'Read',
     label: 'Read File',
     description:
-      'Read a text file from disk with line numbers. Supports optional 1-based line offset and limit (default 200 lines).',
+      'Read a text file from disk with line numbers (optional 1-based offset/limit, default 200 lines). Images (PNG/JPG/WebP/GIF) are returned as images for visual inspection; SVG is returned as text.',
     parameters: Type.Object({
       file_path: Type.String({ description: 'Absolute or workspace-relative path to the file.' }),
       offset: Type.Optional(
@@ -195,6 +198,36 @@ export function createCodingTools(
     async execute(_toolCallId, rawParams) {
       const params = rawParams as { file_path: string; offset?: number; limit?: number };
       const fullPath = resolveWorkspacePath(params.file_path, cwd);
+      const rel = path.relative(cwd, fullPath) || fullPath;
+
+      // REQ-10: raster images are returned as native ImageContent for vision-capable models
+      const imageMime = imageMimeFromPath(fullPath);
+      if (imageMime) {
+        const imgBuf = await fs.readFile(fullPath);
+        const dims = imageDimensions(imgBuf);
+        const dimText = dims ? `${dims.width}×${dims.height}` : 'unknown size';
+        const meta = { filePath: fullPath, mimeType: imageMime, width: dims?.width, height: dims?.height, bytes: imgBuf.length };
+        if (hooks?.visionSupported === false) {
+          return textResult(
+            `Image ${rel} (${dimText}, ${formatBytes(imgBuf.length)}) was NOT sent: the current model does not support image input. Ask the user to switch to a vision-capable model if the image content is needed.`,
+            { image: { ...meta, visionStatus: 'unsupported' } },
+          );
+        }
+        if (imgBuf.length > MAX_IMAGE_BYTES) {
+          return textResult(
+            `Image ${rel} (${dimText}, ${formatBytes(imgBuf.length)}) exceeds the ${formatBytes(MAX_IMAGE_BYTES)} limit and was not sent.`,
+            { image: { ...meta, visionStatus: 'too-large' } },
+          );
+        }
+        return {
+          content: [
+            { type: 'text', text: `Image ${rel} (${dimText}, ${formatBytes(imgBuf.length)}):` },
+            { type: 'image', data: imgBuf.toString('base64'), mimeType: imageMime },
+          ],
+          details: { image: { ...meta, visionStatus: 'sent' } },
+        };
+      }
+
       const buf = await fs.readFile(fullPath);
       if (isLikelyBinary(buf)) {
         throw new Error(`File appears to be binary (${buf.byteLength} bytes): ${params.file_path}`);
@@ -227,6 +260,10 @@ export function createCodingTools(
         truncated,
         // REQ-09: exact line-numbered content the model sees (for hover previews)
         content: text,
+        // REQ-10: SVGs are read as text but still previewable as images in the UI
+        image: isSvgPath(fullPath)
+          ? { filePath: fullPath, mimeType: 'image/svg+xml', bytes: buf.length, visionStatus: 'svg-text' }
+          : undefined,
       });
     },
   };

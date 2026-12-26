@@ -10,6 +10,7 @@ import {
 import type { ApprovalDecision, FileChangeRecord, ToolCallState } from '@shared/types';
 import { useI18n } from '../i18n';
 import ReadToolLabel from './ReadToolLabel.vue';
+import ImageReadLabel from './ImageReadLabel.vue';
 
 const { t } = useI18n();
 
@@ -31,8 +32,11 @@ const showRawJson = ref(false);
 const isPlainRead = computed(
   () =>
     props.tool.toolName === 'Read' &&
+    !props.tool.imageMeta &&
     (props.tool.status === 'completed' || props.tool.status === 'running'),
 );
+// REQ-10: image reads render with thumbnail, resolution and Vision status
+const isImageRead = computed(() => props.tool.toolName === 'Read' && Boolean(props.tool.imageMeta));
 
 // REQ-04: "Move to background" for long-running foreground Bash commands
 const foregroundCommands = inject<Set<string>>('vcForegroundCommands', new Set());
@@ -241,7 +245,8 @@ function onDecision(decision: ApprovalDecision): void {
 </script>
 
 <template>
-  <ReadToolLabel v-if="isPlainRead" :tools="[tool]" />
+  <ImageReadLabel v-if="isImageRead" :tools="[tool]" />
+  <ReadToolLabel v-else-if="isPlainRead" :tools="[tool]" />
   <div v-else class="text-xs">
     <!-- Claude Code Style Compact Tool Timeline Row -->
     <div

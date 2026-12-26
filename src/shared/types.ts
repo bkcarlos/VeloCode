@@ -135,6 +135,30 @@ export interface ToolCallState {
   approval?: PendingApproval;
   /** REQ-09: exact range & content sent to the model by the Read tool */
   readMeta?: ReadMeta;
+  /** REQ-10: image read by the Read tool (data fetched lazily for previews) */
+  imageMeta?: ImageMeta;
+}
+
+export type ImageVisionStatus = 'sent' | 'unsupported' | 'too-large' | 'svg-text';
+
+export interface ImageMeta {
+  filePath: string;
+  mimeType: string;
+  width?: number;
+  height?: number;
+  bytes: number;
+  visionStatus: ImageVisionStatus;
+}
+
+/** REQ-10: image attached by the user in the composer (base64 without data: prefix). */
+export interface ImageAttachment {
+  id: string;
+  name?: string;
+  mimeType: string;
+  data: string;
+  width?: number;
+  height?: number;
+  bytes?: number;
 }
 
 export interface ReadMeta {
@@ -295,6 +319,8 @@ export interface QueuedMessage {
   id: string;
   text: string;
   context?: AttachedContext;
+  /** REQ-10: images attached to the queued message */
+  images?: ImageAttachment[];
   /** Display labels of the IDE context snapshot captured at enqueue time */
   contextLabels?: string[];
   createdAt: number;
@@ -333,6 +359,10 @@ export interface ChatMessage {
   attachedContextLabel?: string[];
   /** REQ-08: semantic code selections attached to this (user) message */
   attachedSnippets?: CodeSnippetRef[];
+  /** REQ-10: images attached by the user */
+  attachedImages?: ImageAttachment[];
+  /** REQ-10: e.g. images were not sent because the model lacks vision */
+  imageNotice?: string;
   usage?: TokenUsageSummary;
   pauseNotice?: TurnPauseNotice;
   compactions?: CompactionNotice[];

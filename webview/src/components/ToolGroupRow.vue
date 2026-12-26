@@ -5,6 +5,7 @@ import { readFilePathOf } from '@shared/readLabel';
 import type { ApprovalDecision, FileChangeRecord, ToolCallState } from '@shared/types';
 import { useI18n } from '../i18n';
 import ReadToolLabel from './ReadToolLabel.vue';
+import ImageReadLabel from './ImageReadLabel.vue';
 import ToolCallCard from './ToolCallCard.vue';
 
 const { t } = useI18n();
@@ -197,12 +198,25 @@ const visibleTools = computed(() => {
 // REQ-09: merge multiple reads of the same file into a single `read file:1-50, 180-240` row
 type DisplayItem =
   | { kind: 'read'; key: string; tools: ToolCallState[] }
+  | { kind: 'images'; key: string; tools: ToolCallState[] }
   | { kind: 'tool'; key: string; tool: ToolCallState };
 
 const displayItems = computed<DisplayItem[]>(() => {
   const items: DisplayItem[] = [];
   const readIndex = new Map<string, number>();
+  let imagesIdx = -1;
   for (const tool of visibleTools.value) {
+    // REQ-10: all image reads in a trajectory collapse into one horizontal gallery strip
+    if (tool.toolName === 'Read' && tool.imageMeta) {
+      if (imagesIdx >= 0) {
+        const item = items[imagesIdx];
+        if (item.kind === 'images') item.tools.push(tool);
+      } else {
+        imagesIdx = items.length;
+        items.push({ kind: 'images', key: tool.toolUseId, tools: [tool] });
+      }
+      continue;
+    }
     const isPlainRead =
       tool.toolName === 'Read' &&
       tool.status !== 'error' &&
@@ -324,6 +338,7 @@ function matchFileChange(tool: ToolCallState): FileChangeRecord | undefined {
 
       <template v-for="item in displayItems" :key="item.key">
         <ReadToolLabel v-if="item.kind === 'read'" :tools="item.tools" />
+        <ImageReadLabel v-else-if="item.kind === 'images'" :tools="item.tools" />
         <ToolCallCard
           v-else
           :tool="item.tool"

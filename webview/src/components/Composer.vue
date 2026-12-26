@@ -8,6 +8,7 @@ import {
   Check,
   Code2,
   FileText,
+  ImagePlus,
   ListPlus,
   Navigation,
   Shield,
@@ -20,11 +21,13 @@ import type {
   ApprovalMode,
   AttachedContext,
   IdeContextState,
+  ImageAttachment,
   ModelProfilePublic,
   ReasoningEffort,
 } from '@shared/types';
 import { rpc } from '../bridge/vscodeApi';
 import { useI18n } from '../i18n';
+import { ACCEPTED_IMAGE_TYPES, attachmentSrc, fileToAttachment } from '../utils/images';
 import ModelPicker from './ModelPicker.vue';
 
 const { t } = useI18n();
@@ -36,12 +39,13 @@ const props = defineProps<{
   approvalMode: ApprovalMode;
   reasoningEffort: ReasoningEffort;
   activeModelSupportsReasoning: boolean;
+  activeModelSupportsVision?: boolean;
   isRunning: boolean;
   hasActiveProfile: boolean;
 }>();
 
 const emit = defineEmits<{
-  send: [text: string, context: AttachedContext];
+  send: [text: string, context: AttachedContext, images?: ImageAttachment[]];
   steer: [text: string, context: AttachedContext];
   abort: [];
   toggleApprovalMode: [];
@@ -114,6 +118,65 @@ const includeActiveFile = ref(true);
 const includeSelection = ref(false);
 const includeDiagnostics = ref(false);
 const extraFiles = ref<string[]>([]);
+
+// REQ-10: image attachments (paste / drag & drop / file picker)
+const images = ref<ImageAttachment[]>([]);
+const imageError = ref<string | null>(null);
+const dragActive = ref(false);
+const fileInputRef = ref<HTMLInputElement | null>(null);
+
+async function addImageFiles(files: File[]): Promise<void> {
+  imageError.value = null;
+  for (const file of files) {
+    if (!ACCEPTED_IMAGE_TYPES.includes(file.type)) continue;
+    if (images.value.length >= 10) {
+      imageError.value = t('composer.imageLimit');
+      break;
+    }
+    try {
+      images.value.push(await fileToAttachment(file));
+    } catch (err) {
+      imageError.value = err instanceof Error ? err.message : String(err);
+    }
+  }
+}
+
+function onPaste(e: ClipboardEvent): void {
+  const files = Array.from(e.clipboardData?.items ?? [])
+    .filter((it) => it.kind === 'file' && it.type.startsWith('image/'))
+    .map((it) => it.getAsFile())
+    .filter((f): f is File => Boolean(f));
+  if (files.length > 0) {
+    e.preventDefault();
+    void addImageFiles(files);
+  }
+}
+
+function onDragOver(e: DragEvent): void {
+  if (Array.from(e.dataTransfer?.items ?? []).some((it) => it.kind === 'file')) {
+    e.preventDefault();
+    dragActive.value = true;
+  }
+}
+
+function onDrop(e: DragEvent): void {
+  dragActive.value = false;
+  const files = Array.from(e.dataTransfer?.files ?? []).filter((f) => f.type.startsWith('image/'));
+  if (files.length > 0) {
+    e.preventDefault();
+    void addImageFiles(files);
+  }
+}
+
+function onFilePicked(e: Event): void {
+  const input = e.target as HTMLInputElement;
+  void addImageFiles(Array.from(input.files ?? []));
+  input.value = '';
+}
+
+function removeImage(id: string): void {
+  images.value = images.value.filter((img) => img.id !== id);
+}
 
 // @ File Picker state
 const showFilePicker = ref(false);
@@ -268,7 +331,7 @@ function removeExtraFile(file: string): void {
 
 function submit(mode: 'send' | 'steer' = 'send'): void {
   const text = draft.value.trim();
-  if (!text) return;
+  if (!text && images.value.length === 0) return;
 
   // Direct slash command execution on Enter (supports optional arguments like `/compact focus on auth`)
   if (text.startsWith('/')) {
@@ -307,7 +370,9 @@ function submit(mode: 'send' | 'steer' = 'send'): void {
   if (mode === 'steer' && props.isRunning) {
     emit('steer', text, ctx);
   } else {
-    emit('send', text, ctx);
+    emit('send', text, ctx, images.value.length > 0 ? [...images.value] : undefined);
+    images.value = [];
+    imageError.value = null;
   }
   draft.value = '';
   extraFiles.value = [];
@@ -447,7 +512,45 @@ function onKeydown(e: KeyboardEvent): void {
     </div>
 
     <!-- Claude Code Unified Rounded Composer Card -->
-    <div class="vc-composer-shell rounded-xl overflow-visible">
+    <div
+      class="vc-composer-shell rounded-xl overflow-visible"
+      :style="dragActive ? { outline: '1px dashed var(--vc-brand)', outlineOffset: '2px' } : {}"
+      @dragover="onDragOver"
+      @dragleave="dragActive = false"
+      @drop="onDrop"
+    >
+      <!-- REQ-10: attached image thumbnails -->
+      <div v-if="images.length > 0 || imageError" class="px-2.5 pt-2 space-y-1">
+        <div v-if="images.length > 0" class="flex flex-wrap gap-1.5">
+          <div
+            v-for="img in images"
+            :key="img.id"
+            class="relative w-12 h-12 rounded-md border overflow-hidden group"
+            :style="{ borderColor: 'var(--vc-border)' }"
+            :title="`${img.name ?? ''} ${img.width ?? ''}×${img.height ?? ''}`"
+            data-testid="composer-image"
+          >
+            <img :src="attachmentSrc(img)" :alt="img.name" class="w-full h-full object-cover" />
+            <button
+              type="button"
+              class="absolute top-0 right-0 p-0.5 rounded-bl bg-black/60 text-white opacity-0 group-hover:opacity-100 cursor-pointer"
+              :title="t('composer.removeImage')"
+              @click="removeImage(img.id)"
+            >
+              <X class="w-3 h-3" />
+            </button>
+          </div>
+        </div>
+        <div
+          v-if="images.length > 0 && activeModelSupportsVision === false"
+          class="flex items-center gap-1 text-[10.5px]"
+          :style="{ color: 'var(--vc-warn)' }"
+        >
+          <AlertTriangle class="w-3 h-3 shrink-0" />
+          <span>{{ t('composer.visionUnsupported') }}</span>
+        </div>
+        <div v-if="imageError" class="text-[10.5px]" :style="{ color: 'var(--vc-danger)' }">{{ imageError }}</div>
+      </div>
       <!-- Context Chips Bar (compact, docked inside top of composer) -->
       <div
         v-if="hasAnyContextChips"
@@ -575,6 +678,7 @@ function onKeydown(e: KeyboardEvent): void {
           "
           @input="handleInput"
           @keydown="onKeydown"
+          @paste="onPaste"
         />
       </div>
 
@@ -689,6 +793,25 @@ function onKeydown(e: KeyboardEvent): void {
         </div>
 
         <div class="flex items-center gap-1 shrink-0">
+          <!-- REQ-10: attach images -->
+          <button
+            type="button"
+            class="p-1.5 rounded-md vc-hover cursor-pointer opacity-65 hover:opacity-100"
+            :title="t('composer.attachImage')"
+            data-testid="composer-attach-image"
+            @click="fileInputRef?.click()"
+          >
+            <ImagePlus class="w-3.5 h-3.5" />
+          </button>
+          <input
+            ref="fileInputRef"
+            type="file"
+            class="hidden"
+            accept="image/png,image/jpeg,image/webp,image/gif"
+            multiple
+            @change="onFilePicked"
+          />
+
           <!-- Quick @ File Mention Trigger -->
           <button
             type="button"
@@ -717,7 +840,7 @@ function onKeydown(e: KeyboardEvent): void {
               type="button"
               class="w-7 h-7 rounded-lg flex items-center justify-center cursor-pointer shrink-0 transition-opacity disabled:opacity-35"
               :style="{ backgroundColor: 'var(--vc-brand)', color: '#ffffff' }"
-              :disabled="!draft.trim() || (!draft.trim().startsWith('/') && !hasActiveProfile)"
+              :disabled="(!draft.trim() && images.length === 0) || (!draft.trim().startsWith('/') && !hasActiveProfile)"
               :title="t('composer.queueTitle')"
               data-testid="composer-queue"
               @click="submit('send')"
@@ -739,7 +862,7 @@ function onKeydown(e: KeyboardEvent): void {
             type="button"
             class="w-7 h-7 rounded-lg flex items-center justify-center cursor-pointer shrink-0 transition-opacity disabled:opacity-35"
             :style="{ backgroundColor: 'var(--vc-brand)', color: '#ffffff' }"
-            :disabled="!draft.trim() || (!draft.trim().startsWith('/') && !hasActiveProfile)"
+            :disabled="(!draft.trim() && images.length === 0) || (!draft.trim().startsWith('/') && !hasActiveProfile)"
             :title="t('composer.sendTitle')"
             @click="submit('send')"
           >

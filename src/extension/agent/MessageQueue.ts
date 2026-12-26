@@ -2,6 +2,7 @@ import * as crypto from 'node:crypto';
 import type {
   AttachedContext,
   CodeSnippetRef,
+  ImageAttachment,
   MessageQueueState,
   PendingSteer,
   QueuePauseReason,
@@ -40,7 +41,11 @@ export class MessageQueue {
 
   getState(): MessageQueueState {
     return {
-      items: this.items.map(({ contextPrefix: _prefix, contextSnippets: _snips, ...pub }) => ({ ...pub })),
+      items: this.items.map(({ contextPrefix: _prefix, contextSnippets: _snips, ...pub }) => ({
+        ...pub,
+        // Keep queue events light: image payloads stay in the extension host
+        images: pub.images?.map((img) => ({ ...img, data: '' })),
+      })),
       pendingSteers: this.steers.map((s) => ({ ...s })),
       paused: this.paused,
       pauseReason: this.paused ? this.pauseReason : undefined,
@@ -70,11 +75,13 @@ export class MessageQueue {
     contextPrefix: string,
     labels: string[],
     snippets?: CodeSnippetRef[],
+    images?: ImageAttachment[],
   ): QueuedEntry {
     const entry: QueuedEntry = {
       id: `q_${crypto.randomUUID().slice(0, 10)}`,
       text,
       context,
+      images: images && images.length > 0 ? images : undefined,
       contextLabels: labels.length > 0 ? labels : undefined,
       createdAt: Date.now(),
       contextPrefix,

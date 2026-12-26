@@ -2,6 +2,7 @@
 import { computed, nextTick, ref } from 'vue';
 import {
   GripVertical,
+  ImageIcon,
   ListOrdered,
   Navigation,
   Pause,
@@ -291,7 +292,14 @@ function onItemKeydown(e: KeyboardEvent, id: string): void {
         >
           {{ item.text }}
         </div>
-        <div v-if="item.contextLabels?.length" class="flex flex-wrap gap-1 mt-0.5">
+        <div v-if="item.contextLabels?.length || item.images?.length" class="flex flex-wrap gap-1 mt-0.5">
+          <span
+            v-if="item.images?.length"
+            class="px-1 rounded text-[9.5px] inline-flex items-center gap-0.5"
+            :style="{ backgroundColor: 'var(--vc-code-bg)', color: 'var(--vc-fg-muted)' }"
+          >
+            <ImageIcon class="w-2.5 h-2.5" />{{ item.images.length }}
+          </span>
           <span
             v-for="label in item.contextLabels"
             :key="label"

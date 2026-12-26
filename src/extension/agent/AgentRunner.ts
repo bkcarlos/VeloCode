@@ -5,6 +5,7 @@ import type { Api, AssistantMessage, Model } from '@mariozechner/pi-ai';
 import { appendCompactionNotice } from '../../shared/compaction.js';
 import { DEFAULT_EXECUTION_BUDGET, DEFAULT_THINKING_PREFERENCES } from '../../shared/defaults.js';
 import { inferSupportsReasoning, resolveThinkingLevel } from '../../shared/thinkingIntent.js';
+import { inferSupportsVision, MAX_IMAGE_BYTES } from '../../shared/images.js';
 import type {
   ApprovalDecision,
   AttachedContext,
@@ -14,6 +15,8 @@ import type {
   CompactionNotice,
   ExecutionBudgetConfig,
   FileChangeRecord,
+  ImageAttachment,
+  ImageMeta,
   MessageQueueState,
   MemoryNotice,
   MessageSegment,
@@ -195,7 +198,7 @@ export function buildPiModel(profile: ModelProfile): Model<Api> {
     id: profile.modelId,
     name: profile.modelId,
     reasoning: inferSupportsReasoning(profile.modelId),
-    input: ['text', 'image'] as ('text' | 'image')[],
+    input: (inferSupportsVision(profile.modelId) ? ['text', 'image'] : ['text']) as ('text' | 'image')[],
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     contextWindow: inferModelContextWindow(profile.modelId),
     maxTokens: 16_384,
@@ -333,6 +336,13 @@ function extractResultText(result: unknown): string {
 function summarizeToolResult(result: unknown): string {
   const text = extractResultText(result);
   return text.length > 800 ? `${text.slice(0, 800)}\n... [truncated]` : text;
+}
+
+/** REQ-10: image metadata reported by the Read tool (data is fetched lazily by the webview). */
+function extractImageMeta(result: unknown): ImageMeta | undefined {
+  const image = asRecord(asRecord(asRecord(result).details).image);
+  if (typeof image.filePath !== 'string' || typeof image.mimeType !== 'string') return undefined;
+  return image as unknown as ImageMeta;
 }
 
 /** REQ-09: exact Read range + content (no 800-char preview truncation) for hover previews. */
@@ -474,14 +484,15 @@ export class AgentRunner {
   async submitMessage(
     userText: string,
     attachedContext?: AttachedContext,
+    images?: ImageAttachment[],
   ): Promise<{ started: boolean; turnId: string; queued?: boolean; queueItemId?: string }> {
     if (this.running) {
       const snapshot = this.ideContextService.buildPromptWithContext('', attachedContext);
-      const entry = this.queue.enqueue(userText, attachedContext, snapshot.prompt, snapshot.labels, snapshot.snippets);
+      const entry = this.queue.enqueue(userText, attachedContext, snapshot.prompt, snapshot.labels, snapshot.snippets, images);
       this.logger.info(`[queue] Queued follow-up message ${entry.id} (queue size=${this.queue.size()})`);
       return { started: false, turnId: '', queued: true, queueItemId: entry.id };
     }
-    return this.sendMessage(userText, attachedContext);
+    return this.sendMessage(userText, attachedContext, undefined, images);
   }
 
   /**
@@ -599,11 +610,16 @@ export class AgentRunner {
     const next = this.queue.shift();
     if (!next) return false;
     try {
-      await this.sendMessage(next.text, next.context, {
-        contextPrefix: next.contextPrefix,
-        labels: next.contextLabels ?? [],
-        snippets: next.contextSnippets,
-      });
+      await this.sendMessage(
+        next.text,
+        next.context,
+        {
+          contextPrefix: next.contextPrefix,
+          labels: next.contextLabels ?? [],
+          snippets: next.contextSnippets,
+        },
+        next.images,
+      );
       return true;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -726,6 +742,7 @@ export class AgentRunner {
     userText: string,
     attachedContext?: AttachedContext,
     contextSnapshot?: { contextPrefix: string; labels: string[]; snippets?: CodeSnippetRef[] },
+    images?: ImageAttachment[],
   ): Promise<{ started: boolean; turnId: string }> {
     if (this.running) {
       throw new Error('An agent turn is already running. Please wait or click Stop first.');
@@ -758,6 +775,25 @@ export class AgentRunner {
       attachedContextLabel: labels.length > 0 ? labels : undefined,
       attachedSnippets: snippets && snippets.length > 0 ? snippets : undefined,
     };
+
+    // REQ-10: user images are sent natively as ImageContent when the model supports vision
+    let effectivePrompt = prompt;
+    let imagesToSend: ImageAttachment[] = [];
+    if (images && images.length > 0) {
+      userMsg.attachedImages = images;
+      const vision = inferSupportsVision(upstream.profile.modelId);
+      const oversized = images.filter((img) => Math.floor((img.data.length * 3) / 4) > MAX_IMAGE_BYTES);
+      if (!vision) {
+        userMsg.imageNotice = `unsupported:${upstream.profile.modelId}`;
+        effectivePrompt += `\n\n[The user attached ${images.length} image(s), but the current model (${upstream.profile.modelId}) does not support image input, so they were not sent.]`;
+      } else {
+        imagesToSend = images.filter((img) => !oversized.includes(img));
+        if (oversized.length > 0) {
+          userMsg.imageNotice = `too-large:${oversized.length}`;
+          effectivePrompt += `\n\n[${oversized.length} attached image(s) exceeded the size limit and were not sent.]`;
+        }
+      }
+    }
     await this.sessionManager.appendMessage(userMsg);
     this.emitEvent({ kind: 'event:userMessage', payload: userMsg });
 
@@ -790,7 +826,7 @@ export class AgentRunner {
     this.abortedByUser = false;
     this.emitEvent({ kind: 'event:runningState', payload: { isRunning: true } });
 
-    void this.executeTurn(prompt, turnId, assistantMsgId, upstream.profile, upstream.apiKey);
+    void this.executeTurn(effectivePrompt, turnId, assistantMsgId, upstream.profile, upstream.apiKey, imagesToSend);
     return { started: true, turnId };
   }
 
@@ -978,6 +1014,7 @@ export class AgentRunner {
     assistantMsgId: string,
     profile: ModelProfile,
     apiKey: string,
+    images: ImageAttachment[] = [],
   ): Promise<void> {
     const startedAt = Date.now();
     const workspaceRoots = this.ideContextService.getWorkspaceRoots();
@@ -1132,6 +1169,7 @@ export class AgentRunner {
             }
           : undefined,
         background: this.backgroundManager ?? undefined,
+        visionSupported: model.input.includes('image'),
         onForegroundCommand: (toolCallId, move) => {
           if (move) {
             this.foregroundCommands.set(toolCallId, move);
@@ -1614,6 +1652,7 @@ export class AgentRunner {
               startedAt: existing?.startedAt ?? Date.now(),
               endedAt: Date.now(),
               readMeta: !event.isError && event.toolName === 'Read' ? extractReadMeta(event.result) : undefined,
+              imageMeta: event.toolName === 'Read' ? extractImageMeta(event.result) : undefined,
             });
             break;
           }
@@ -1625,7 +1664,10 @@ export class AgentRunner {
       );
 
       try {
-        await agent.prompt(prompt);
+        await agent.prompt(
+          prompt,
+          images.map((img) => ({ type: 'image' as const, data: img.data, mimeType: img.mimeType })),
+        );
 
         // One-time automatic Context Overflow recovery: compact via L2 and retry seamlessly
         const candidateErr = turnError || agent.state.errorMessage;
