@@ -527,6 +527,12 @@ export class VeloCodeViewProvider implements vscode.WebviewViewProvider, vscode.
         return res as RpcMethodMap[M]['result'];
       }
 
+      case 'ide:readRange': {
+        const p = params as RpcMethodMap['ide:readRange']['params'];
+        const res = await this.ideContextService.readRange(p.path, p.startLine, p.endLine);
+        return res as RpcMethodMap[M]['result'];
+      }
+
       case 'memory:list': {
         this.memoryManager?.invalidate();
         return (await this.memoryState()) as RpcMethodMap[M]['result'];

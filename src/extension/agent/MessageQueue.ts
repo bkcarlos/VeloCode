@@ -1,6 +1,7 @@
 import * as crypto from 'node:crypto';
 import type {
   AttachedContext,
+  CodeSnippetRef,
   MessageQueueState,
   PendingSteer,
   QueuePauseReason,
@@ -14,6 +15,8 @@ import type {
 export interface QueuedEntry extends QueuedMessage {
   /** `<ide_context>…</ide_context>\n\n` prefix snapshot (empty when no context attached) */
   contextPrefix: string;
+  /** REQ-08: structured code selections captured at enqueue time */
+  contextSnippets?: CodeSnippetRef[];
 }
 
 /**
@@ -37,7 +40,7 @@ export class MessageQueue {
 
   getState(): MessageQueueState {
     return {
-      items: this.items.map(({ contextPrefix: _prefix, ...pub }) => ({ ...pub })),
+      items: this.items.map(({ contextPrefix: _prefix, contextSnippets: _snips, ...pub }) => ({ ...pub })),
       pendingSteers: this.steers.map((s) => ({ ...s })),
       paused: this.paused,
       pauseReason: this.paused ? this.pauseReason : undefined,
@@ -66,6 +69,7 @@ export class MessageQueue {
     context: AttachedContext | undefined,
     contextPrefix: string,
     labels: string[],
+    snippets?: CodeSnippetRef[],
   ): QueuedEntry {
     const entry: QueuedEntry = {
       id: `q_${crypto.randomUUID().slice(0, 10)}`,
@@ -74,6 +78,7 @@ export class MessageQueue {
       contextLabels: labels.length > 0 ? labels : undefined,
       createdAt: Date.now(),
       contextPrefix,
+      contextSnippets: snippets && snippets.length > 0 ? snippets : undefined,
     };
     this.items.push(entry);
     this.emit();

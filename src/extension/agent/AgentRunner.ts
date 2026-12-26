@@ -10,6 +10,7 @@ import type {
   AttachedContext,
   BudgetMode,
   ChatMessage,
+  CodeSnippetRef,
   CompactionNotice,
   ExecutionBudgetConfig,
   FileChangeRecord,
@@ -461,7 +462,7 @@ export class AgentRunner {
   ): Promise<{ started: boolean; turnId: string; queued?: boolean; queueItemId?: string }> {
     if (this.running) {
       const snapshot = this.ideContextService.buildPromptWithContext('', attachedContext);
-      const entry = this.queue.enqueue(userText, attachedContext, snapshot.prompt, snapshot.labels);
+      const entry = this.queue.enqueue(userText, attachedContext, snapshot.prompt, snapshot.labels, snapshot.snippets);
       this.logger.info(`[queue] Queued follow-up message ${entry.id} (queue size=${this.queue.size()})`);
       return { started: false, turnId: '', queued: true, queueItemId: entry.id };
     }
@@ -586,6 +587,7 @@ export class AgentRunner {
       await this.sendMessage(next.text, next.context, {
         contextPrefix: next.contextPrefix,
         labels: next.contextLabels ?? [],
+        snippets: next.contextSnippets,
       });
       return true;
     } catch (err) {
@@ -708,7 +710,7 @@ export class AgentRunner {
   async sendMessage(
     userText: string,
     attachedContext?: AttachedContext,
-    contextSnapshot?: { contextPrefix: string; labels: string[] },
+    contextSnapshot?: { contextPrefix: string; labels: string[]; snippets?: CodeSnippetRef[] },
   ): Promise<{ started: boolean; turnId: string }> {
     if (this.running) {
       throw new Error('An agent turn is already running. Please wait or click Stop first.');
@@ -725,8 +727,12 @@ export class AgentRunner {
     }
 
     const turnId = `turn_${crypto.randomUUID().slice(0, 10)}`;
-    const { prompt, labels } = contextSnapshot
-      ? { prompt: `${contextSnapshot.contextPrefix}${userText}`, labels: contextSnapshot.labels }
+    const { prompt, labels, snippets } = contextSnapshot
+      ? {
+          prompt: `${contextSnapshot.contextPrefix}${userText}`,
+          labels: contextSnapshot.labels,
+          snippets: contextSnapshot.snippets,
+        }
       : this.ideContextService.buildPromptWithContext(userText, attachedContext);
 
     const userMsg: ChatMessage = {
@@ -735,6 +741,7 @@ export class AgentRunner {
       content: userText,
       createdAt: Date.now(),
       attachedContextLabel: labels.length > 0 ? labels : undefined,
+      attachedSnippets: snippets && snippets.length > 0 ? snippets : undefined,
     };
     await this.sessionManager.appendMessage(userMsg);
     this.emitEvent({ kind: 'event:userMessage', payload: userMsg });

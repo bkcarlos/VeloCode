@@ -1,7 +1,10 @@
+import * as crypto from 'node:crypto';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
+import { findEnclosingSymbol, type SimpleSymbol } from '../../shared/codeRef.js';
 import type {
   AttachedContext,
+  CodeSnippetRef,
   IdeContextState,
   IdeDiagnosticItem,
 } from '../../shared/types.js';
@@ -15,6 +18,7 @@ export class IdeContextService implements vscode.Disposable {
   readonly onDidChange = this.onDidChangeEmitter.event;
   private debounceTimer: NodeJS.Timeout | null = null;
   private lastState: IdeContextState;
+  private symbolCache: { key: string; name?: string; kind?: string } | null = null;
 
   constructor() {
     this.lastState = this.captureState();
@@ -33,8 +37,14 @@ export class IdeContextService implements vscode.Disposable {
     }
     this.debounceTimer = setTimeout(() => {
       this.debounceTimer = null;
-      this.lastState = this.captureState();
-      this.onDidChangeEmitter.fire(this.lastState);
+      void (async () => {
+        const editor = vscode.window.activeTextEditor;
+        if (editor && !editor.selection.isEmpty && editor.document.uri.scheme === 'file') {
+          await this.resolveSymbol(editor);
+        }
+        this.lastState = this.captureState();
+        this.onDidChangeEmitter.fire(this.lastState);
+      })();
     }, 150);
   }
 
@@ -77,6 +87,8 @@ export class IdeContextService implements vscode.Disposable {
 
       if (!editor.selection.isEmpty) {
         const rawText = editor.document.getText(editor.selection);
+        const symKey = `${editor.document.uri.toString()}:${editor.document.version}:${editor.selection.start.line}-${editor.selection.end.line}`;
+        const sym = this.symbolCache?.key === symKey ? this.symbolCache : undefined;
         selection = {
           filePath,
           relativePath,
@@ -86,6 +98,9 @@ export class IdeContextService implements vscode.Disposable {
             rawText.length > MAX_SELECTION_CHARS
               ? `${rawText.slice(0, MAX_SELECTION_CHARS)}\n... [truncated]`
               : rawText,
+          symbolName: sym?.name,
+          symbolKind: sym?.kind,
+          languageId: editor.document.languageId,
         };
       }
 
@@ -141,10 +156,11 @@ export class IdeContextService implements vscode.Disposable {
   buildPromptWithContext(
     userPrompt: string,
     attached?: AttachedContext,
-  ): { prompt: string; labels: string[] } {
+  ): { prompt: string; labels: string[]; snippets: CodeSnippetRef[] } {
     const state = this.captureState();
     const sections: string[] = [];
     const labels: string[] = [];
+    const snippets: CodeSnippetRef[] = [];
 
     if (attached?.includeActiveFile && state.activeFile) {
       sections.push(
@@ -155,10 +171,25 @@ export class IdeContextService implements vscode.Disposable {
 
     if (attached?.includeSelection && state.selection) {
       const sel = state.selection;
+      const symbolNote = sel.symbolName
+        ? `, inside ${(sel.symbolKind ?? 'symbol').toLowerCase()} \`${sel.symbolName}\``
+        : '';
       sections.push(
-        `Selected code from \`${sel.relativePath}\` (lines ${sel.startLine}-${sel.endLine}):\n\`\`\`\n${sel.text}\n\`\`\``,
+        `Selected code from \`${sel.relativePath}\` (lines ${sel.startLine}-${sel.endLine}${symbolNote}):\n\`\`\`\n${sel.text}\n\`\`\``,
       );
       labels.push(`${sel.relativePath}:${sel.startLine}-${sel.endLine}`);
+      snippets.push({
+        id: `snip_${crypto.randomUUID().slice(0, 8)}`,
+        filePath: sel.filePath,
+        relativePath: sel.relativePath,
+        startLine: sel.startLine,
+        endLine: sel.endLine,
+        languageId: sel.languageId,
+        symbolName: sel.symbolName,
+        symbolKind: sel.symbolKind,
+        code: sel.text,
+        capturedAt: Date.now(),
+      });
     }
 
     if (attached?.includeDiagnostics && state.diagnostics.length > 0) {
@@ -179,11 +210,53 @@ export class IdeContextService implements vscode.Disposable {
     }
 
     if (sections.length === 0) {
-      return { prompt: userPrompt, labels };
+      return { prompt: userPrompt, labels, snippets };
     }
 
     const prompt = `<ide_context>\n${sections.join('\n\n')}\n</ide_context>\n\n${userPrompt}`;
-    return { prompt, labels };
+    return { prompt, labels, snippets };
+  }
+
+  /** REQ-08: reads the current content of a line range (for "original location changed" detection). */
+  async readRange(filePath: string, startLine: number, endLine: number): Promise<{ exists: boolean; text?: string }> {
+    const roots = this.getWorkspaceRoots();
+    const abs = path.isAbsolute(filePath) ? filePath : roots[0] ? path.join(roots[0], filePath) : filePath;
+    try {
+      const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(abs));
+      const start = Math.max(0, startLine - 1);
+      const end = Math.min(doc.lineCount - 1, endLine - 1);
+      if (start > end) return { exists: true, text: '' };
+      const range = new vscode.Range(start, 0, end, doc.lineAt(end).text.length);
+      return { exists: true, text: doc.getText(range) };
+    } catch {
+      return { exists: false };
+    }
+  }
+
+  private async resolveSymbol(editor: vscode.TextEditor): Promise<void> {
+    const sel = editor.selection;
+    const key = `${editor.document.uri.toString()}:${editor.document.version}:${sel.start.line}-${sel.end.line}`;
+    if (this.symbolCache?.key === key) return;
+    try {
+      const raw = await vscode.commands.executeCommand<Array<vscode.DocumentSymbol | vscode.SymbolInformation>>(
+        'vscode.executeDocumentSymbolProvider',
+        editor.document.uri,
+      );
+      const toSimple = (s: vscode.DocumentSymbol | vscode.SymbolInformation): SimpleSymbol => {
+        const range = 'range' in s ? s.range : s.location.range;
+        return {
+          name: s.name,
+          kind: vscode.SymbolKind[s.kind] ?? 'Unknown',
+          startLine: range.start.line + 1,
+          endLine: range.end.line + 1,
+          children: 'children' in s && s.children ? s.children.map(toSimple) : undefined,
+        };
+      };
+      const found = findEnclosingSymbol((raw ?? []).map(toSimple), sel.start.line + 1, sel.end.line + 1);
+      this.symbolCache = { key, name: found?.name, kind: found?.kind };
+    } catch {
+      this.symbolCache = { key };
+    }
   }
 
   dispose(): void {

@@ -179,6 +179,10 @@ export interface RpcMethodMap {
     params: { path: string; line?: number; column?: number; endLine?: number; split?: boolean };
     result: { opened: boolean; message?: string };
   };
+  'ide:readRange': {
+    params: { path: string; startLine: number; endLine: number };
+    result: { exists: boolean; text?: string };
+  };
   'memory:list': { params: undefined; result: MemoryState };
   'memory:add': { params: { scope: MemoryScope; content: string }; result: MemoryState };
   'memory:update': {

@@ -206,6 +206,10 @@ export interface IdeContextState {
     startLine: number;
     endLine: number;
     text: string;
+    /** REQ-08: enclosing symbol (function / class / component) from the language server */
+    symbolName?: string;
+    symbolKind?: string;
+    languageId?: string;
   };
   diagnostics: IdeDiagnosticItem[];
 }
@@ -215,6 +219,21 @@ export interface AttachedContext {
   includeSelection?: boolean;
   includeDiagnostics?: boolean;
   extraFiles?: string[];
+}
+
+/** REQ-08: structured snapshot of a code selection attached to a user message. */
+export interface CodeSnippetRef {
+  id: string;
+  filePath: string;
+  relativePath: string;
+  startLine: number;
+  endLine: number;
+  languageId?: string;
+  symbolName?: string;
+  symbolKind?: string;
+  /** Exact code at send time (survives later line drift) */
+  code: string;
+  capturedAt: number;
 }
 
 /** Result of validating a chat-mentioned path against the workspace (REQ-07). */
@@ -300,6 +319,8 @@ export interface ChatMessage {
   checkpointUuid?: string;
   createdAt: number;
   attachedContextLabel?: string[];
+  /** REQ-08: semantic code selections attached to this (user) message */
+  attachedSnippets?: CodeSnippetRef[];
   usage?: TokenUsageSummary;
   pauseNotice?: TurnPauseNotice;
   compactions?: CompactionNotice[];

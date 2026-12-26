@@ -270,6 +270,14 @@ export const en = {
   'settings.tabMemory': 'Memory',
   'composer.slashMcpDesc': 'Manage MCP servers',
 
+  // Hover preview & code references (REQ-08)
+  'preview.pin': 'Pin preview',
+  'preview.unpin': 'Unpin',
+  'preview.openInEditor': 'Open in editor',
+  'codeRef.toggleTitle': 'Click to expand / collapse the referenced code',
+  'codeRef.changed': 'Original location has changed since this was sent — showing the code as sent.',
+  'codeRef.missing': 'Original file no longer exists — showing the code as sent.',
+
   // Background commands (REQ-04)
   'bg.summary': 'Background tasks: {running} running / {total}',
   'bg.failedCount': '{count} failed',

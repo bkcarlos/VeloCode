@@ -500,8 +500,12 @@ function onKeydown(e: KeyboardEvent): void {
           @click="includeSelection = !includeSelection"
         >
           <Code2 class="w-3 h-3 shrink-0" />
-          <span class="font-mono text-[10.5px]">
-            L{{ ideContext.selection.startLine }}-{{ ideContext.selection.endLine }}
+          <span class="font-mono text-[10.5px] truncate max-w-[200px]" :title="ideContext.selection.relativePath">
+            {{
+              ideContext.selection.symbolName
+                ? `${ideContext.selection.symbolName} · L${ideContext.selection.startLine}-${ideContext.selection.endLine}`
+                : `L${ideContext.selection.startLine}-${ideContext.selection.endLine}`
+            }}
           </span>
         </button>
 

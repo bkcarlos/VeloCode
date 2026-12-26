@@ -54,6 +54,7 @@ import { onExtensionEvent, rpc } from './bridge/vscodeApi';
 import { useI18n } from './i18n';
 import Composer from './components/Composer.vue';
 import BackgroundProcessBar from './components/BackgroundProcessBar.vue';
+import CodeRefChip from './components/CodeRefChip.vue';
 import DiffReviewCard from './components/DiffReviewCard.vue';
 import MarkdownView from './components/MarkdownView.vue';
 import MemoryBanner from './components/MemoryBanner.vue';
@@ -977,6 +978,14 @@ function handleAskAboutDiff(prompt: string): void {
   composerRef.value?.setDraft(prompt);
 }
 
+/** Context labels not already represented by a semantic code-reference chip (REQ-08). */
+function visibleContextLabels(msg: ChatMessage): string[] {
+  const labels = msg.attachedContextLabel ?? [];
+  if (!msg.attachedSnippets?.length) return labels;
+  const covered = new Set(msg.attachedSnippets.map((s) => `${s.relativePath}:${s.startLine}-${s.endLine}`));
+  return labels.filter((l) => !covered.has(l));
+}
+
 async function handleSendBackgroundLogs(info: BackgroundProcessInfo): Promise<void> {
   try {
     const res = await rpc('bg:logs', { id: info.id, lines: 120 });
@@ -1297,9 +1306,12 @@ async function handleSlashCommand(cmd: string, arg?: string): Promise<void> {
               borderColor: 'var(--vc-border-subtle)',
             }"
           >
-            <div v-if="msg.attachedContextLabel?.length" class="flex flex-wrap gap-1 mb-1.5">
+            <div v-if="msg.attachedSnippets?.length" class="flex flex-col items-start gap-1 mb-1.5">
+              <CodeRefChip v-for="snip in msg.attachedSnippets" :key="snip.id" :snippet="snip" />
+            </div>
+            <div v-if="visibleContextLabels(msg).length" class="flex flex-wrap gap-1 mb-1.5">
               <span
-                v-for="label in msg.attachedContextLabel"
+                v-for="label in visibleContextLabels(msg)"
                 :key="label"
                 class="px-1.5 py-0.5 rounded text-[10.5px] font-mono"
                 :style="{

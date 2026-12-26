@@ -272,6 +272,14 @@ export const zhCN: Record<MessageKey, string> = {
   'settings.tabMemory': '记忆',
   'composer.slashMcpDesc': '管理 MCP 服务',
 
+  // Hover preview & code references (REQ-08)
+  'preview.pin': '固定预览',
+  'preview.unpin': '取消固定',
+  'preview.openInEditor': '在编辑器中打开',
+  'codeRef.toggleTitle': '点击展开 / 收起引用的代码',
+  'codeRef.changed': '原位置已变更 —— 当前显示的是发送时的代码快照。',
+  'codeRef.missing': '原文件已不存在 —— 当前显示的是发送时的代码快照。',
+
   // Background commands (REQ-04)
   'bg.summary': '后台任务：运行中 {running} / 共 {total}',
   'bg.failedCount': '{count} 个异常退出',
