@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { canUseProfile } from '@shared/oauth';
 import { computed, onMounted, onUnmounted, ref } from 'vue';
 import {
   Check,
@@ -38,7 +39,7 @@ const activeProfile = computed(
 
 function getModelsForProfile(profile: ModelProfilePublic): ModelOption[] {
   const list = [...(profile.availableModels ?? [])];
-  if (profile.modelId && !list.some((m) => m.id === profile.modelId)) {
+  if (profile.protocol !== 'oauth-chatgpt' && profile.modelId && !list.some((m) => m.id === profile.modelId)) {
     list.unshift({ id: profile.modelId });
   }
   const q = searchQuery.value.trim().toLowerCase();
@@ -66,6 +67,9 @@ async function selectModel(profileId: string, modelId: string): Promise<void> {
   const clean = modelId.trim();
   if (!clean) return;
   try {
+    if (profileId !== props.activeProfileId && props.profiles.find(p => p.id === profileId)?.planEnabled) {
+      await refreshModels(profileId);
+    }
     const res = await rpc('profile:selectModel', { profileId, modelId: clean });
     emit('profilesUpdated', res.profiles, res.activeProfileId);
     open.value = false;
@@ -94,6 +98,8 @@ async function refreshModels(profileId: string): Promise<void> {
       ok: res.ok,
       text: res.ok ? t('modelPicker.syncedModels', { count: res.models.length }) : res.message,
     };
+  } catch (err) {
+    fetchStatusMsg.value = { profileId, ok: false, text: err instanceof Error ? err.message : String(err) };
   } finally {
     refreshingProfileId.value = null;
   }
@@ -106,7 +112,7 @@ function toggleOpen(): void {
     return;
   }
   open.value = !open.value;
-  if (open.value && activeProfile.value && !activeProfile.value.availableModels?.length && activeProfile.value.hasApiKey) {
+  if (open.value && activeProfile.value && !activeProfile.value.availableModels?.length && canUseProfile(activeProfile.value)) {
     void refreshModels(activeProfile.value.id);
   }
 }
@@ -159,7 +165,7 @@ onUnmounted(() => {
     >
       <Cpu class="w-3.5 h-3.5 shrink-0 opacity-75" />
       <span class="truncate font-mono">
-        {{ activeProfile ? activeProfile.modelId : t('modelPicker.configureApi') }}
+        {{ activeProfile?.modelId || t('modelPicker.configureApi') }}
       </span>
       <ChevronDown class="w-3 h-3 shrink-0 opacity-55" />
     </button>
@@ -190,7 +196,7 @@ onUnmounted(() => {
         <div v-for="group in filteredGroups" :key="group.profile.id" class="space-y-0.5">
           <div class="flex items-center justify-between px-2 py-1 text-[10px] opacity-70">
             <div class="flex items-center gap-1 min-w-0">
-              <span class="font-semibold truncate">{{ group.profile.name }}</span>
+              <span class="font-semibold truncate">{{ group.profile.accountLabel || group.profile.name }}</span>
               <span class="opacity-60 font-mono shrink-0">({{ group.profile.protocol }})</span>
             </div>
             <button
@@ -255,7 +261,7 @@ onUnmounted(() => {
         class="border-t p-2 space-y-1.5"
         :style="{ borderColor: 'var(--vc-border-subtle)', backgroundColor: 'var(--vc-bg-subtle)' }"
       >
-        <form v-if="activeProfile" class="flex items-center gap-1" @submit.prevent="applyCustomModel">
+        <form v-if="activeProfile && activeProfile.protocol !== 'oauth-chatgpt'" class="flex items-center gap-1" @submit.prevent="applyCustomModel">
           <input
             v-model="customModelInput"
             type="text"

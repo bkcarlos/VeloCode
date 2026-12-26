@@ -1,0 +1,361 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { exportJWK, generateKeyPair, SignJWT } from 'jose';
+import { admissionError, checkedPlanResponse, planPayload } from '../extension/agent/ChatGPTResponses.js';
+import { createHash } from 'node:crypto';
+import { EventEmitter } from 'node:events';
+import { Readable } from 'node:stream';
+import type { ClientRequestArgs } from 'node:http';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ProfileManager } from '../extension/auth/ProfileManager.js';
+import { directFetch, uninstallScopedDirectFetch } from '../extension/utils/httpClient.js';
+import { refreshCredentials, signIn } from '../extension/auth/OAuth.js';
+
+const { openBrowser, welcome, requests, bodies } = vi.hoisted(() => ({
+  openBrowser: vi.fn(), welcome: vi.fn(), bodies: [] as string[], requests: [] as ClientRequestArgs[],
+}));
+
+vi.mock('vscode', () => ({
+  env: { language: 'en', openExternal: openBrowser },
+  Uri: { parse: (uri: string) => uri },
+  ProgressLocation: { Notification: 1 },
+  window: {
+    showInformationMessage: welcome,
+    showOpenDialog: async () => ['client.json'],
+    withProgress: (_: unknown, fn: Function) =>
+      fn(null, { onCancellationRequested: () => ({ dispose() {} }) }),
+  },
+  workspace: { fs: { readFile: async () => Buffer.from(JSON.stringify({
+    installed: { client_id: 'desktop', client_secret: 'local-client-secret', project_id: 'my-project' },
+  })) } },
+}));
+
+// Keep Pi and the extension's transport running, intercept only the final outbound socket request.
+vi.mock('node:http', async (importOriginal) => ({
+  ...await importOriginal<typeof import('node:http')>(),
+  ClientRequest: class extends EventEmitter {
+    constructor(private opts: ClientRequestArgs, private respond: Function) {
+      super();
+      requests.push(opts);
+    }
+    write(body: Buffer) { bodies.push(body.toString()); }
+    destroy() {}
+    end() {
+      const payload = this.opts.method === 'GET'
+        ? this.opts.hostname === 'api.openai.com'
+          ? JSON.stringify({ models: [
+              { visibility: 'list', slug: 'z-model', display_name: 'Preferred' },
+              { visibility: 'hide', slug: 'internal' },
+              { visibility: 'list', slug: 'a-model' },
+            ] })
+          : '{"models":[{"name":"models/gemini-test"}]}'
+        : this.opts.hostname === 'api.openai.com'
+          ? 'data: {"type":"response.completed","response":{"status":"completed","output":[]}}\n\n'
+          : 'data: {"candidates":[{"content":{"parts":[{"text":"OK"}],"role":"model"},"finishReason":"STOP"}]}\n\n';
+      const stream = Readable.from([Buffer.from(payload)]);
+      this.respond(Object.assign(stream, { statusCode: 200, headers: { 'content-type': 'text/event-stream' } }));
+    }
+  },
+}));
+
+const dirs: string[] = [];
+function setup() {
+  const dir = mkdtempSync(join(tmpdir(), 'velo-oauth-test-'));
+  dirs.push(dir);
+  const state = new Map<string, unknown>();
+  const secrets = new Map<string, string>();
+  const context = {
+    globalStorageUri: { fsPath: dir },
+    globalState: {
+      get: (key: string, fallback: unknown) => state.get(key) ?? fallback,
+      update: (key: string, value: unknown) => state.set(key, value),
+    },
+    secrets: {
+      get: (key: string) => secrets.get(key),
+      store: (key: string, value: string) => secrets.set(key, value),
+      delete: (key: string) => secrets.delete(key),
+    },
+  } as never;
+  return { manager: new ProfileManager(context), context, state, secrets };
+}
+
+const input = {
+  name: 'Account', protocol: 'oauth-chatgpt' as const, signIn: true, modelId: '',
+  baseUrl: 'https://gateway.invalid', apiKey: 'ignored-key', customHeaders: { authorization: 'ignored-header' },
+};
+const expired = { access: 'expired', refresh: 'zero', expires: Date.now() - 1 };
+const keys = generateKeyPair('RS256');
+const planScope = 'openid profile email offline_access resource.invoke chatgpt.tokens.use.direct';
+const localFetch = globalThis.fetch;
+
+function mockChatGPT() {
+  const flow = {
+    scope: planScope, subject: 'demo-account', wrongNonce: false, callbackId: 'oaiapp_demo',
+    ttl: 3600, refreshError: '', denied: false, authorizations: [] as URL[], forms: [] as URLSearchParams[],
+  };
+  openBrowser.mockImplementation(async (uri: string) => {
+    const url = new URL(uri);
+    flow.authorizations.push(url);
+    const callback = new URL(url.searchParams.get('redirect_uri')!);
+    callback.searchParams.set('state', url.searchParams.get('state')!);
+    callback.searchParams.set('code', 'local-code');
+    if (flow.denied) callback.searchParams.set('error', 'access_denied');
+    if (flow.callbackId) callback.searchParams.set('client_id', flow.callbackId);
+    await localFetch(callback);
+    return true;
+  });
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    if (url === 'https://auth.openai.com/.well-known/jwks.json') {
+      return Response.json({ keys: [await exportJWK((await keys).publicKey)] });
+    }
+    const form = init.body as URLSearchParams;
+    flow.forms.push(form);
+    if (url === 'https://auth.openai.com/api/accounts/oauth/revoke') return new Response('');
+    expect(url).toBe('https://auth.openai.com/api/accounts/oauth/token');
+    expect(form.get('resource')).toBe('https://api.openai.com/v1');
+    expect(form.get('client_id')).toBe('oaiapp_demo');
+    const tokens = { token_type: 'Bearer', access_token: 'plan-access', refresh_token: 'plan-refresh',
+      scope: flow.scope, expires_in: flow.ttl };
+    if (form.get('grant_type') === 'refresh_token') {
+      if (flow.refreshError) return Response.json({ error: flow.refreshError }, { status: 400 });
+      return Response.json({ ...tokens, access_token: 'new-access', refresh_token: 'rotated', expires_in: 3600 });
+    }
+    const params = flow.authorizations.at(-1)!.searchParams;
+    expect(form.get('redirect_uri')).toBe(params.get('redirect_uri'));
+    expect(createHash('sha256').update(form.get('code_verifier')!).digest('base64url')).toBe(params.get('code_challenge'));
+    const idToken = await new SignJWT({
+      nonce: flow.wrongNonce ? 'wrong' : params.get('nonce'), email: 'test@example.org',
+    }).setProtectedHeader({ alg: 'RS256' }).setIssuedAt().setExpirationTime('5m')
+      .setIssuer('https://auth.openai.com').setAudience('oaiapp_demo').setSubject(flow.subject)
+      .sign((await keys).privateKey);
+    return Response.json({ ...tokens, id_token: idToken });
+  });
+  return flow;
+}
+
+afterEach(() => {
+  uninstallScopedDirectFetch();
+  vi.unstubAllGlobals();
+  vi.resetAllMocks();
+  requests.length = 0;
+  bodies.length = 0;
+  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+
+describe('OAuth profiles', () => {
+  it('uses the Google desktop client, validates state and exchanges PKCE only after a valid callback', async () => {
+    const { manager, state } = setup();
+    const localFetch = globalThis.fetch;
+    let challenge = '';
+    openBrowser.mockImplementation(async (uri: string) => {
+      const params = new URL(uri).searchParams;
+      expect(params.get('code_challenge_method')).toBe('S256');
+      challenge = params.get('code_challenge')!;
+      const callback = new URL(params.get('redirect_uri')!);
+      callback.searchParams.set('code', 'demo-code');
+      expect((await localFetch(callback)).status).toBe(400);
+      callback.searchParams.set('state', params.get('state')!);
+      expect((await localFetch(callback)).status).toBe(200);
+      return true;
+    });
+    const exchange = vi.fn(async (url: string, options: RequestInit) => {
+      expect(url).toBe('https://oauth2.googleapis.com/token');
+      const params = options.body as URLSearchParams;
+      expect(params.get('code')).toBe('demo-code');
+      expect(createHash('sha256').update(params.get('code_verifier')!).digest('base64url')).toBe(challenge);
+      return Response.json({ access_token: 'google-access', refresh_token: 'google-refresh', expires_in: 3600 });
+    });
+    vi.stubGlobal('fetch', exchange);
+    const saved = await manager.saveProfile({ ...input, protocol: 'oauth-gemini', googleLogin: 'json' });
+    expect(exchange).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify([saved, ...state.values()])).not.toMatch(/google-access|google-refresh|local-client-secret|ignored/);
+    const id = saved.profiles[0].id;
+    expect((await manager.fetchModels(id)).models[0].id).toBe('gemini-test');
+    const test = await manager.testConnection(id);
+    expect(test.ok, test.message).toBe(true);
+    expect(requests).toHaveLength(2);
+    for (const req of requests) {
+      expect(req.hostname).toBe('generativelanguage.googleapis.com');
+      expect(req.headers).toMatchObject({ authorization: 'Bearer google-access', 'x-goog-user-project': 'my-project' });
+      expect(req.headers).not.toHaveProperty('x-goog-api-key');
+    }
+    expect(requests[1].path).toContain(':streamGenerateContent');
+    await manager.signOut(id);
+    expect((await manager.testConnection(id)).ok).toBe(false);
+  });
+
+  it('registers a local client, lists authorized models and uses the public Responses route with Pi', async () => {
+    const { manager, state } = setup();
+    const flow = mockChatGPT();
+    const saved = await manager.saveProfile(input);
+    const [profile] = saved.profiles;
+    expect(profile).toMatchObject({ signedIn: true, planEnabled: true, hasApiKey: false });
+    expect(JSON.stringify([saved, ...state.values()])).not.toMatch(/plan-access|plan-refresh|oaiapp_demo|ignored-key/);
+    const url = flow.authorizations[0];
+    expect(url.origin + url.pathname).toBe('https://auth.openai.com/api/accounts/authorize');
+    const p = url.searchParams;
+    expect(p.get('client_id')).toBe('dynamic_agent_client');
+    expect(p.get('agent_name_hint')).toBe('VeloCode');
+    expect(p.get('ext_agent_host_id')).toMatch(/^urn:uuid:/);
+    expect(p.get('scope')).toBe(planScope);
+    expect(p.get('redirect_uri')).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/auth\/callback$/);
+    expect(p.get('nonce')).toBeTruthy();
+    const catalog = await manager.fetchModels(profile.id);
+    expect(catalog.models.map(m => m.id)).toEqual(['z-model', 'a-model']);
+    expect(catalog.profiles[0].modelId).toBe('z-model');
+    const result = await manager.testConnection(profile.id);
+    expect(result.ok, result.message).toBe(true);
+    expect(requests.map(r => r.path)).toEqual(['/v1/models', '/v1/responses']);
+    for (const req of requests) {
+      expect(req.hostname).toBe('api.openai.com');
+      expect(req.headers).toMatchObject({ authorization: 'Bearer plan-access' });
+      expect(req.headers).not.toHaveProperty('chatgpt-account-id');
+    }
+    const body = JSON.parse(bodies[0]);
+    expect(body).toMatchObject({ stream: true, store: false, model: 'z-model' });
+    expect(body).not.toHaveProperty('max_output_tokens');
+    expect(body.input).toBeInstanceOf(Array);
+  });
+
+  it('rotates once across multiple windows, revokes on signout and retains the same registration', async () => {
+    const { manager, secrets, context } = setup();
+    const second = new ProfileManager(context);
+    const flow = mockChatGPT();
+    flow.ttl = 20;
+    const { profiles: [saved] } = await manager.saveProfile(input);
+    const resolved = await Promise.all([manager, second, manager].map(m => m.resolveActiveProfile()));
+    expect(resolved.every(r => r?.apiKey === 'new-access')).toBe(true);
+    expect(flow.forms).toHaveLength(2);
+    expect(flow.forms[1].has('scope')).toBe(false);
+    await manager.signOut(saved.id);
+    expect(flow.forms[2].get('token')).toBe('rotated');
+    expect([...secrets.values()].join('')).not.toMatch(/rotated|new-access|eyJ/);
+    expect((await manager.listPublicProfiles())[0].signedIn).toBe(false);
+    flow.callbackId = '';
+    await manager.saveProfile({ ...input, id: saved.id });
+    const secondParams = flow.authorizations[1].searchParams;
+    expect(secondParams.get('client_id')).toBe('oaiapp_demo');
+    expect(secondParams.has('agent_name_hint')).toBe(false);
+    expect(secondParams.has('id_token_hint')).toBe(false);
+    expect(secondParams.get('ext_agent_host_id')).toBe(flow.authorizations[0].searchParams.get('ext_agent_host_id'));
+    expect(welcome).toHaveBeenCalledTimes(1);
+    await manager.deleteProfile(saved.id);
+    expect(secrets.size).toBe(0);
+  });
+
+  it('keeps identity-only grants disabled until explicit consent and rejects a different identity', async () => {
+    const { manager } = setup();
+    const flow = mockChatGPT();
+    flow.scope = 'openid profile email';
+    const { profiles: [saved] } = await manager.saveProfile(input);
+    expect(saved).toMatchObject({ signedIn: true, planEnabled: false });
+    await expect(manager.resolveActiveProfile()).rejects.toThrow('Enable ChatGPT plan');
+    expect(requests).toHaveLength(0);
+    flow.scope = planScope;
+    await manager.saveProfile({ ...input, id: saved.id });
+    expect(flow.authorizations[1].searchParams.get('prompt')).toBe('consent');
+    expect(flow.authorizations[1].searchParams.has('id_token_hint')).toBe(true);
+    flow.subject = 'other';
+    await expect(manager.saveProfile({ ...input, id: saved.id })).rejects.toThrow('Different ChatGPT');
+    expect((await manager.resolveActiveProfile())?.apiKey).toBe('plan-access');
+  });
+
+  it('rejects denied consent, missing client IDs and incorrect nonce without overwriting the old profile', async () => {
+    const { manager } = setup();
+    const { profiles: [saved] } = await manager.saveProfile({
+      name: 'API', protocol: 'anthropic', apiKey: 'old', baseUrl: '', modelId: '',
+    });
+    const flow = mockChatGPT();
+    flow.denied = true;
+    await expect(manager.saveProfile({ ...input, id: saved.id })).rejects.toThrow('declined');
+    flow.denied = false;
+    flow.callbackId = '';
+    await expect(manager.saveProfile({ ...input, id: saved.id })).rejects.toThrow('registration');
+    expect(flow.forms).toHaveLength(0);
+    flow.callbackId = 'oaiapp_demo';
+    flow.wrongNonce = true;
+    await expect(manager.saveProfile({ ...input, id: saved.id })).rejects.toThrow('verify');
+    expect((await manager.resolveActiveProfile())?.apiKey).toBe('old');
+    openBrowser.mockResolvedValue(false);
+    await expect(signIn('oauth-gemini', 'json')).rejects.toThrow('browser');
+  });
+
+  it('clears only terminal refresh failures and refuses legacy Codex tokens', async () => {
+    const { manager, secrets } = setup();
+    const flow = mockChatGPT();
+    flow.ttl = 10;
+    await manager.saveProfile(input);
+    flow.refreshError = 'temporarily_unavailable';
+    await expect(manager.resolveActiveProfile()).rejects.toThrow('refresh failed');
+    expect((await manager.listPublicProfiles())[0].signedIn).toBe(true);
+    flow.refreshError = 'invalid_grant';
+    await expect(manager.resolveActiveProfile()).rejects.toThrow('expired');
+    expect((await manager.listPublicProfiles())[0].signedIn).toBe(false);
+    secrets.set([...secrets.keys()][0], JSON.stringify({ ...expired, expires: Date.now() + 3600_000 }));
+    expect((await manager.resolveActiveProfile())?.apiKey).toBe('');
+  });
+
+  it('groups local functions and omits unsupported parameters for plan requests', () => {
+    const tool = { type: 'function', name: 'Read' };
+    const payload = planPayload({
+      model: 'demo', input: [{ role: 'system' }, { type: 'function_call', name: 'Read' }],
+      tools: [tool], temperature: 1, max_output_tokens: 200, previous_response_id: 'prior',
+    });
+    expect(payload.input).toEqual([{ role: 'developer' }, { type: 'function_call', name: 'Read', namespace: 'velocode' }]);
+    expect(payload.tools?.[0]).toMatchObject({ type: 'namespace', name: 'velocode', tools: [tool] });
+    expect(payload).not.toHaveProperty('previous_response_id');
+    expect(payload).not.toHaveProperty('temperature');
+  });
+
+  it('requires a completed stream and reports late plan errors', async () => {
+    const check = (data: object) => checkedPlanResponse(new Response('data: ' + JSON.stringify(data) + '\n\n')).text();
+    await expect(check({ type: 'response.incomplete' })).rejects.toThrow('incomplete');
+    await expect(check({ type: 'response.output_text.delta', delta: 'partial' })).rejects.toThrow('response.completed');
+    await expect(check({ type: 'response.failed', response: {
+      error: { code: 'subscription_sharing_usage_limit_exceeded' },
+    } })).rejects.toThrow('Manage usage');
+  });
+
+  it('treats legacy placeholder profiles as signed out even when they had a stored API key', async () => {
+    const { manager, state, secrets } = setup();
+    state.set('velocode.profiles.v1', [{
+      name: 'Legacy', id: 'old', protocol: 'oauth-gemini',
+      modelId: 'claude-sonnet-4-5', baseUrl: 'https://api.anthropic.com',
+    }]);
+    secrets.set('velocode.secret.apikey.old', 'legacy-key');
+    const [profile] = await manager.listPublicProfiles();
+    expect(profile).toMatchObject({
+      modelId: 'gemini-flash-latest', baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+      signedIn: false, hasApiKey: false,
+    });
+    expect((await manager.resolveActiveProfile())?.apiKey).toBe('');
+    expect((await manager.fetchModels('old')).ok).toBe(false);
+    expect(requests).toHaveLength(0);
+  });
+
+  it('retains the original Google refresh token and quota project if no replacement is returned', async () => {
+    const client = { client_id: 'demo', client_secret: 'test', project_id: 'quota' };
+    const exchange = vi.fn(async () => Response.json({ access_token: 'new', expires_in: 3600 }));
+    vi.stubGlobal('fetch', exchange);
+    const result = await refreshCredentials('oauth-gemini', { ...expired, client });
+    expect(result).toMatchObject({ client, access: 'new', refresh: expired.refresh });
+    expect(result.expires).toBeGreaterThan(Date.now());
+  });
+
+  it('refuses any fallback billing credential or non-Responses route', async () => {
+    const opts = { oauth: 'oauth-chatgpt' as const, planAccessToken: 'plan-only' };
+    const post = { method: 'POST', headers: { authorization: 'Bearer different-credential' } };
+    await expect(directFetch('https://api.openai.com/v1/responses', post, opts)).rejects.toThrow('authorization');
+    await expect(directFetch('https://api.openai.com/v1/chat/completions', post, opts)).rejects.toThrow('route');
+    expect(requests).toHaveLength(0);
+    expect(admissionError('{"detail":"workspace unavailable"}', 403, 'request-id')).toContain('workspace unavailable · request-id');
+    expect(admissionError('{"error":{"code":"subscription_sharing_usage_limit_exceeded"}}', 429))
+      .toContain('https://chatgpt.com/settings/usage');
+  });
+
+  it('rejects unexpected destinations before opening a socket', async () => {
+    await expect(directFetch('https://gateway.invalid', {}, { oauth: 'oauth-gemini' })).rejects.toThrow('destination');
+    expect(requests).toHaveLength(0);
+  });
+});

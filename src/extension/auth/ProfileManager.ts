@@ -13,7 +13,13 @@ import {
   normalizeOpenAiChatUrl,
   normalizeOpenAiResponsesUrl,
 } from '../utils/urlNormalize.js';
-import { simpleHttpRequest } from '../utils/httpClient.js';
+import { runWithDirectFetch, simpleHttpRequest } from '../utils/httpClient.js';
+import { buildPiModel, modelFetchScope, modelStreamOptions } from '../agent/PiModel.js';
+import { isOAuth, oauthDefaults, type OAuthProtocol } from '../../shared/oauth.js';
+import { admissionError } from '../agent/ChatGPTResponses.js';
+import { hasPlan } from './ChatGPT.js';
+import { ChatGPTStore } from './ChatGPTStore.js';
+import { refreshCredentials, signIn, type Credentials } from './OAuth.js';
 
 export interface ProfileLogger {
   info(msg: string): void;
@@ -24,6 +30,7 @@ export interface ProfileLogger {
 const PROFILES_KEY = 'velocode.profiles.v1';
 const ACTIVE_PROFILE_KEY = 'velocode.activeProfileId.v1';
 const SECRET_PREFIX = 'velocode.secret.apikey.';
+const oauthKey = (id: string, protocol: OAuthProtocol) => `velocode.secret.${protocol}.${id}`;
 
 function maskSecret(secret: string | undefined): string | undefined {
   if (!secret) {
@@ -95,19 +102,77 @@ export function parseModelsResponse(payload: unknown): ModelOption[] {
   return Array.from(seen.values()).sort((a, b) => a.id.localeCompare(b.id));
 }
 
+function parseChatGPTModels(payload: { models?: { visibility: string; slug: string; display_name?: string }[] }): ModelOption[] {
+  if (!Array.isArray(payload?.models)) return [];
+  const result = new Map<string, ModelOption>();
+  for (const item of payload.models) {
+    if (item?.visibility !== 'list' || typeof item.slug !== 'string' || !item.slug) continue;
+    result.set(item.slug, { id: item.slug, label: item.display_name || item.slug });
+  }
+  return [...result.values()];
+}
+
 export interface ResolvedUpstreamProfile {
   profile: ModelProfile;
   apiKey: string;
 }
 
 export class ProfileManager {
+  private readonly chatgpt: ChatGPTStore;
+  private readonly pendingTokens = new Map<string, Promise<Credentials | undefined>>();
+
+  // Coalesce concurrent requests (including parallel sub-agents) before reading a rotating refresh token.
+  private credentials(id: string, protocol: OAuthProtocol): Promise<Credentials | undefined> {
+    const key = oauthKey(id, protocol);
+    const pending = this.pendingTokens.get(key);
+    if (pending) return pending;
+    const load = async () => {
+      if (protocol === 'oauth-chatgpt') return this.chatgpt.credentials(id);
+      const raw = await this.context.secrets.get(key);
+      if (!raw) return;
+      let current: Credentials;
+      try {
+        current = JSON.parse(raw);
+        if (!current?.access || !current.refresh || !Number.isFinite(current.expires)) throw new Error();
+      } catch {
+        throw new Error('Invalid OAuth credentials. Sign in again in Settings.');
+      }
+      if (current.expires > Date.now() + 60_000) return current;
+      const updated = await refreshCredentials(protocol, current);
+      // A sign-out, deletion or new login may have happened during refresh.
+      if (await this.context.secrets.get(key) !== raw) throw new Error('OAuth profile changed. Retry the request.');
+      await this.context.secrets.store(key, JSON.stringify(updated));
+      return updated;
+    };
+    const request = load().finally(() => this.pendingTokens.delete(key));
+    this.pendingTokens.set(key, request);
+    return request;
+  }
+
   constructor(
     private readonly context: vscode.ExtensionContext,
     private readonly logger?: ProfileLogger,
-  ) {}
+  ) {
+    this.chatgpt = new ChatGPTStore(context);
+  }
+
+  private async clearOAuth(id: string, protocol: OAuthProtocol, forget = true): Promise<void> {
+    if (protocol === 'oauth-chatgpt') return this.chatgpt.clear(id, forget);
+    await this.context.secrets.delete(oauthKey(id, protocol));
+  }
 
   private getStoredProfiles(): ModelProfile[] {
-    return this.context.globalState.get<ModelProfile[]>(PROFILES_KEY, []);
+    return this.context.globalState.get<ModelProfile[]>(PROFILES_KEY, []).map(profile => {
+      // Older builds saved the Anthropic defaults for the two placeholder protocols.
+      if (!isOAuth(profile.protocol)) return profile;
+      const defaults = oauthDefaults[profile.protocol];
+      return {
+        ...profile,
+        baseUrl: defaults.baseUrl,
+        modelId: !profile.modelId || profile.modelId === 'claude-sonnet-4-5' ? defaults.modelId : profile.modelId,
+        customHeaders: undefined,
+      };
+    });
   }
 
   private async setStoredProfiles(profiles: ModelProfile[]): Promise<void> {
@@ -134,6 +199,15 @@ export class ProfileManager {
     const profiles = this.getStoredProfiles();
     return Promise.all(
       profiles.map(async (profile) => {
+        if (profile.protocol === 'oauth-chatgpt') {
+          const status = await this.chatgpt.status(profile.id);
+          return { ...profile, hasApiKey: false, ...status,
+            availableModels: status.planEnabled ? profile.availableModels : undefined };
+        }
+        if (isOAuth(profile.protocol)) {
+          const signedIn = Boolean(await this.context.secrets.get(oauthKey(profile.id, profile.protocol)));
+          return { ...profile, hasApiKey: false, signedIn };
+        }
         const key = await this.context.secrets.get(`${SECRET_PREFIX}${profile.id}`);
         return {
           ...profile,
@@ -150,11 +224,17 @@ export class ProfileManager {
     modelsFetchedCount?: number;
     modelsFetchError?: string;
   }> {
-    const profiles = this.getStoredProfiles();
+    const protocol = input.protocol;
+    const oauth = isOAuth(protocol) ? protocol : undefined;
     const id = input.id?.trim() || `prof_${crypto.randomUUID().slice(0, 8)}`;
+    const registration = input.signIn && protocol === 'oauth-chatgpt' ? await this.chatgpt.registration(id) : undefined;
+    const credentials = oauth && input.signIn ? await signIn(oauth, input.googleLogin, registration) : undefined;
+    const profiles = this.getStoredProfiles();
     const existingIndex = profiles.findIndex((p) => p.id === id);
     const existing = existingIndex >= 0 ? profiles[existingIndex] : undefined;
 
+    if (credentials && input.id && !existing) throw new Error('Profile deleted during sign-in.');
+    const sameProtocol = existing?.protocol === protocol;
     const defaultBaseUrl =
       input.protocol === 'openai-chat' || input.protocol === 'openai-responses'
         ? 'https://api.openai.com/v1'
@@ -172,14 +252,21 @@ export class ProfileManager {
       id,
       name: input.name.trim() || 'Untitled Profile',
       protocol: input.protocol,
-      baseUrl: input.baseUrl.trim() || defaultBaseUrl,
-      modelId: input.modelId.trim() || existing?.modelId || defaultModelId,
+      baseUrl: oauth ? oauthDefaults[oauth].baseUrl : input.baseUrl.trim() || defaultBaseUrl,
+      modelId: input.modelId.trim() || (sameProtocol && existing.modelId) ||
+        (oauth ? oauthDefaults[oauth].modelId : defaultModelId),
       smallFastModelId: input.smallFastModelId?.trim() || undefined,
-      customHeaders: input.customHeaders,
+      customHeaders: oauth ? undefined : input.customHeaders,
       timeoutMs: input.timeoutMs,
-      availableModels: existing?.availableModels,
-      modelsFetchedAt: existing?.modelsFetchedAt,
+      availableModels: sameProtocol && !credentials ? existing.availableModels : undefined,
+      modelsFetchedAt: sameProtocol && !credentials ? existing.modelsFetchedAt : undefined,
     };
+
+    if (protocol === 'oauth-chatgpt' && credentials) {
+      await this.chatgpt.save(id, credentials);
+    } else if (oauth && credentials) {
+      await this.context.secrets.store(oauthKey(id, oauth), JSON.stringify(credentials));
+    }
 
     if (existingIndex >= 0) {
       profiles[existingIndex] = sanitized;
@@ -189,13 +276,16 @@ export class ProfileManager {
 
     await this.setStoredProfiles(profiles);
 
-    if (input.clearApiKey) {
+    if (existing && !sameProtocol && isOAuth(existing.protocol)) {
+      await this.clearOAuth(id, existing.protocol);
+    }
+    if (oauth || input.clearApiKey) {
       await this.context.secrets.delete(`${SECRET_PREFIX}${id}`);
     } else if (typeof input.apiKey === 'string' && input.apiKey.trim().length > 0) {
       await this.context.secrets.store(`${SECRET_PREFIX}${id}`, input.apiKey.trim());
     }
 
-    const activeProfileId = this.getActiveProfileId() ?? id;
+    const activeProfileId = hasPlan(credentials?.chatgpt) ? id : this.getActiveProfileId() ?? id;
     await this.setActiveProfileId(activeProfileId);
 
     this.logger?.info(`Saved profile "${sanitized.name}" (${sanitized.protocol}, ${sanitized.baseUrl})`);
@@ -225,6 +315,9 @@ export class ProfileManager {
       throw new Error('Selected profile not found.');
     }
 
+    if (target.protocol === 'oauth-chatgpt' && !target.availableModels?.some(m => m.id === cleanModel)) {
+      throw new Error('Select an available ChatGPT model.');
+    }
     target.modelId = cleanModel;
     if (target.availableModels && !target.availableModels.some((m) => m.id === cleanModel)) {
       target.availableModels = [{ id: cleanModel }, ...target.availableModels];
@@ -265,19 +358,23 @@ export class ProfileManager {
       return {
         ok: false,
         models: resolved.profile.availableModels ?? [],
-        message: 'API Key is empty. Configure credentials before fetching models.',
+        message: isOAuth(resolved.profile.protocol)
+          ? 'Sign in to this profile in Settings first.'
+          : 'API Key is empty. Configure credentials before fetching models.',
         profiles: await this.listPublicProfiles(),
         activeProfileId: this.getActiveProfileId(),
       };
     }
 
-    const url = normalizeModelsListUrl(resolved.profile.baseUrl, resolved.profile.protocol);
+    const { protocol } = resolved.profile;
+    const url = normalizeModelsListUrl(resolved.profile.baseUrl, protocol);
     const timeoutMs = Math.min(resolved.profile.timeoutMs ?? 12000, 15000);
     this.logger?.info(`Fetching models from ${url} (protocol=${resolved.profile.protocol})`);
 
     const requestWithHeaders = (authHeaders: Record<string, string>) =>
       simpleHttpRequest(url, {
         method: 'GET',
+        maxRedirects: isOAuth(protocol) ? 0 : undefined,
         timeoutMs,
         logger: this.logger,
         headers: {
@@ -289,7 +386,6 @@ export class ProfileManager {
       });
 
     try {
-      const protocol = resolved.profile.protocol;
       const primaryAuth: Record<string, string> =
         protocol === 'google-gemini'
           ? { 'x-goog-api-key': resolved.apiKey }
@@ -305,13 +401,15 @@ export class ProfileManager {
       let response = await requestWithHeaders(primaryAuth);
 
       // Fallback for third-party gateways that require the alternate auth header
-      if (response.status === 401 || response.status === 403) {
+      if (!isOAuth(protocol) && (response.status === 401 || response.status === 403)) {
         this.logger?.info(`fetchModels got HTTP ${response.status}, retrying with alternate auth header`);
         response = await requestWithHeaders(fallbackAuth);
       }
 
       if (response.status < 200 || response.status >= 300) {
-        const errBody = response.bodyText.slice(0, 200);
+        const errBody = protocol === 'oauth-chatgpt'
+          ? admissionError(response.bodyText, response.status, response.headers['x-request-id']?.toString())
+          : response.bodyText.slice(0, 200);
         this.logger?.warn(`fetchModels failed: HTTP ${response.status} from ${url}`);
         return {
           ok: false,
@@ -322,16 +420,26 @@ export class ProfileManager {
         };
       }
 
-      const json: unknown = JSON.parse(response.bodyText);
-      const models = parseModelsResponse(json);
+      const json = JSON.parse(response.bodyText);
+      if (protocol === 'oauth-gemini' && Array.isArray(json?.models)) {
+        json.models = json.models.filter((m: { supportedGenerationMethods?: string[] }) =>
+          !m?.supportedGenerationMethods || m.supportedGenerationMethods.includes('generateContent'),
+        );
+      }
+      const models = protocol === 'oauth-chatgpt' ? parseChatGPTModels(json) : parseModelsResponse(json);
+      if (protocol === 'oauth-chatgpt' && !models.length) {
+        throw new Error('No visible models are available for this ChatGPT account.');
+      }
       this.logger?.info(`Fetched ${models.length} model(s) from ${url}`);
 
       const profiles = this.getStoredProfiles();
       const target = profiles.find((p) => p.id === id);
-      if (target) {
+      if (target?.protocol === protocol) {
         target.availableModels = models;
         target.modelsFetchedAt = Date.now();
-        if (opts?.autoSelectFirstIfEmpty && models.length > 0) {
+        if (protocol === 'oauth-chatgpt') {
+          if (!models.some(m => m.id === target.modelId)) target.modelId = models[0].id;
+        } else if (opts?.autoSelectFirstIfEmpty && models.length > 0) {
           const preferred =
             models.find((m) => m.id.toLowerCase().includes('sonnet')) ?? models[0];
           target.modelId = preferred.id;
@@ -364,11 +472,23 @@ export class ProfileManager {
     }
   }
 
+  async signOut(id: string) {
+    const profile = this.getStoredProfiles().find(p => p.id === id);
+    if (!profile || !isOAuth(profile.protocol)) throw new Error('OAuth profile not found.');
+    await this.clearOAuth(id, profile.protocol, false);
+    return { profiles: await this.listPublicProfiles(), activeProfileId: this.getActiveProfileId() };
+  }
+
   async deleteProfile(id: string): Promise<{
     profiles: ModelProfilePublic[];
     activeProfileId: string | null;
   }> {
-    const profiles = this.getStoredProfiles().filter((p) => p.id !== id);
+    const stored = this.getStoredProfiles();
+    const target = stored.find(p => p.id === id);
+    if (target && isOAuth(target.protocol)) {
+      await this.clearOAuth(id, target.protocol);
+    }
+    const profiles = stored.filter((p) => p.id !== id);
     await this.setStoredProfiles(profiles);
     await this.context.secrets.delete(`${SECRET_PREFIX}${id}`);
 
@@ -396,6 +516,16 @@ export class ProfileManager {
     if (!profile) {
       return null;
     }
+    if (isOAuth(profile.protocol)) {
+      const credentials = await this.credentials(id, profile.protocol);
+      return {
+        profile: {
+          ...profile,
+          customHeaders: credentials?.client ? { 'x-goog-user-project': credentials.client.project_id } : undefined,
+        },
+        apiKey: credentials?.access ?? '',
+      };
+    }
     const apiKey = (await this.context.secrets.get(`${SECRET_PREFIX}${profile.id}`)) ?? '';
     return { profile, apiKey };
   }
@@ -406,19 +536,25 @@ export class ProfileManager {
       return { ok: false, latencyMs: 0, message: 'Profile not found.' };
     }
     if (!resolved.apiKey) {
-      return { ok: false, latencyMs: 0, message: 'API Key is empty. Please configure a key first.' };
+      return { ok: false, latencyMs: 0, message: isOAuth(resolved.profile.protocol)
+        ? 'Sign in to this profile in Settings first.' : 'API Key is empty. Please configure a key first.' };
     }
     const protocol = resolved.profile.protocol;
-    if (
-      protocol !== 'anthropic' &&
-      protocol !== 'openai-chat' &&
-      protocol !== 'openai-responses' &&
-      protocol !== 'google-gemini'
-    ) {
+    if (isOAuth(protocol)) {
+      const started = Date.now();
+      const { profile, apiKey } = resolved;
+      const { completeSimple } = await import('@mariozechner/pi-ai');
+      const result = await runWithDirectFetch(modelFetchScope(profile, apiKey), () =>
+        completeSimple(buildPiModel(profile), {
+          messages: [{ role: 'user', content: 'Reply with OK.', timestamp: started }],
+        }, { apiKey, ...modelStreamOptions(profile), maxTokens: 64, signal: AbortSignal.timeout(profile.timeoutMs ?? 25_000) }),
+      );
+      const latencyMs = Date.now() - started;
+      const ok = result.stopReason !== 'error' && result.stopReason !== 'aborted';
       return {
-        ok: false,
-        latencyMs: 0,
-        message: `Protocol "${protocol}" is scheduled for Phase 3 (OAuth). Supported now: anthropic, openai-chat, openai-responses, google-gemini.`,
+        ok, latencyMs,
+        message: ok ? `Connected in ${latencyMs}ms · ${profile.modelId}` :
+          result.errorMessage || 'Connection failed. Check your model and sign-in status.',
       };
     }
 

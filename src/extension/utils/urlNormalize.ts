@@ -126,10 +126,10 @@ export function normalizeGoogleGeminiBaseUrl(baseUrl: string): string {
 }
 
 export function normalizeModelsListUrl(baseUrl: string, protocol?: ProtocolType): string {
-  if (protocol === 'openai-chat' || protocol === 'openai-responses') {
+  if (protocol === 'openai-chat' || protocol === 'openai-responses' || protocol === 'oauth-chatgpt') {
     return normalizeOpenAiEndpoint(baseUrl, '/models');
   }
-  if (protocol === 'google-gemini') {
+  if (protocol === 'google-gemini' || protocol === 'oauth-gemini') {
     return normalizeGoogleGeminiEndpoint(baseUrl, '/models');
   }
   return normalizeAnthropicEndpoint(baseUrl, '/v1/models');

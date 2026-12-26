@@ -1,3 +1,4 @@
+import { canUseProfile } from '../../shared/oauth.js';
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
@@ -213,10 +214,10 @@ export class VeloCodeViewProvider implements vscode.WebviewViewProvider, vscode.
 
         // Background auto-fetch for any authenticated profile that doesn't have cached models yet
         const profilesNeedingModels = profiles.filter(
-          (p) => p.hasApiKey && (!p.availableModels || p.availableModels.length === 0),
+          (p) => canUseProfile(p) && (!p.availableModels || p.availableModels.length === 0),
         );
         if (profilesNeedingModels.length > 0) {
-          void Promise.all(
+          void Promise.allSettled(
             profilesNeedingModels.map((p) => this.profileManager.fetchModels(p.id)),
           ).then(async () => {
             const refreshed = await this.profileManager.listPublicProfiles();
@@ -370,6 +371,9 @@ export class VeloCodeViewProvider implements vscode.WebviewViewProvider, vscode.
         return res as RpcMethodMap[M]['result'];
       }
 
+      case 'profile:manageChatGPTUsage':
+        return await vscode.env.openExternal(vscode.Uri.parse('https://chatgpt.com/settings/usage')) as RpcMethodMap[M]['result'];
+
       case 'profile:save': {
         const p = params as RpcMethodMap['profile:save']['params'];
         const res = await this.profileManager.saveProfile(p);
@@ -377,6 +381,13 @@ export class VeloCodeViewProvider implements vscode.WebviewViewProvider, vscode.
           kind: 'event:profilesUpdated',
           payload: { profiles: res.profiles, activeProfileId: res.activeProfileId },
         });
+        return res as RpcMethodMap[M]['result'];
+      }
+
+      case 'profile:signOut': {
+        const p = params as RpcMethodMap['profile:signOut']['params'];
+        const res = await this.profileManager.signOut(p.id);
+        this.postEvent({ kind: 'event:profilesUpdated', payload: res });
         return res as RpcMethodMap[M]['result'];
       }
 

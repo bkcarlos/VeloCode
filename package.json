@@ -260,10 +260,14 @@
     "@mariozechner/pi-agent-core": "latest",
     "@mariozechner/pi-ai": "latest",
     "@modelcontextprotocol/sdk": "1.32.3",
-    "@sinclair/typebox": "^0.34.0"
+    "@sinclair/typebox": "^0.34.0",
+    "eventsource-parser": "3.1.1",
+    "jose": "6.3.1",
+    "proper-lockfile": "4.1.2"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",
+    "@types/proper-lockfile": "^4.1.4",
     "@types/vscode": "^1.93.0",
     "esbuild": "^0.25.0",
     "typescript": "^5.7.3",

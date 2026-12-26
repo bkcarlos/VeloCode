@@ -103,6 +103,10 @@ export interface RpcMethodMap {
     params: { turnId: string; checkpointUuid?: string };
     result: { rewound: boolean; message?: string };
   };
+  'profile:manageChatGPTUsage': {
+    params: undefined;
+    result: boolean;
+  };
   'profile:save': {
     params: SaveProfileInput;
     result: {
@@ -111,6 +115,10 @@ export interface RpcMethodMap {
       modelsFetchedCount?: number;
       modelsFetchError?: string;
     };
+  };
+  'profile:signOut': {
+    params: { id: string };
+    result: { profiles: ModelProfilePublic[]; activeProfileId: string | null };
   };
   'profile:delete': {
     params: { id: string };

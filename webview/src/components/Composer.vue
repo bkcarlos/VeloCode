@@ -726,6 +726,16 @@ function onKeydown(e: KeyboardEvent): void {
         </button>
       </div>
 
+      <div
+        v-if="profiles.some(p => p.id === activeProfileId && p.planEnabled)"
+        class="flex items-center justify-between gap-2 px-3 pt-1.5 text-[11px]"
+      >
+        <span class="opacity-75">{{ t('settings.usingChatGPTPlan') }}</span>
+        <button type="button" class="underline cursor-pointer" @click="rpc('profile:manageChatGPTUsage')">
+          {{ t('settings.manageUsage') }}
+        </button>
+      </div>
+
       <!-- Prompt Textarea -->
       <div class="px-3" :class="hasAnyContextChips ? 'pt-1 pb-1' : 'pt-2.5 pb-1'">
         <textarea

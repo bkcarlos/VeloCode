@@ -4,7 +4,7 @@ import type { Agent, AgentEvent, AgentMessage } from '@mariozechner/pi-agent-cor
 import type { Api, AssistantMessage, Model } from '@mariozechner/pi-ai';
 import { appendCompactionNotice } from '../../shared/compaction.js';
 import { DEFAULT_EXECUTION_BUDGET, DEFAULT_THINKING_PREFERENCES } from '../../shared/defaults.js';
-import { inferSupportsReasoning, resolveThinkingLevel } from '../../shared/thinkingIntent.js';
+import { resolveThinkingLevel } from '../../shared/thinkingIntent.js';
 import { inferSupportsVision, MAX_IMAGE_BYTES } from '../../shared/images.js';
 import type {
   ApprovalDecision,
@@ -43,16 +43,12 @@ import { executePiSubAgent, type SubAgentManager } from './SubAgentManager.js';
 import type { SessionManager } from '../session/SessionManager.js';
 import { runWithDirectFetch } from '../utils/httpClient.js';
 import type { Logger } from '../utils/Logger.js';
-import {
-  normalizeAnthropicBaseUrl,
-  normalizeGoogleGeminiBaseUrl,
-  normalizeOpenAiBaseUrl,
-} from '../utils/urlNormalize.js';
+import { buildPiModel, modelFetchScope, modelStreamOptions } from './PiModel.js';
+import { isOAuth } from '../../shared/oauth.js';
 import {
   buildSummarizationPrompt,
   compactAgentMessages,
   ContextCompactor,
-  inferModelContextWindow,
   isContextOverflowError,
 } from './ContextCompactor.js';
 import { LoopBreaker } from './LoopBreaker.js';
@@ -62,7 +58,7 @@ import type { SnapshotManager } from './SnapshotManager.js';
 import { runToolHooks } from './ToolHookRunner.js';
 import { createCodingTools } from './tools.js';
 
-export { compactAgentMessages };
+export { buildPiModel, compactAgentMessages };
 
 type PiAgentCoreModule = typeof import('@mariozechner/pi-agent-core');
 type PiAiModule = typeof import('@mariozechner/pi-ai');
@@ -98,6 +94,8 @@ const SUPPORTED_PROTOCOLS = new Set<ProtocolType>([
   'openai-chat',
   'openai-responses',
   'google-gemini',
+  'oauth-chatgpt',
+  'oauth-gemini',
 ]);
 
 interface PendingApprovalEntry {
@@ -106,14 +104,6 @@ interface PendingApprovalEntry {
   matchedRule?: string;
   suggestedPrefix?: string;
   resolve: (decision: ApprovalDecision) => void;
-}
-
-function getHostname(rawUrl: string): string {
-  try {
-    return new URL(rawUrl).hostname.toLowerCase();
-  } catch {
-    return '';
-  }
 }
 
 export const STEERING_PROMPT_PREFIX =
@@ -189,89 +179,6 @@ export function readExecutionBudgetConfig(): ExecutionBudgetConfig {
       ? Math.max(3, Math.min(10, Math.floor(thresholdRaw)))
       : DEFAULT_EXECUTION_BUDGET.loopBreakerThreshold,
   };
-}
-
-/**
- * Maps a VeloCode ModelProfile into a Pi AI Model calling the configured upstream directly
- * over VeloCode's scoped Direct-TLS transport (`directFetch`).
- */
-export function buildPiModel(profile: ModelProfile): Model<Api> {
-  const host = getHostname(profile.baseUrl);
-  const common = {
-    id: profile.modelId,
-    name: profile.modelId,
-    reasoning: inferSupportsReasoning(profile.modelId),
-    input: (inferSupportsVision(profile.modelId) ? ['text', 'image'] : ['text']) as ('text' | 'image')[],
-    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-    contextWindow: inferModelContextWindow(profile.modelId),
-    maxTokens: 16_384,
-    headers: profile.customHeaders ? { ...profile.customHeaders } : undefined,
-  };
-
-  switch (profile.protocol) {
-    case 'openai-chat': {
-      const isOfficialOpenAi = host === 'api.openai.com';
-      return {
-        ...common,
-        api: 'openai-completions',
-        provider: 'openai',
-        baseUrl: normalizeOpenAiBaseUrl(profile.baseUrl),
-        compat: isOfficialOpenAi
-          ? undefined
-          : {
-              supportsStore: false,
-              supportsDeveloperRole: false,
-              supportsReasoningEffort: common.reasoning,
-              supportsUsageInStreaming: true,
-              maxTokensField: 'max_tokens',
-              supportsStrictMode: false,
-              supportsLongCacheRetention: false,
-            },
-      };
-    }
-
-    case 'openai-responses': {
-      const isOfficialOpenAi = host === 'api.openai.com';
-      return {
-        ...common,
-        api: 'openai-responses',
-        provider: 'openai',
-        baseUrl: normalizeOpenAiBaseUrl(profile.baseUrl),
-        compat: isOfficialOpenAi
-          ? undefined
-          : {
-              sendSessionIdHeader: false,
-              supportsLongCacheRetention: false,
-            },
-      };
-    }
-
-    case 'google-gemini': {
-      return {
-        ...common,
-        api: 'google-generative-ai',
-        provider: 'google',
-        baseUrl: normalizeGoogleGeminiBaseUrl(profile.baseUrl),
-      };
-    }
-
-    case 'anthropic':
-    default: {
-      const isOfficialAnthropic = host === 'api.anthropic.com';
-      return {
-        ...common,
-        api: 'anthropic-messages',
-        provider: 'anthropic',
-        baseUrl: normalizeAnthropicBaseUrl(profile.baseUrl),
-        compat: isOfficialAnthropic
-          ? undefined
-          : {
-              supportsEagerToolInputStreaming: false,
-              supportsLongCacheRetention: false,
-            },
-      };
-    }
-  }
 }
 
 function buildSystemPrompt(
@@ -802,12 +709,13 @@ export class AgentRunner {
 
     const upstream = await this.profileManager.resolveActiveProfile();
     if (!upstream || !upstream.apiKey) {
-      throw new Error('No API profile configured. Open Settings to add a Base URL, API Key, and Model ID.');
+      throw new Error('Open Settings and sign in or configure an API key.');
+    }
+    if (upstream.profile.protocol === 'oauth-chatgpt' && !upstream.profile.modelId) {
+      throw new Error('Refresh your ChatGPT models and select one in Settings.');
     }
     if (!SUPPORTED_PROTOCOLS.has(upstream.profile.protocol)) {
-      throw new Error(
-        `Protocol "${upstream.profile.protocol}" is scheduled for Phase 3 (OAuth). Supported protocols: anthropic, openai-chat, openai-responses, google-gemini.`,
-      );
+      throw new Error(`Unsupported protocol "${upstream.profile.protocol}".`);
     }
 
     const turnId = `turn_${crypto.randomUUID().slice(0, 10)}`;
@@ -882,6 +790,16 @@ export class AgentRunner {
     return { started: true, turnId };
   }
 
+  private async requestKey(profile: ModelProfile, apiKey: string): Promise<string> {
+    if (!isOAuth(profile.protocol)) return apiKey;
+    const current = await this.profileManager.resolveProfileById(profile.id);
+    if (!current?.apiKey || current.profile.protocol !== profile.protocol ||
+        current.profile.customHeaders?.['x-goog-user-project'] !== profile.customHeaders?.['x-goog-user-project']) {
+      throw new Error('OAuth profile changed. Sign in or start a new turn.');
+    }
+    return current.apiKey;
+  }
+
   private createSemanticSummarizer(
     ai: PiAiModule,
     profile: ModelProfile,
@@ -894,6 +812,7 @@ export class AgentRunner {
       focus: string | undefined,
       signal?: AbortSignal,
     ): Promise<string> => {
+      const requestKey = await this.requestKey(profile, apiKey);
       const promptText = buildSummarizationPrompt(transcript, focus);
       const context = {
         systemPrompt:
@@ -908,19 +827,19 @@ export class AgentRunner {
       };
       const result = this.hooks?.completeFnOverride
         ? await this.hooks.completeFnOverride(targetModel, context, {
-            apiKey,
+            apiKey: requestKey,
             maxTokens: 2048,
             signal,
           })
         : await runWithDirectFetch(
             {
               logger: this.logger,
-              allowAnthropicBearerFallback: profile.protocol === 'anthropic',
-              connectTimeoutMs: profile.timeoutMs ?? 45_000,
+              ...modelFetchScope(profile, requestKey),
             },
             () =>
               ai.completeSimple(targetModel, context, {
-                apiKey,
+                apiKey: requestKey,
+                ...modelStreamOptions(profile),
                 maxTokens: 2048,
                 signal,
               }),
@@ -1250,7 +1169,7 @@ export class AgentRunner {
                   return executePiSubAgent({
                     AgentCtor: core.Agent,
                     model,
-                    apiKey,
+                    getApiKey: () => this.requestKey(profile, apiKey),
                     tools: subTools,
                     streamFn: (m, c, o) =>
                       this.hooks?.streamFnOverride
@@ -1258,10 +1177,9 @@ export class AgentRunner {
                         : runWithDirectFetch(
                             {
                               logger: this.logger,
-                              allowAnthropicBearerFallback: profile.protocol === 'anthropic',
-                              connectTimeoutMs: profile.timeoutMs ?? 45_000,
+                              ...modelFetchScope(profile, o?.apiKey),
                             },
-                            () => ai.streamSimple(m, c, o),
+                            () => ai.streamSimple(m, c, { ...o, ...modelStreamOptions(profile) }),
                           ),
                     ctx: subCtx,
                     maxSteps: task.maxSteps,
@@ -1350,7 +1268,7 @@ export class AgentRunner {
           tools,
           messages: restoredMessages,
         },
-        getApiKey: () => apiKey,
+        getApiKey: () => this.requestKey(profile, apiKey),
         streamFn: (m, ctx, opts) => {
           if (pauseNotice) {
             // Belt-and-suspenders guard: never issue another LLM request once paused
@@ -1383,10 +1301,9 @@ export class AgentRunner {
           return runWithDirectFetch(
             {
               logger: this.logger,
-              allowAnthropicBearerFallback: profile.protocol === 'anthropic',
-              connectTimeoutMs: profile.timeoutMs ?? 45_000,
+              ...modelFetchScope(profile, opts?.apiKey),
             },
-            () => ai.streamSimple(m, ctx, opts),
+            () => ai.streamSimple(m, ctx, { ...opts, ...modelStreamOptions(profile) }),
           );
         },
         transformContext: async (messages, signal) => compactor.transformContext(messages, signal),

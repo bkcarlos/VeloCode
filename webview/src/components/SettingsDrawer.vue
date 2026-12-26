@@ -30,6 +30,7 @@ import type {
   ThinkingPreferences,
   ToolHookConfig,
 } from '@shared/types';
+import { canUseProfile, isOAuth, oauthDefaults } from '@shared/oauth';
 import { rpc } from '../bridge/vscodeApi';
 import { useI18n } from '../i18n';
 import MemoryPanel from './MemoryPanel.vue';
@@ -103,28 +104,55 @@ function startCreateProfile(): void {
   saveFeedback.value = null;
 }
 
-watch(
-  () => form.protocol,
-  (nextProto, prevProto) => {
-    if (nextProto === prevProto) return;
-    const defaultUrls = new Set([
-      '',
-      'https://api.anthropic.com',
-      'https://api.openai.com/v1',
-      'https://generativelanguage.googleapis.com/v1beta',
-    ]);
-    if (!defaultUrls.has(form.baseUrl.trim())) {
-      return;
-    }
-    if (nextProto === 'openai-chat' || nextProto === 'openai-responses') {
-      form.baseUrl = 'https://api.openai.com/v1';
-    } else if (nextProto === 'google-gemini') {
-      form.baseUrl = 'https://generativelanguage.googleapis.com/v1beta';
-    } else if (nextProto === 'anthropic') {
-      form.baseUrl = 'https://api.anthropic.com';
-    }
-  },
-);
+const oauth = computed(() => isOAuth(form.protocol) ? oauthDefaults[form.protocol] : undefined);
+const signedIn = computed(() => editingProfile.value?.protocol === form.protocol && editingProfile.value.signedIn);
+const chatGPT = computed(() => form.protocol === 'oauth-chatgpt');
+const planDisabled = computed(() => chatGPT.value && signedIn.value && !editingProfile.value?.planEnabled);
+const needsLogin = computed(() => Boolean(oauth.value && (!signedIn.value || planDisabled.value)));
+const needsKey = computed(() => !oauth.value && !editingProfile.value?.hasApiKey);
+
+watch(() => form.protocol, (protocol, previous) => {
+  saveFeedback.value = null;
+  if (isOAuth(protocol) || isOAuth(previous)) {
+    form.apiKey = '';
+    form.modelId = '';
+    form.smallFastModelId = '';
+  } else if (!['', 'https://api.anthropic.com', 'https://api.openai.com/v1',
+    'https://generativelanguage.googleapis.com/v1beta'].includes(form.baseUrl.trim())) {
+    return; // Keep custom gateway URLs when switching between API key protocols.
+  }
+  const original = editingProfile.value;
+  if (original?.protocol === protocol) {
+    form.baseUrl = original.baseUrl;
+    form.modelId = original.modelId;
+    form.smallFastModelId = original.smallFastModelId ?? '';
+    return;
+  }
+  if (isOAuth(protocol)) {
+    form.baseUrl = oauthDefaults[protocol].baseUrl;
+  } else if (form.protocol === 'openai-chat' || form.protocol === 'openai-responses') {
+    form.baseUrl = 'https://api.openai.com/v1';
+  } else if (form.protocol === 'google-gemini') {
+    form.baseUrl = 'https://generativelanguage.googleapis.com/v1beta';
+  } else {
+    form.baseUrl = 'https://api.anthropic.com';
+  }
+}, { flush: 'sync' });
+
+async function signOut(): Promise<void> {
+  if (!editingId.value || savingProfile.value) return;
+  savingProfile.value = true;
+  saveFeedback.value = null;
+  testResult.value = null;
+  try {
+    const res = await rpc('profile:signOut', { id: editingId.value });
+    emit('profilesUpdated', res.profiles, res.activeProfileId);
+  } catch (err) {
+    saveFeedback.value = { ok: false, text: err instanceof Error ? err.message : String(err) };
+  } finally {
+    savingProfile.value = false;
+  }
+}
 
 function editProfile(p: ModelProfilePublic): void {
   editingId.value = p.id;
@@ -138,7 +166,8 @@ function editProfile(p: ModelProfilePublic): void {
   saveFeedback.value = null;
 }
 
-async function saveProfile(): Promise<void> {
+async function saveProfile(reconnect = false, googleLogin: SaveProfileInput['googleLogin'] = 'gcloud'): Promise<void> {
+  if (savingProfile.value) return;
   savingProfile.value = true;
   saveFeedback.value = null;
   const hadEmptyModel = !form.modelId.trim();
@@ -150,9 +179,11 @@ async function saveProfile(): Promise<void> {
       baseUrl: form.baseUrl,
       modelId: form.modelId,
       smallFastModelId: form.smallFastModelId || undefined,
-      apiKey: form.apiKey || undefined,
+      apiKey: oauth.value ? undefined : form.apiKey || undefined,
+      signIn: needsLogin.value || reconnect,
+      googleLogin: form.protocol === 'oauth-gemini' ? googleLogin : undefined,
     };
-    const res = await rpc('profile:save', payload, 15000);
+    const res = await rpc('profile:save', payload, payload.signIn ? 0 : 15000);
     emit('profilesUpdated', res.profiles, res.activeProfileId);
     form.apiKey = '';
     const saved = editingId.value
@@ -166,14 +197,17 @@ async function saveProfile(): Promise<void> {
     // Unlock Save button immediately; then auto-fetch model list without blocking Save
     savingProfile.value = false;
 
-    if (saved && saved.hasApiKey) {
+    if (saved && canUseProfile(saved)) {
       saveFeedback.value = { ok: true, text: t('settings.feedbackSavedFetching') };
       fetchingModelsId.value = saved.id;
       try {
         const fetched = await rpc('profile:fetchModels', { id: saved.id }, 20000);
         emit('profilesUpdated', fetched.profiles, fetched.activeProfileId);
         const updatedSaved = fetched.profiles.find((p) => p.id === saved.id);
-        if (hadEmptyModel && fetched.ok && fetched.models.length > 0 && updatedSaved) {
+        if (updatedSaved?.protocol === 'oauth-chatgpt' && editingId.value === updatedSaved.id) {
+          form.modelId = updatedSaved.modelId;
+        }
+        if (hadEmptyModel && !saved.signedIn && fetched.ok && fetched.models.length > 0 && updatedSaved) {
           const preferred =
             fetched.models.find((m) => m.id.toLowerCase().includes('sonnet')) ?? fetched.models[0];
           const selected = await rpc('profile:selectModel', {
@@ -196,6 +230,8 @@ async function saveProfile(): Promise<void> {
       } finally {
         fetchingModelsId.value = null;
       }
+    } else if (saved?.signedIn && saved.protocol === 'oauth-chatgpt') {
+      saveFeedback.value = { ok: false, text: t('settings.planDisabled') };
     } else {
       saveFeedback.value = { ok: true, text: t('settings.feedbackSaved') };
     }
@@ -216,6 +252,8 @@ async function fetchModelsForProfile(id: string): Promise<void> {
   testResult.value = null;
   try {
     const res = await rpc('profile:fetchModels', { id });
+    const refreshed = res.profiles.find(p => p.id === id);
+    if (id === editingId.value && refreshed?.protocol === 'oauth-chatgpt') form.modelId = refreshed.modelId;
     emit('profilesUpdated', res.profiles, res.activeProfileId);
     testResult.value = {
       id,
@@ -246,6 +284,7 @@ async function deleteProfile(id: string): Promise<void> {
 async function setActiveProfile(id: string): Promise<void> {
   const res = await rpc('profile:setActive', { id });
   emit('profilesUpdated', props.profiles, res.activeProfileId);
+  if (props.profiles.find(p => p.id === id)?.planEnabled) await fetchModelsForProfile(id);
 }
 
 async function testProfile(id: string): Promise<void> {
@@ -568,7 +607,7 @@ onUnmounted(() => {
     <!-- Body -->
     <div class="flex-1 overflow-y-auto p-3 space-y-4">
       <!-- Profiles Tab -->
-      <template v-if="activeTab === 'profiles'">
+      <fieldset v-if="activeTab === 'profiles'" class="min-w-0 space-y-4" :disabled="savingProfile">
         <div class="space-y-1.5">
           <div class="flex items-center justify-between">
             <span class="text-xs font-medium opacity-80">{{ t('settings.savedProfilesTitle') }}</span>
@@ -595,7 +634,7 @@ onUnmounted(() => {
               borderColor: p.id === activeProfileId ? 'var(--vc-brand-border)' : 'var(--vc-border)',
               backgroundColor: 'var(--vc-bg-elevated)',
             }"
-            @click="editProfile(p)"
+            @click="!savingProfile && editProfile(p)"
           >
             <div class="flex items-center justify-between gap-2">
               <div class="min-w-0">
@@ -610,7 +649,7 @@ onUnmounted(() => {
                   </span>
                 </div>
                 <div class="text-[11px] opacity-65 font-mono truncate">
-                  {{ p.modelId }} · {{ p.baseUrl }}
+                  {{ p.accountLabel || p.modelId }} · {{ p.accountLabel ? p.modelId : p.baseUrl }}
                 </div>
               </div>
               <div class="flex items-center gap-1 shrink-0">
@@ -663,7 +702,8 @@ onUnmounted(() => {
                   · {{ t('settings.modelsCount', { count: p.availableModels.length }) }}
                 </template>
               </span>
-              <span>{{ t('settings.keyLabel') }}: {{ p.hasApiKey ? p.maskedApiKey : t('common.notSet') }}</span>
+              <span v-if="isOAuth(p.protocol)">{{ p.planEnabled ? t('settings.usingChatGPTPlan') : p.signedIn ? t('settings.signedIn') : t('settings.signedOut') }}</span>
+              <span v-else>{{ t('settings.keyLabel') }}: {{ p.hasApiKey ? p.maskedApiKey : t('common.notSet') }}</span>
             </div>
 
             <div
@@ -683,7 +723,7 @@ onUnmounted(() => {
         <form
           class="rounded-md border p-3 space-y-2.5 text-xs"
           :style="{ borderColor: 'var(--vc-border)', backgroundColor: 'var(--vc-bg-elevated)' }"
-          @submit.prevent="saveProfile"
+          @submit.prevent="saveProfile()"
         >
           <div class="font-medium">
             {{ editingId ? t('settings.editProfileHeading') : t('settings.newProfileHeading') }}
@@ -717,7 +757,34 @@ onUnmounted(() => {
             </select>
           </label>
 
-          <label class="block space-y-1">
+          <div v-if="oauth" class="rounded border p-2 space-y-1.5" :style="{ borderColor: 'var(--vc-border)' }">
+            <div class="flex items-center justify-between gap-2">
+              <span class="font-medium">{{ signedIn ? t('settings.signedIn') : t('settings.signedOut') }}</span>
+              <button v-if="signedIn" type="button" class="underline cursor-pointer" @click="signOut">
+                {{ t('settings.signOut') }}
+              </button>
+            </div>
+            <p class="text-[11px] opacity-75 leading-relaxed">
+              {{ form.protocol === 'oauth-gemini' ? t('settings.googleLoginHint') : planDisabled ? t('settings.planDisabled') : t('settings.chatGPTLoginHint') }}
+            </p>
+            <div class="flex flex-wrap gap-x-3 gap-y-1">
+              <button v-if="chatGPT" type="button" class="underline cursor-pointer" @click="rpc('profile:manageChatGPTUsage')">
+                {{ t('settings.manageUsage') }}
+              </button>
+              <button v-if="signedIn && !planDisabled" type="button" class="underline cursor-pointer" @click="saveProfile(true)">
+                {{ t('settings.reconnect') }}
+              </button>
+              <button
+                v-if="form.protocol === 'oauth-gemini'"
+                type="button"
+                class="underline cursor-pointer"
+                @click="saveProfile(true, 'json')"
+              >
+                {{ t('settings.googleJsonLogin') }}
+              </button>
+            </div>
+          </div>
+          <label v-else class="block space-y-1">
             <span class="opacity-75">{{ t('settings.fieldBaseUrl') }}</span>
             <input
               v-model="form.baseUrl"
@@ -735,39 +802,48 @@ onUnmounted(() => {
             />
           </label>
 
-          <label class="block space-y-1">
-            <span class="opacity-75">{{ t('settings.fieldModelId') }}</span>
+          <label v-if="chatGPT && signedIn && editingProfile?.availableModels?.length" class="block space-y-1">
+            <span class="opacity-75">{{ t('settings.chatGPTModel') }}</span>
+            <select
+              v-model="form.modelId" class="w-full px-2 py-1.5 rounded border outline-none"
+              :style="{ backgroundColor: 'var(--vc-bg-input)', borderColor: 'var(--vc-border)' }"
+            >
+              <option v-for="m in editingProfile.availableModels" :key="m.id" :value="m.id">{{ m.label || m.id }}</option>
+            </select>
+          </label>
+          <label v-else-if="!chatGPT" class="block space-y-1">
+            <span class="opacity-75">{{ oauth ? t('settings.oauthModel') : t('settings.fieldModelId') }}</span>
             <input
               v-model="form.modelId"
               type="text"
               list="velocode-fetched-models"
               class="w-full px-2 py-1.5 rounded border font-mono text-[11px] outline-none"
               :style="{ backgroundColor: 'var(--vc-bg-input)', borderColor: 'var(--vc-border)' }"
-              :placeholder="
+              :placeholder="oauth?.modelId ?? (
                 form.protocol === 'openai-chat' || form.protocol === 'openai-responses'
                   ? t('settings.modelPlaceholderOpenAi')
                   : form.protocol === 'google-gemini'
                     ? t('settings.modelPlaceholderGemini')
-                    : t('settings.modelPlaceholderAnthropic')
+                    : t('settings.modelPlaceholderAnthropic'))
               "
             />
             <datalist id="velocode-fetched-models">
               <option
-                v-for="m in editingProfile?.availableModels ?? []"
+                v-for="m in editingProfile?.protocol === form.protocol ? editingProfile.availableModels ?? [] : []"
                 :key="m.id"
                 :value="m.id"
               />
             </datalist>
           </label>
 
-          <label class="block space-y-1">
+          <label v-if="!oauth" class="block space-y-1">
             <span class="opacity-75">
-              {{ t('settings.fieldApiKey') }}{{ editingId ? t('settings.fieldApiKeyKeepHint') : '' }}
+              {{ t('settings.fieldApiKey') }}{{ !needsKey ? t('settings.fieldApiKeyKeepHint') : '' }}
             </span>
             <input
               v-model="form.apiKey"
               type="password"
-              :required="!editingId"
+              :required="needsKey"
               class="w-full px-2 py-1.5 rounded border font-mono text-[11px] outline-none"
               :style="{ backgroundColor: 'var(--vc-bg-input)', borderColor: 'var(--vc-border)' }"
               placeholder="sk-..."
@@ -777,11 +853,14 @@ onUnmounted(() => {
           <button
             type="submit"
             class="w-full py-1.5 rounded-md font-medium cursor-pointer flex items-center justify-center gap-1.5 transition-opacity hover:opacity-90"
-            :style="{ backgroundColor: 'var(--vc-brand)', color: '#ffffff' }"
+            :style="{ backgroundColor: chatGPT && needsLogin ? '#111111' : 'var(--vc-brand)', color: '#ffffff' }"
             :disabled="savingProfile"
           >
             <Loader2 v-if="savingProfile" class="w-3.5 h-3.5 animate-spin" />
-            <span>{{ editingId ? t('settings.btnUpdateProfile') : t('settings.btnSaveProfile') }}</span>
+            <span v-if="needsLogin">
+              {{ form.protocol === 'oauth-gemini' ? t('settings.googleSignIn') : t('settings.continueChatGPT') }}
+            </span>
+            <span v-else>{{ editingId ? t('settings.btnUpdateProfile') : t('settings.btnSaveProfile') }}</span>
           </button>
 
           <div
@@ -795,7 +874,7 @@ onUnmounted(() => {
             {{ saveFeedback.text }}
           </div>
         </form>
-      </template>
+      </fieldset>
 
       <!-- Execution Budget Tab -->
       <template v-else-if="activeTab === 'execution'">

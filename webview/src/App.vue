@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { canUseProfile } from '@shared/oauth';
 import { computed, nextTick, onMounted, onUnmounted, provide, reactive, ref, watch } from 'vue';
 import {
   AlertTriangle,
@@ -143,7 +144,7 @@ const composerRef = ref<InstanceType<typeof Composer> | null>(null);
 
 const hasActiveProfile = computed(() => {
   const p = profiles.value.find((item) => item.id === activeProfileId.value);
-  return Boolean(p && p.hasApiKey);
+  return canUseProfile(p) && Boolean(p?.modelId);
 });
 
 const activeModelSupportsReasoning = computed(() => {

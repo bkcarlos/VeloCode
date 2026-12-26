@@ -260,13 +260,13 @@ export class SubAgentManager {
 export async function executePiSubAgent(opts: {
   AgentCtor: typeof Agent;
   model: Model<Api>;
-  apiKey: string;
+  getApiKey: () => Promise<string>;
   tools: AgentTool<TSchema>[];
   streamFn: NonNullable<ConstructorParameters<typeof Agent>[0]>['streamFn'];
   ctx: SubAgentExecutionContext;
   maxSteps?: number;
 }): Promise<string> {
-  const { AgentCtor, model, apiKey, tools, streamFn, ctx } = opts;
+  const { AgentCtor, model, getApiKey, tools, streamFn, ctx } = opts;
   const maxSteps = Math.max(4, Math.min(40, opts.maxSteps ?? 20));
   let steps = 0;
 
@@ -288,7 +288,7 @@ export async function executePiSubAgent(opts: {
       tools,
       messages: [],
     },
-    getApiKey: () => apiKey,
+    getApiKey,
     streamFn,
     beforeToolCall: async ({ toolCall }) => {
       if (ctx.signal.aborted) {

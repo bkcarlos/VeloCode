@@ -31,6 +31,9 @@ export interface ModelProfile {
 
 export interface ModelProfilePublic extends ModelProfile {
   hasApiKey: boolean;
+  signedIn?: boolean;
+  planEnabled?: boolean;
+  accountLabel?: string;
   maskedApiKey?: string;
 }
 
@@ -43,6 +46,8 @@ export interface SaveProfileInput {
   smallFastModelId?: string;
   apiKey?: string;
   clearApiKey?: boolean;
+  signIn?: boolean;
+  googleLogin?: 'gcloud' | 'json';
   customHeaders?: Record<string, string>;
   timeoutMs?: number;
 }

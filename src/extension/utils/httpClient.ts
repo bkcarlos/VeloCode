@@ -1,3 +1,5 @@
+import { admissionError, checkedPlanResponse } from '../agent/ChatGPTResponses.js';
+import { oauthDefaults, type OAuthProtocol } from '../../shared/oauth.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import * as dns from 'node:dns/promises';
 import * as http from 'node:http';
@@ -340,6 +342,8 @@ export async function simpleHttpRequest(
 }
 
 export interface DirectFetchScopeOptions {
+  oauth?: OAuthProtocol;
+  planAccessToken?: string;
   logger?: SimpleHttpLogger;
   allowAnthropicBearerFallback?: boolean;
   connectTimeoutMs?: number;
@@ -475,6 +479,27 @@ export async function directFetch(
     ...headers,
     ...flattenHeaders(init?.headers),
   };
+  if (scope?.oauth) {
+    if (new URL(url).origin !== new URL(oauthDefaults[scope.oauth].baseUrl).origin) {
+      throw new Error('Unexpected OAuth destination.');
+    }
+    if (scope.oauth === 'oauth-chatgpt') {
+      if (url !== oauthDefaults['oauth-chatgpt'].baseUrl + '/responses' || method?.toUpperCase() !== 'POST') {
+        throw new Error('Unexpected ChatGPT plan route.');
+      }
+      // Never let SDK environment defaults or custom headers change the billing credential.
+      if (!scope.planAccessToken || headers.authorization !== `Bearer ${scope.planAccessToken}`) {
+        throw new Error('Missing or mismatched ChatGPT plan authorization.');
+      }
+      delete headers['openai-organization'];
+      delete headers['openai-project'];
+    }
+    // Pi's Google SDK always sends its apiKey option in this header.
+    if (scope.oauth === 'oauth-gemini' && headers['x-goog-api-key']) {
+      headers.authorization = `Bearer ${headers['x-goog-api-key']}`;
+      delete headers['x-goog-api-key'];
+    }
+  }
   delete headers['host'];
   delete headers['content-length'];
   // Avoid compressed streams so SSE chunks decode cleanly without manual decompression
@@ -490,6 +515,7 @@ export async function directFetch(
   scope?.logger?.info(`[http] DirectFetch ${effectiveMethod} ${url}`);
 
   let streamRes = await openDirectHttpStream(url, {
+    maxRedirects: scope?.oauth ? 0 : undefined,
     method: effectiveMethod,
     headers,
     body: bodyBuf,
@@ -521,7 +547,14 @@ export async function directFetch(
     });
   }
 
-  return toFetchResponse(streamRes);
+  const response = toFetchResponse(streamRes);
+  if (scope?.oauth !== 'oauth-chatgpt') return response;
+  if (!response.ok) {
+    const requestId = response.headers.get('x-request-id') ?? undefined;
+    const message = admissionError(await response.text(), response.status, requestId);
+    return Response.json({ error: { message } }, { status: response.status });
+  }
+  return checkedPlanResponse(response);
 }
 
 /**

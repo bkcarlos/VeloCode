@@ -142,6 +142,14 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     ideContextService,
     snapshotManager,
     snapshotManager.registerProvider(),
+    context.secrets.onDidChange(async ({ key }) => {
+      if (!key.startsWith('velocode.secret.oauth-chatgpt.')) return;
+      const profiles = await profileManager.listPublicProfiles();
+      viewProvider?.postEvent({
+        kind: 'event:profilesUpdated',
+        payload: { profiles, activeProfileId: profileManager.getActiveProfileId() },
+      });
+    }),
     viewProvider,
     vscode.window.registerWebviewViewProvider(VIEW_ID, viewProvider, {
       webviewOptions: { retainContextWhenHidden: true },

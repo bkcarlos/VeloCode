@@ -2,7 +2,7 @@
 
 轻量级 VS Code AI 编程插件，基于 **Pi Agent SDK**（`@mariozechner/pi-agent-core` + `@mariozechner/pi-ai`）构建，主打：
 - **原生多协议 & 零转译**：原生直连 Anthropic `/v1/messages`、OpenAI `/v1/chat/completions`、OpenAI `/v1/responses` 与 Google Gemini `/v1beta`，支持多套配置一键切换、保存后自动拉取模型列表、以及**会话中途跨 Provider / 跨模型无缝切换**。
-- **凭证安全与零代理 Direct-TLS 直连**：所有 API Key 统一存入 VS Code `SecretStorage`；通过 `AsyncLocalStorage` 作用域隔离的 `directFetch`（`DirectTlsAgent`）直连上游接口，**无需启动本地代理端口**，彻底规避 macOS TUN / 代理环境下 VS Code Extension Host `fetch` 卡死问题，并自动完成 `x-api-key` ↔ `Bearer` 鉴权回退。
+- **凭证安全与零代理 Direct-TLS 直连**：API Key 和 OAuth 凭证统一存入 VS Code `SecretStorage`；通过 `AsyncLocalStorage` 作用域隔离的 `directFetch`（`DirectTlsAgent`）直连上游接口，**无需启动本地代理端口**，彻底规避 macOS TUN / 代理环境下 VS Code Extension Host `fetch` 卡死问题，并自动完成 `x-api-key` ↔ `Bearer` 鉴权回退。
 - **进程内轻量编码工具链**：零外部二进制依赖，内置 `Read`、`Write`、`Edit`、`Glob`、`Grep`、`Bash`（支持流式输出与超时/中断控制），单轮系统提示词极简轻快，无后台隐藏消耗请求。
 - **编程式零打扰免弹窗审批**：通过 Pi Agent `beforeToolCall` Hook 接管权限逻辑——工作区常规读写与命令静默放行，破坏性命令硬拦截，敏感文件与高危命令在侧边栏内联卡片确认。
 - **原生 Diff 审阅、会话分支与一键回滚**：通过 `afterToolCall` + `SnapshotManager` 配合 `velocode-snapshot:` 虚拟文档与 `vscode.diff` 提供零 Git 污染的整文件对比、单文件回退与整轮回滚；支持项目级会话恢复（Resume）与分支（Fork）。
@@ -28,4 +28,18 @@ pnpm test
 1. 用 VS Code 打开本项目目录 `/Users/bkcarlos/code/VeloCode`。
 2. 按 `F5` 启动 **Run VeloCode Extension**（Extension Development Host）。
 3. 在新打开的 VS Code 窗口左侧 Activity Bar 点击 **VeloCode** 图标（可将面板拖至右侧辅助侧边栏，左侧看代码/Diff、右侧看 Agent）。
-4. 点击右上角设置图标，选择协议类型（Anthropic / OpenAI Chat / OpenAI Responses / Google Gemini），填写 Base URL、Model ID 和 API Key，保存后自动拉取模型列表即可开始使用。
+4. 打开右上角设置，选择协议。使用 API Key 时可填写 Base URL、Model ID 和 API Key。使用账号登录时按下方说明操作。
+
+### 使用 OAuth 登录
+
+在设置中新建配置，选择登录协议，点击「登录并保存」。登录后可通过模型选择器切换模型。
+
+- **ChatGPT OAuth** 使用 [OpenAI 面向本地应用的官方授权流程](https://developers.openai.com/siwc/token-sharing-open-source)。选择「使用 ChatGPT 继续」，在系统浏览器中选择 Plus 账号及对应工作区，授权 VeloCode 使用订阅额度。无需 API Key。升级前的 Codex 登录需要重新授权。
+  - 成功授权后自动启用该配置，按账号返回的顺序列出可选模型。只有身份授权时，需再次点击登录授予订阅使用权限。其他账号或工作区请新建配置。
+  - 对话、连接测试、上下文摘要和子任务都会使用该配置的额度。额度受套餐和应用限额约束。可在[管理用量](https://chatgpt.com/settings/usage)中查看用量、限额和额外点数授权。请求失败或额度耗尽不会自动改用 API Key。
+  - 退出时会尝试撤销远程会话，清除本地令牌，保留账号注册信息供下次登录。删除配置会同时删除本地注册信息。
+- **Gemini OAuth** 默认通过本机 [Google Cloud CLI](https://cloud.google.com/sdk/docs/install) 登录。点击「使用 Google 账号登录并保存」，在浏览器完成授权，回到 VS Code 选择已启用 Generative Language API 的配额和计费项目。列表不可用时可手动输入项目 ID。账号应有该项目的 `serviceusage.services.use` 权限。此模式使用 Gemini API 的项目配额，不使用 Gemini CLI 的登录状态或订阅额度。
+- 登录时扩展在独立临时目录运行 [gcloud auth application-default login](https://docs.cloud.google.com/sdk/gcloud/reference/auth/application-default/login)，请求 Google Cloud 的 `cloud-platform` 权限。凭证保存在 VS Code SecretStorage，临时目录随后清理。无需手动创建或选择 JSON。
+- 未安装 gcloud 时，仍可选择「改用桌面客户端 JSON 登录」，按照 [Gemini API OAuth 指南](https://ai.google.dev/gemini-api/docs/oauth) 创建桌面客户端。该模式使用 JSON 中的项目 ID。
+
+登录期间需让浏览器能访问扩展主机的本地回调端口。可在 VS Code 进度通知中取消登录。退出登录会清除该配置在本地保存的 OAuth 凭证，保留模型选择。如需撤销授权，请在对应服务的账号设置中操作。
