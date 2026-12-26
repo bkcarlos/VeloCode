@@ -82,6 +82,10 @@ const toolVerb = computed(() => {
       return t('tool.verb.searchFiles');
     case 'Grep':
       return t('tool.verb.search');
+    case 'WebSearch':
+      return t('tool.verb.webSearch');
+    case 'WebFetch':
+      return t('tool.verb.webFetch');
     default: {
       // MCP tools: mcp__server__tool -> "server · tool"
       const m = props.tool.toolName.match(/^mcp__(.+?)__(.+)$/);
@@ -100,6 +104,20 @@ const primaryTarget = computed(() => {
   }
   if (props.tool.toolName === 'Glob' && typeof input.pattern === 'string') {
     return input.pattern;
+  }
+  if (props.tool.toolName === 'WebSearch' && typeof input.query === 'string') {
+    return `"${input.query}"`;
+  }
+  if (props.tool.toolName === 'WebFetch' && typeof input.url === 'string') {
+    return input.url;
+  }
+  if (props.tool.toolName === 'MultiEdit' && Array.isArray(input.files)) {
+    const names = input.files
+      .map((f) => (f && typeof f === 'object' && typeof (f as { file_path?: unknown }).file_path === 'string'
+        ? basename((f as { file_path: string }).file_path)
+        : ''))
+      .filter(Boolean);
+    if (names.length > 0) return names.join(', ');
   }
   if (filePathStr.value) {
     return basename(filePathStr.value);

@@ -275,6 +275,7 @@ const allowedPrefixesText = ref('');
 const hooksDraft = ref<ToolHookConfig[]>([]);
 const sandboxEnabled = ref(false);
 const sandboxAllowNetwork = ref(true);
+const enableWebTools = ref(true);
 const savingPolicy = ref(false);
 const policySavedToast = ref(false);
 
@@ -332,6 +333,7 @@ watch(
       hooksDraft.value = (props.securityPolicy.hooks ?? []).map((h) => ({ ...h }));
       sandboxEnabled.value = Boolean(props.securityPolicy.sandbox?.enabled);
       sandboxAllowNetwork.value = props.securityPolicy.sandbox?.allowNetwork !== false;
+      enableWebTools.value = props.securityPolicy.enableWebTools !== false;
       budgetForm.mode = props.executionBudget.mode;
       budgetForm.maxTurns = props.executionBudget.maxTurns;
       budgetForm.maxTokenBudget = props.executionBudget.maxTokenBudget;
@@ -420,6 +422,7 @@ async function savePolicy(): Promise<void> {
         enabled: sandboxEnabled.value,
         allowNetwork: sandboxAllowNetwork.value,
       },
+      enableWebTools: enableWebTools.value,
     });
     emit('policyUpdated', updated);
     policySavedToast.value = true;
@@ -1157,6 +1160,19 @@ onUnmounted(() => {
             <label v-if="sandboxEnabled" class="flex items-center gap-2 cursor-pointer pl-4">
               <input v-model="sandboxAllowNetwork" type="checkbox" class="cursor-pointer" />
               <span>{{ t('security.sandboxAllowNetwork') }}</span>
+            </label>
+          </div>
+
+          <!-- REQ-17: Built-in WebSearch & WebFetch Toggle -->
+          <div
+            class="rounded-md border p-2.5 space-y-1.5"
+            :style="{ borderColor: 'var(--vc-border)', backgroundColor: 'var(--vc-bg-elevated)' }"
+          >
+            <div class="font-medium">{{ t('security.webToolsTitle') }}</div>
+            <p class="opacity-75 text-[11px] leading-relaxed">{{ t('security.webToolsDesc') }}</p>
+            <label class="flex items-center gap-2 cursor-pointer">
+              <input v-model="enableWebTools" type="checkbox" class="cursor-pointer" />
+              <span>{{ t('security.webToolsEnable') }}</span>
             </label>
           </div>
 

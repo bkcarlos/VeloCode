@@ -7,6 +7,8 @@ import type { CommandSandboxConfig, TaskPlanState, TodoItem, TodoItemStatus } fr
 import { formatBytes, imageDimensions, imageMimeFromPath, isSvgPath, MAX_IMAGE_BYTES } from '../../shared/images.js';
 import { isLikelyDaemonCommand, killProcessTree, type BackgroundProcessManager } from './BackgroundProcessManager.js';
 import { wrapCommandWithSandbox } from './CommandSandbox.js';
+import { extractPdfText, isPdfPath } from '../utils/pdfReader.js';
+import { fetchWebPage, searchWeb, type WebHttpFetcher } from '../utils/webTools.js';
 
 export type TypeBoxFactory = typeof import('@mariozechner/pi-ai').Type;
 
@@ -31,6 +33,10 @@ export interface CodingToolsHooks {
   visionSupported?: boolean;
   /** REQ-16: optional experimental OS-level command sandbox settings */
   getSandboxConfig?: () => CommandSandboxConfig | undefined;
+  /** REQ-17: enable built-in WebSearch & WebFetch tools (default true) */
+  enableWebTools?: boolean;
+  /** REQ-17: optional HTTP fetcher override for tests */
+  webFetcher?: WebHttpFetcher;
 }
 
 const MAX_READ_CHARS = 30_000;
@@ -184,11 +190,22 @@ export function createCodingTools(
   Type: TypeBoxFactory,
   hooks?: CodingToolsHooks,
 ): AgentTool<TSchema>[] {
+  // Serialize mutating tools (`Write`, `Edit`, `MultiEdit`, `Bash`) while read-only tools run in parallel
+  let writeChain: Promise<unknown> = Promise.resolve();
+  const withWriteLock = <T>(fn: () => Promise<T>): Promise<T> => {
+    const next = writeChain.then(fn, fn);
+    writeChain = next.then(
+      () => undefined,
+      () => undefined,
+    );
+    return next;
+  };
+
   const readTool: AgentTool<TSchema> = {
     name: 'Read',
     label: 'Read File',
     description:
-      'Read a text file from disk with line numbers (optional 1-based offset/limit, default 200 lines). Images (PNG/JPG/WebP/GIF) are returned as images for visual inspection; SVG is returned as text.',
+      'Read a text file from disk with line numbers (optional 1-based offset/limit, default 200 lines). Supports PDF files (pass pages="1-5" to extract specific pages), raster images (PNG/JPG/WebP/GIF), and SVG.',
     parameters: Type.Object({
       file_path: Type.String({ description: 'Absolute or workspace-relative path to the file.' }),
       offset: Type.Optional(
@@ -197,11 +214,46 @@ export function createCodingTools(
       limit: Type.Optional(
         Type.Number({ description: 'Maximum number of lines to return (default: 200).', minimum: 1 }),
       ),
+      pages: Type.Optional(
+        Type.String({
+          description: 'For PDF files: 1-based page range to extract (e.g. "1-5", "2,4-6"). Defaults to "1-10".',
+        }),
+      ),
     }),
     async execute(_toolCallId, rawParams) {
-      const params = rawParams as { file_path: string; offset?: number; limit?: number };
+      const params = rawParams as { file_path: string; offset?: number; limit?: number; pages?: string };
       const fullPath = resolveWorkspacePath(params.file_path, cwd);
       const rel = path.relative(cwd, fullPath) || fullPath;
+
+      // REQ-17: PDF files are parsed by page range instead of failing the binary check
+      if (isPdfPath(fullPath)) {
+        const pdfBuf = await fs.readFile(fullPath);
+        const pageSpec =
+          params.pages ??
+          (params.offset !== undefined
+            ? `${Math.max(1, Math.floor(params.offset))}-${Math.max(1, Math.floor(params.offset)) + Math.max(1, Math.floor(params.limit ?? 5)) - 1}`
+            : undefined);
+        const extracted = extractPdfText(pdfBuf, pageSpec);
+        const sections: string[] = [];
+        if (extracted.outline.length > 0) {
+          sections.push(`Outline:\n${extracted.outline.map((t) => `- ${t}`).join('\n')}`);
+        }
+        for (const page of extracted.pages) {
+          sections.push(
+            `--- Page ${page.pageNumber} / ${extracted.totalPages} ---\n${page.text || '(no extractable text on this page)'}`,
+          );
+        }
+        const combined = sections.join('\n\n');
+        const { text, truncated } = truncateText(combined, MAX_READ_CHARS);
+        const header = `PDF ${rel} (${extracted.totalPages} page(s), showing ${extracted.selectedPages.join(', ')})`;
+        return textResult(`${header}\n\n${text}`, {
+          filePath: fullPath,
+          pdf: true,
+          totalPages: extracted.totalPages,
+          selectedPages: extracted.selectedPages,
+          truncated,
+        });
+      }
 
       // REQ-10: raster images are returned as native ImageContent for vision-capable models
       const imageMime = imageMimeFromPath(fullPath);
@@ -281,16 +333,18 @@ export function createCodingTools(
       content: Type.String({ description: 'Full UTF-8 file content to write.' }),
     }),
     async execute(_toolCallId, rawParams) {
-      const params = rawParams as { file_path: string; content: string };
-      const fullPath = resolveWorkspacePath(params.file_path, cwd);
-      await fs.mkdir(path.dirname(fullPath), { recursive: true });
-      await fs.writeFile(fullPath, params.content, 'utf8');
-      const lineCount = params.content.split(/\r?\n/).length;
-      const byteLength = Buffer.byteLength(params.content, 'utf8');
-      return textResult(
-        `Wrote ${lineCount} lines (${byteLength} bytes) to ${path.relative(cwd, fullPath) || fullPath}`,
-        { filePath: fullPath, lineCount, byteLength },
-      );
+      return withWriteLock(async () => {
+        const params = rawParams as { file_path: string; content: string };
+        const fullPath = resolveWorkspacePath(params.file_path, cwd);
+        await fs.mkdir(path.dirname(fullPath), { recursive: true });
+        await fs.writeFile(fullPath, params.content, 'utf8');
+        const lineCount = params.content.split(/\r?\n/).length;
+        const byteLength = Buffer.byteLength(params.content, 'utf8');
+        return textResult(
+          `Wrote ${lineCount} lines (${byteLength} bytes) to ${path.relative(cwd, fullPath) || fullPath}`,
+          { filePath: fullPath, lineCount, byteLength },
+        );
+      });
     },
   };
 
@@ -308,47 +362,187 @@ export function createCodingTools(
       ),
     }),
     async execute(_toolCallId, rawParams) {
-      const params = rawParams as {
-        file_path: string;
-        old_string: string;
-        new_string: string;
-        replace_all?: boolean;
-      };
-      if (!params.old_string) {
-        throw new Error('old_string must not be empty.');
-      }
-      const fullPath = resolveWorkspacePath(params.file_path, cwd);
-      const original = await fs.readFile(fullPath, 'utf8');
+      return withWriteLock(async () => {
+        const params = rawParams as {
+          file_path: string;
+          old_string: string;
+          new_string: string;
+          replace_all?: boolean;
+        };
+        if (!params.old_string) {
+          throw new Error('old_string must not be empty.');
+        }
+        const fullPath = resolveWorkspacePath(params.file_path, cwd);
+        const original = await fs.readFile(fullPath, 'utf8');
 
-      let occurrences = 0;
-      let searchPos = 0;
-      while (true) {
-        const idx = original.indexOf(params.old_string, searchPos);
-        if (idx === -1) break;
-        occurrences += 1;
-        searchPos = idx + params.old_string.length;
-      }
+        let occurrences = 0;
+        let searchPos = 0;
+        while (true) {
+          const idx = original.indexOf(params.old_string, searchPos);
+          if (idx === -1) break;
+          occurrences += 1;
+          searchPos = idx + params.old_string.length;
+        }
 
-      if (occurrences === 0) {
-        throw new Error(
-          `old_string was not found in ${params.file_path}. Read the file first to verify exact whitespace and content.`,
+        if (occurrences === 0) {
+          throw new Error(
+            `old_string was not found in ${params.file_path}. Read the file first to verify exact whitespace and content.`,
+          );
+        }
+        if (occurrences > 1 && !params.replace_all) {
+          throw new Error(
+            `old_string matched ${occurrences} times in ${params.file_path}. Provide more surrounding context or pass replace_all=true.`,
+          );
+        }
+
+        const updated = params.replace_all
+          ? original.split(params.old_string).join(params.new_string)
+          : original.replace(params.old_string, () => params.new_string);
+
+        await fs.writeFile(fullPath, updated, 'utf8');
+        return textResult(
+          `Applied ${params.replace_all ? occurrences : 1} edit(s) to ${path.relative(cwd, fullPath) || fullPath}`,
+          { filePath: fullPath, replacements: params.replace_all ? occurrences : 1 },
         );
-      }
-      if (occurrences > 1 && !params.replace_all) {
-        throw new Error(
-          `old_string matched ${occurrences} times in ${params.file_path}. Provide more surrounding context or pass replace_all=true.`,
+      });
+    },
+  };
+
+  const editSpecSchema = Type.Object({
+    old_string: Type.String({ description: 'Exact text to find.' }),
+    new_string: Type.String({ description: 'Replacement text.' }),
+    replace_all: Type.Optional(
+      Type.Boolean({ description: 'Replace every occurrence instead of requiring a unique match.' }),
+    ),
+  });
+
+  const multiEditTool: AgentTool<TSchema> = {
+    name: 'MultiEdit',
+    label: 'Multi-Edit Files',
+    description:
+      'Atomically apply multiple exact replacements to one file (`file_path` + `edits`) or across multiple files (`files`). Every edit is validated before writing; if any edit fails, zero files are modified (full rollback).',
+    parameters: Type.Object({
+      file_path: Type.Optional(
+        Type.String({ description: 'Single target file path (used with `edits`).' }),
+      ),
+      edits: Type.Optional(
+        Type.Array(editSpecSchema, {
+          description: 'Ordered list of edits to apply atomically to `file_path`.',
+        }),
+      ),
+      files: Type.Optional(
+        Type.Array(
+          Type.Object({
+            file_path: Type.String({ description: 'Target file path.' }),
+            edits: Type.Array(editSpecSchema, { description: 'Ordered edits for this file.' }),
+          }),
+          { description: 'Multi-file atomic edit batches.' },
+        ),
+      ),
+    }),
+    async execute(_toolCallId, rawParams) {
+      return withWriteLock(async () => {
+        const params = rawParams as {
+          file_path?: string;
+          edits?: Array<{ old_string: string; new_string: string; replace_all?: boolean }>;
+          files?: Array<{
+            file_path: string;
+            edits: Array<{ old_string: string; new_string: string; replace_all?: boolean }>;
+          }>;
+        };
+
+        const batches: Array<{
+          file_path: string;
+          edits: Array<{ old_string: string; new_string: string; replace_all?: boolean }>;
+        }> = [];
+        if (params.files && params.files.length > 0) {
+          batches.push(...params.files);
+        } else if (params.file_path && params.edits && params.edits.length > 0) {
+          batches.push({ file_path: params.file_path, edits: params.edits });
+        }
+        if (batches.length === 0) {
+          throw new Error('MultiEdit requires either (file_path + edits) or non-empty files[].');
+        }
+
+        // Phase 1: read & apply every edit in memory so any failure leaves disk untouched
+        const planned = new Map<
+          string,
+          { displayPath: string; original: string; updated: string; replacements: number }
+        >();
+
+        for (const batch of batches) {
+          if (!batch.edits || batch.edits.length === 0) {
+            throw new Error(`No edits provided for ${batch.file_path}.`);
+          }
+          const fullPath = resolveWorkspacePath(batch.file_path, cwd);
+          let entry = planned.get(fullPath);
+          if (!entry) {
+            const original = await fs.readFile(fullPath, 'utf8');
+            entry = {
+              displayPath: path.relative(cwd, fullPath) || fullPath,
+              original,
+              updated: original,
+              replacements: 0,
+            };
+            planned.set(fullPath, entry);
+          }
+
+          for (let i = 0; i < batch.edits.length; i++) {
+            const ed = batch.edits[i];
+            if (!ed.old_string) {
+              throw new Error(`Edit #${i + 1} in ${batch.file_path}: old_string must not be empty.`);
+            }
+            let occurrences = 0;
+            let searchPos = 0;
+            while (true) {
+              const idx = entry.updated.indexOf(ed.old_string, searchPos);
+              if (idx === -1) break;
+              occurrences += 1;
+              searchPos = idx + ed.old_string.length;
+            }
+            if (occurrences === 0) {
+              throw new Error(
+                `Edit #${i + 1} in ${batch.file_path} failed: old_string not found. Rolled back all edits (0 files modified).`,
+              );
+            }
+            if (occurrences > 1 && !ed.replace_all) {
+              throw new Error(
+                `Edit #${i + 1} in ${batch.file_path} matched ${occurrences} times without replace_all=true. Rolled back all edits (0 files modified).`,
+              );
+            }
+            entry.updated = ed.replace_all
+              ? entry.updated.split(ed.old_string).join(ed.new_string)
+              : entry.updated.replace(ed.old_string, () => ed.new_string);
+            entry.replacements += ed.replace_all ? occurrences : 1;
+          }
+        }
+
+        // Phase 2: write all files; on any I/O error restore previously written files
+        const written: Array<{ fullPath: string; original: string }> = [];
+        try {
+          for (const [fullPath, entry] of planned.entries()) {
+            await fs.writeFile(fullPath, entry.updated, 'utf8');
+            written.push({ fullPath, original: entry.original });
+          }
+        } catch (err) {
+          for (const w of written.reverse()) {
+            await fs.writeFile(w.fullPath, w.original, 'utf8').catch(() => {});
+          }
+          throw err;
+        }
+
+        const summaryLines = Array.from(planned.values()).map(
+          (e) => `- ${e.displayPath}: ${e.replacements} edit(s)`,
         );
-      }
-
-      const updated = params.replace_all
-        ? original.split(params.old_string).join(params.new_string)
-        : original.replace(params.old_string, () => params.new_string);
-
-      await fs.writeFile(fullPath, updated, 'utf8');
-      return textResult(
-        `Applied ${params.replace_all ? occurrences : 1} edit(s) to ${path.relative(cwd, fullPath) || fullPath}`,
-        { filePath: fullPath, replacements: params.replace_all ? occurrences : 1 },
-      );
+        const totalEdits = Array.from(planned.values()).reduce((sum, e) => sum + e.replacements, 0);
+        return textResult(
+          `Atomically applied ${totalEdits} edit(s) across ${planned.size} file(s):\n${summaryLines.join('\n')}`,
+          {
+            files: Array.from(planned.keys()),
+            totalEdits,
+          },
+        );
+      });
     },
   };
 
@@ -781,12 +975,83 @@ export function createCodingTools(
     readTool,
     writeTool,
     editTool,
+    multiEditTool,
     globTool,
     grepTool,
     bashTool,
     todoWriteTool,
     updatePlanTool,
   ];
+
+  if (hooks?.enableWebTools !== false) {
+    tools.push({
+      name: 'WebSearch',
+      label: 'Web Search',
+      description:
+        'Search the public web for up-to-date documentation, APIs, release notes, or error messages. Returns titled results with clickable source URLs.',
+      parameters: Type.Object({
+        query: Type.String({ description: 'Search query string.' }),
+        max_results: Type.Optional(
+          Type.Number({ description: 'Maximum number of results (default: 6, max: 12).', minimum: 1, maximum: 12 }),
+        ),
+      }),
+      async execute(_toolCallId, rawParams, signal) {
+        const params = rawParams as { query: string; max_results?: number };
+        const items = await searchWeb(params.query, {
+          maxResults: params.max_results ?? 6,
+          signal,
+          fetcher: hooks?.webFetcher,
+        });
+        if (items.length === 0) {
+          return textResult(`No web results found for "${params.query}".`, { query: params.query, count: 0 });
+        }
+        const formatted = items
+          .map(
+            (item, idx) =>
+              `${idx + 1}. [${item.title}](${item.url})${item.snippet ? `\n   ${item.snippet}` : ''}`,
+          )
+          .join('\n\n');
+        return textResult(formatted, {
+          query: params.query,
+          count: items.length,
+          urls: items.map((i) => i.url),
+        });
+      },
+    });
+
+    tools.push({
+      name: 'WebFetch',
+      label: 'Fetch Web Page',
+      description:
+        'Fetch and extract clean readable text from a public http(s) URL (strips HTML boilerplate/scripts). Use to read official docs, GitHub issues, or release pages.',
+      parameters: Type.Object({
+        url: Type.String({ description: 'Public http:// or https:// URL to fetch.' }),
+        max_chars: Type.Optional(
+          Type.Number({ description: 'Maximum characters to return (default: 16000).', minimum: 500, maximum: 40000 }),
+        ),
+      }),
+      async execute(_toolCallId, rawParams, signal) {
+        const params = rawParams as { url: string; max_chars?: number };
+        const fetched = await fetchWebPage(params.url, {
+          maxChars: params.max_chars,
+          signal,
+          fetcher: hooks?.webFetcher,
+        });
+        const header = [
+          fetched.title ? `# ${fetched.title}` : undefined,
+          `Source: ${fetched.url} (HTTP ${fetched.status}, ${fetched.contentType})`,
+        ]
+          .filter(Boolean)
+          .join('\n');
+        return textResult(`${header}\n\n${fetched.text}`, {
+          url: fetched.url,
+          title: fetched.title,
+          status: fetched.status,
+          truncated: fetched.truncated,
+        });
+      },
+    });
+  }
 
   if (hooks?.onRemember) {
     const onRemember = hooks.onRemember;

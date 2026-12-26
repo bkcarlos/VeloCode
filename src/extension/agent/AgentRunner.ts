@@ -379,6 +379,25 @@ function asRecord(value: unknown): Record<string, unknown> {
     : {};
 }
 
+function collectMutatedFilePaths(
+  toolName: string,
+  input: Record<string, unknown>,
+  cwd: string,
+): string[] {
+  const paths = new Set<string>();
+  const single = extractTargetFilePath(toolName, input, cwd);
+  if (single) paths.add(single);
+  if (toolName === 'MultiEdit' && Array.isArray(input.files)) {
+    for (const item of input.files) {
+      if (item && typeof item === 'object') {
+        const fp = extractTargetFilePath(toolName, item as Record<string, unknown>, cwd);
+        if (fp) paths.add(fp);
+      }
+    }
+  }
+  return Array.from(paths);
+}
+
 export interface AgentRunnerTestHooks {
   streamFnOverride?: (
     model: Model<Api>,
@@ -1197,6 +1216,7 @@ export class AgentRunner {
         background: this.backgroundManager ?? undefined,
         visionSupported: model.input.includes('image'),
         getSandboxConfig: () => this.policyEngine.getConfig().sandbox,
+        enableWebTools: this.policyEngine.getConfig().enableWebTools !== false,
         onForegroundCommand: (toolCallId, move) => {
           if (move) {
             this.foregroundCommands.set(toolCallId, move);
@@ -1266,7 +1286,8 @@ export class AgentRunner {
       const isPlanMode = this.policyEngine.getCanonicalMode() === 'plan';
       const agent = new core.Agent({
         sessionId: activeSession?.id,
-        toolExecution: 'sequential',
+        // REQ-17 / REQ-05: execute read-only tool batches in parallel (mutating tools serialize internally)
+        toolExecution: 'parallel',
         steeringMode: 'all',
         initialState: {
           systemPrompt: buildSystemPrompt(cwd, tools.map((t) => t.name), memoryBlock, isPlanMode),
@@ -1443,8 +1464,8 @@ export class AgentRunner {
           }
 
           if (FILE_MUTATING_TOOLS.has(toolName)) {
-            const targetPath = extractTargetFilePath(toolName, toolInputObj, cwd);
-            if (targetPath) {
+            const targetPaths = collectMutatedFilePaths(toolName, toolInputObj, cwd);
+            for (const targetPath of targetPaths) {
               const relPath = this.ideContextService.toRelativePath(targetPath);
               await this.snapshotManager.captureBeforeEdit(turnId, targetPath, relPath);
             }
@@ -1466,8 +1487,8 @@ export class AgentRunner {
           toolCallCount += 1;
 
           if (!isError && FILE_MUTATING_TOOLS.has(toolName)) {
-            const targetPath = extractTargetFilePath(toolName, toolInputObj, cwd);
-            if (targetPath) {
+            const targetPaths = collectMutatedFilePaths(toolName, toolInputObj, cwd);
+            for (const targetPath of targetPaths) {
               const relPath = this.ideContextService.toRelativePath(targetPath);
               const change = await this.snapshotManager.recordAfterEdit(
                 turnId,

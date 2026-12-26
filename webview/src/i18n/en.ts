@@ -128,6 +128,8 @@ export const en = {
   'tool.verb.bash': 'Bash',
   'tool.verb.searchFiles': 'Search files',
   'tool.verb.search': 'Search',
+  'tool.verb.webSearch': 'Web Search',
+  'tool.verb.webFetch': 'Web Fetch',
   'tool.inDir': 'in {dir}',
   'tool.status.denied': 'Denied',
   'tool.status.failed': 'Failed',
@@ -490,6 +492,9 @@ export const en = {
   'security.sandboxDesc': 'Restricts Bash writes to workspace & /tmp via macOS Seatbelt (sandbox-exec) or Linux bubblewrap (bwrap).',
   'security.sandboxEnable': 'Enable OS command sandbox',
   'security.sandboxAllowNetwork': 'Allow outbound network inside sandbox',
+  'security.webToolsTitle': 'Built-in Web Tools (WebSearch & WebFetch)',
+  'security.webToolsDesc': 'Allow the agent to search the web and read public documentation pages via Direct-TLS.',
+  'security.webToolsEnable': 'Enable WebSearch & WebFetch tools',
   'security.btnSaved': 'Policy Saved',
   'security.btnSave': 'Save Security Policy',
 

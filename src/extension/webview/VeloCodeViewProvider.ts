@@ -450,6 +450,9 @@ export class VeloCodeViewProvider implements vscode.WebviewViewProvider, vscode.
         if (p.sandbox !== undefined) {
           await cfg.update('commandSandbox', updated.sandbox, vscode.ConfigurationTarget.Global);
         }
+        if (p.enableWebTools !== undefined) {
+          await cfg.update('enableWebTools', updated.enableWebTools, vscode.ConfigurationTarget.Global);
+        }
         this.postEvent({ kind: 'event:policyUpdated', payload: updated });
         return updated as RpcMethodMap[M]['result'];
       }

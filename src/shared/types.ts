@@ -139,6 +139,8 @@ export interface SecurityPolicyConfig {
   hooks?: ToolHookConfig[];
   /** REQ-16: optional experimental OS-level command sandbox */
   sandbox?: CommandSandboxConfig;
+  /** REQ-17: enable built-in WebSearch & WebFetch tools (default true) */
+  enableWebTools?: boolean;
 }
 
 export type ApprovalDecision = 'allow' | 'allow-session' | 'allow-always' | 'deny';

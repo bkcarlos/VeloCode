@@ -46,6 +46,7 @@ function readPolicyFromSettings(): SecurityPolicyConfig {
       'commandSandbox',
       DEFAULT_SECURITY_POLICY.sandbox ?? { enabled: false, allowNetwork: true },
     ),
+    enableWebTools: cfg.get<boolean>('enableWebTools', true),
   };
 }
 

@@ -135,6 +135,11 @@
           },
           "description": "Optional experimental OS-level command sandbox (macOS sandbox-exec / Linux bwrap) restricting Bash writes to the workspace and /tmp."
         },
+        "velocode.enableWebTools": {
+          "type": "boolean",
+          "default": true,
+          "description": "Enable built-in WebSearch and WebFetch tools (via Direct-TLS) for looking up documentation and web pages."
+        },
         "velocode.customDenyPatterns": {
           "type": "array",
           "items": {

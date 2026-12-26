@@ -130,6 +130,8 @@ export const zhCN: Record<MessageKey, string> = {
   'tool.verb.bash': '终端',
   'tool.verb.searchFiles': '查找文件',
   'tool.verb.search': '搜索',
+  'tool.verb.webSearch': '联网搜索',
+  'tool.verb.webFetch': '抓取网页',
   'tool.inDir': '位于 {dir}',
   'tool.status.denied': '已拒绝',
   'tool.status.failed': '失败',
@@ -492,6 +494,9 @@ export const zhCN: Record<MessageKey, string> = {
   'security.sandboxDesc': '通过 macOS Seatbelt (sandbox-exec) 或 Linux bubblewrap (bwrap) 将 Bash 写入限制在当前工作区与 /tmp 内。',
   'security.sandboxEnable': '启用 OS 级命令沙箱',
   'security.sandboxAllowNetwork': '沙箱内允许访问外网',
+  'security.webToolsTitle': '内置联网工具（WebSearch / WebFetch）',
+  'security.webToolsDesc': '允许 Agent 通过 Direct-TLS 检索公开技术文档并抓取网页正文（附带可点击来源链接）。',
+  'security.webToolsEnable': '启用 WebSearch 与 WebFetch 工具',
   'security.btnSaved': '已保存规则',
   'security.btnSave': '保存安全策略',
 

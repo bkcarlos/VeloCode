@@ -396,6 +396,7 @@ export class PolicyEngine {
         enabled: initialConfig?.sandbox?.enabled ?? DEFAULT_SECURITY_POLICY.sandbox?.enabled ?? false,
         allowNetwork: initialConfig?.sandbox?.allowNetwork ?? DEFAULT_SECURITY_POLICY.sandbox?.allowNetwork ?? true,
       },
+      enableWebTools: initialConfig?.enableWebTools ?? DEFAULT_SECURITY_POLICY.enableWebTools ?? true,
     };
   }
 
@@ -415,6 +416,7 @@ export class PolicyEngine {
         enabled: Boolean(this.config.sandbox?.enabled),
         allowNetwork: this.config.sandbox?.allowNetwork !== false,
       },
+      enableWebTools: this.config.enableWebTools !== false,
     };
   }
 
@@ -438,6 +440,10 @@ export class PolicyEngine {
               allowNetwork: partial.sandbox.allowNetwork !== false,
             }
           : this.config.sandbox,
+      enableWebTools:
+        partial.enableWebTools !== undefined
+          ? Boolean(partial.enableWebTools)
+          : this.config.enableWebTools !== false,
     };
     return this.getConfig();
   }
@@ -721,6 +727,23 @@ export class PolicyEngine {
           }
         }
       }
+    }
+
+    // 3b. REQ-17: WebSearch & WebFetch toggle enforcement
+    if (toolName === 'WebSearch' || toolName === 'WebFetch') {
+      if (this.config.enableWebTools === false) {
+        return {
+          decision: 'deny',
+          reason: `Web tool ${toolName} is disabled in Security Settings. Enable "WebSearch & WebFetch" to allow web access.`,
+          riskLevel: 'medium',
+          matchedRule: 'web-tools-disabled',
+        };
+      }
+      return {
+        decision: 'allow',
+        reason: `Web tool ${toolName} allowed by policy`,
+        riskLevel: 'low',
+      };
     }
 
     // 4. MCP tools (REQ-15): read-only or auto-approved tools run silently; Plan Mode blocks mutating MCP tools

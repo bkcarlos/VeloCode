@@ -98,6 +98,7 @@ export const DEFAULT_SECURITY_POLICY: SecurityPolicyConfig = {
     enabled: false,
     allowNetwork: true,
   },
+  enableWebTools: true,
 };
 
 export const DEFAULT_EXECUTION_BUDGET: ExecutionBudgetConfig = {
