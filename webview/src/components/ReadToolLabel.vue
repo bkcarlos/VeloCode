@@ -24,11 +24,6 @@ const props = defineProps<{
 
 const group = computed(() => groupReadsByFile(props.tools)[0]);
 const fileName = computed(() => (group.value?.filePath ?? '').split('/').pop() || group.value?.filePath || '');
-const dirName = computed(() => {
-  const p = group.value?.filePath ?? '';
-  const idx = p.lastIndexOf('/');
-  return idx > 0 ? p.slice(0, idx) : '';
-});
 const lang = computed(() => languageFromPath(group.value?.filePath ?? ''));
 const isMarkdown = computed(() => /\.(md|markdown)$/i.test(group.value?.filePath ?? ''));
 const running = computed(() => props.tools.some((tl) => tl.status === 'running'));
@@ -149,7 +144,6 @@ function openInEditor(r: ReadRangeInfo): void {
         </HoverPreviewPopover>
       </template>
     </span>
-    <span v-if="dirName" class="text-[10.5px] truncate hidden sm:inline" :style="{ color: 'var(--vc-fg-faint)' }">{{ dirName }}</span>
     <span
       v-if="anyTruncated"
       class="px-1 rounded text-[9.5px] shrink-0"

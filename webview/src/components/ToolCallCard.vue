@@ -8,6 +8,8 @@ import {
   ShieldAlert,
 } from 'lucide-vue-next';
 import type { ApprovalDecision, FileChangeRecord, ToolCallState } from '@shared/types';
+import { basenameOf } from '@shared/codeRef';
+import { toolFileLabel, toolFilePaths, toolSecondaryLabel } from '@shared/toolLabel';
 import { useI18n } from '../i18n';
 import ReadToolLabel from './ReadToolLabel.vue';
 import ImageReadLabel from './ImageReadLabel.vue';
@@ -48,24 +50,13 @@ const isBackgroundResult = computed(
   () => props.tool.toolName === 'Bash' && /^(Started background process|Moved to background)/.test(props.tool.resultPreview ?? ''),
 );
 
-function basename(p: string): string {
-  const clean = p.replace(/\\/g, '/');
-  const parts = clean.split('/');
-  return parts[parts.length - 1] || clean;
-}
-
-function dirname(p: string): string {
-  const clean = p.replace(/\\/g, '/');
-  const idx = clean.lastIndexOf('/');
-  return idx > 0 ? clean.slice(0, idx) : '';
-}
-
 const filePathStr = computed(() => {
   const input = props.tool.input || {};
   if (typeof input.file_path === 'string') return input.file_path;
   if (typeof input.path === 'string') return input.path;
   return '';
 });
+const filePaths = computed(() => toolFilePaths(props.tool));
 
 const toolVerb = computed(() => {
   switch (props.tool.toolName) {
@@ -124,43 +115,13 @@ const primaryTarget = computed(() => {
   if (props.tool.toolName === 'WebFetch' && typeof input.url === 'string') {
     return input.url;
   }
-  if (props.tool.toolName === 'MultiEdit' && Array.isArray(input.files)) {
-    const names = input.files
-      .map((f) => (f && typeof f === 'object' && typeof (f as { file_path?: unknown }).file_path === 'string'
-        ? basename((f as { file_path: string }).file_path)
-        : ''))
-      .filter(Boolean);
-    if (names.length > 0) return names.join(', ');
-  }
-  if (filePathStr.value) {
-    return basename(filePathStr.value);
-  }
+  const fileLabel = toolFileLabel(props.tool);
+  if (fileLabel) return fileLabel;
   const keys = Object.keys(input);
   return keys.length > 0 ? JSON.stringify(input).slice(0, 72) : '';
 });
 
-const secondaryTarget = computed(() => {
-  const input = props.tool.input || {};
-  if (props.tool.toolName === 'Read') {
-    const dir = dirname(filePathStr.value);
-    const offset = typeof input.offset === 'number' ? input.offset : undefined;
-    const limit = typeof input.limit === 'number' ? input.limit : undefined;
-    const range =
-      offset && limit
-        ? `L${offset}-${offset + limit - 1}`
-        : offset
-          ? `L${offset}+`
-          : '';
-    return [dir, range].filter(Boolean).join(' · ');
-  }
-  if (['Edit', 'MultiEdit', 'Write'].includes(props.tool.toolName)) {
-    return dirname(filePathStr.value);
-  }
-  if ((props.tool.toolName === 'Grep' || props.tool.toolName === 'Glob') && typeof input.path === 'string') {
-    return t('tool.inDir', { dir: input.path });
-  }
-  return '';
-});
+const secondaryTarget = computed(() => toolSecondaryLabel(props.tool));
 
 interface DiffLine {
   kind: 'ctx' | 'del' | 'add';
@@ -308,7 +269,7 @@ function onDecision(decision: ApprovalDecision): void {
           v-if="primaryTarget"
           class="font-mono text-[11.5px] truncate"
           :style="{ color: 'var(--vc-fg-muted)' }"
-          :title="filePathStr || primaryTarget"
+          :title="filePaths.join('\n') || primaryTarget"
         >
           {{ primaryTarget }}
         </span>
@@ -547,7 +508,7 @@ function onDecision(decision: ApprovalDecision): void {
             color: 'var(--vc-fg-muted)',
           }"
         >
-          <span class="truncate">{{ filePathStr }}</span>
+          <span class="truncate" :title="filePathStr">{{ basenameOf(filePathStr) }}</span>
           <span class="shrink-0 ml-2">
             <span v-if="editDiffInfo.added > 0" :style="{ color: 'var(--vc-diff-add-fg)' }">
               +{{ editDiffInfo.added }}

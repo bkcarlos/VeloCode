@@ -302,7 +302,7 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown));
         >
           <div class="flex items-center gap-1.5 min-w-0">
             <span class="font-mono text-[10.5px] truncate" :title="activeChange.relativePath">
-              {{ activeChange.relativePath }}
+              {{ splitPath(activeChange.relativePath).name }}
             </span>
             <span
               class="px-1.5 rounded text-[10px] shrink-0"

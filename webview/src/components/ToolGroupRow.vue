@@ -2,6 +2,7 @@
 import { computed, ref } from 'vue';
 import { ChevronDown, ChevronRight } from 'lucide-vue-next';
 import { readFilePathOf } from '@shared/readLabel';
+import { toolFileLabel, toolFilePaths } from '@shared/toolLabel';
 import type { ApprovalDecision, FileChangeRecord, ToolCallState } from '@shared/types';
 import { useI18n } from '../i18n';
 import ReadToolLabel from './ReadToolLabel.vue';
@@ -67,15 +68,11 @@ function getToolTarget(tool: ToolCallState): string {
     const cmd = input.command.replace(/\s+/g, ' ').trim();
     return cmd.length > 48 ? `${cmd.slice(0, 48)}…` : cmd;
   }
-  if (typeof input.file_path === 'string') {
-    return input.file_path.replace(/\\/g, '/').split('/').pop() || input.file_path;
-  }
+  if (typeof input.file_path === 'string' || tool.toolName === 'MultiEdit') return toolFileLabel(tool);
   if (typeof input.pattern === 'string') {
     return `"${input.pattern}"`;
   }
-  if (typeof input.path === 'string') {
-    return input.path.replace(/\\/g, '/').split('/').pop() || input.path;
-  }
+  if (typeof input.path === 'string') return toolFileLabel(tool);
   return '';
 }
 
@@ -277,6 +274,7 @@ function matchFileChange(tool: ToolCallState): FileChangeRecord | undefined {
         class="text-[12px] font-medium truncate flex-1 min-w-0"
         :class="{ 'vc-shimmer': isRunning }"
         :style="{ color: isRunning ? 'var(--vc-fg)' : 'var(--vc-fg-muted)' }"
+        :title="isRunning && activeTool ? toolFilePaths(activeTool).join('\n') || summaryLabel : summaryLabel"
       >
         {{ summaryLabel }}
       </span>
