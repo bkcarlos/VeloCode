@@ -77,7 +77,6 @@ import TaskChecklist from './components/TaskChecklist.vue';
 import { taskBoundaries } from './utils/taskTimeline';
 import ThinkingBlock from './components/ThinkingBlock.vue';
 import ToolCallCard from './components/ToolCallCard.vue';
-import ToolGroupRow from './components/ToolGroupRow.vue';
 import TopBar from './components/TopBar.vue';
 
 const { locale, setLocale, t } = useI18n();
@@ -384,7 +383,7 @@ function showError(msg: string): void {
   }, 6000);
 }
 
-// Chronological block builder with Claude Code-style exploration tool grouping
+// Chronological blocks with one intent per batch and individual tool details.
 type RenderBlock =
   | { kind: 'task'; key: string; step?: number }
   | {
@@ -420,11 +419,6 @@ type RenderBlock =
       key: string;
       tool: ToolCallState;
       fileChange?: FileChangeRecord;
-    }
-  | {
-      kind: 'toolGroup';
-      key: string;
-      tools: ToolCallState[];
     };
 
 function findMatchingFileChange(
@@ -445,11 +439,6 @@ function findMatchingFileChange(
     const abs = c.filePath.replace(/\\/g, '/');
     return abs === norm || rel === norm || norm.endsWith(`/${rel}`) || abs.endsWith(`/${norm}`);
   });
-}
-
-function isGroupableTrajectoryTool(tool: ToolCallState): boolean {
-  // Keep awaiting-approval tools standalone so inline confirmation cards are never hidden inside a collapsed trajectory.
-  return tool.status !== 'awaiting-approval';
 }
 
 function buildRenderBlocks(msg: ChatMessage): RenderBlock[] {
@@ -493,21 +482,13 @@ function buildRenderBlocks(msg: ChatMessage): RenderBlock[] {
 
   const flushGroup = () => {
     if (pendingGroup.length === 0) return;
-    if (pendingGroup.length === 1) {
-      const only = pendingGroup[0];
-      ensurePreActionIntent([only], only.toolUseId);
+    ensurePreActionIntent(pendingGroup, pendingGroup[0].toolUseId);
+    for (const tool of pendingGroup) {
       blocks.push({
         kind: 'tool',
-        key: `${msg.id}:tool:${only.toolUseId}`,
-        tool: only,
-        fileChange: findMatchingFileChange(msg, only),
-      });
-    } else {
-      ensurePreActionIntent(pendingGroup, pendingGroup[0].toolUseId);
-      blocks.push({
-        kind: 'toolGroup',
-        key: `${msg.id}:grp:${pendingGroup[0].toolUseId}`,
-        tools: [...pendingGroup],
+        key: `${msg.id}:tool:${tool.toolUseId}`,
+        tool,
+        fileChange: findMatchingFileChange(msg, tool),
       });
     }
     pendingGroup = [];
@@ -558,20 +539,7 @@ function buildRenderBlocks(msg: ChatMessage): RenderBlock[] {
           return;
         }
       }
-      if (isGroupableTrajectoryTool(tool)) {
-        pendingGroup.push(tool);
-      } else {
-        flushGroup();
-        ensurePreActionIntent([tool], tool.toolUseId);
-        blocks.push({
-          kind: 'tool',
-          key: `${msg.id}:tool:${tool.toolUseId}`,
-          tool,
-          fileChange: findMatchingFileChange(msg, tool),
-        });
-        hasPrecedingTextIntent = false;
-        precedingThinkingText = undefined;
-      }
+      pendingGroup.push(tool);
       return;
     }
 
@@ -1616,17 +1584,6 @@ async function handleSlashCommand(cmd: string, arg?: string): Promise<void> {
               <span class="break-words">{{ block.text }}</span>
             </div>
 
-            <!-- Compact Multi-Step Execution Trajectory (Read/Glob/Grep/Bash/Edit mixed) -->
-            <ToolGroupRow
-              v-else-if="block.kind === 'toolGroup'"
-              :tools="block.tools"
-              :file-changes="msg.fileChanges"
-              :now-tick="nowTick"
-              @respond-approval="handleRespondApproval"
-              @open-diff="handleOpenDiff"
-            />
-
-            <!-- Single Tool Call Row (Edit/Write/Bash/Single Read/Approval Card) -->
             <ToolCallCard
               v-else-if="block.kind === 'tool'"
               :tool="block.tool"

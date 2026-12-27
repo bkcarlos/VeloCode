@@ -146,26 +146,6 @@ export const en = {
   'tool.hideRawArgs': 'Hide raw arguments',
   'tool.showRawArgs': 'View raw arguments',
 
-  // ToolGroupRow
-  'toolGroup.exploringTarget': 'Exploring {target} ({count})',
-  'toolGroup.exploringGeneric': 'Exploring codebase ({count})',
-  'toolGroup.runningStep': 'Step {step} · {verb} {target}',
-  'toolGroup.runningStepNoTarget': 'Step {step} · {verb}',
-  'toolGroup.stepsBadge': '{count} steps',
-  'toolGroup.failedBadge': '{count} failed',
-  'toolGroup.readOne': 'Read 1 file',
-  'toolGroup.readMany': 'Read {count} files',
-  'toolGroup.searchOne': '1 search',
-  'toolGroup.searchMany': '{count} searches',
-  'toolGroup.editOne': '1 edit',
-  'toolGroup.editMany': '{count} edits',
-  'toolGroup.cmdOne': '1 command',
-  'toolGroup.cmdMany': '{count} commands',
-  'toolGroup.otherMany': '{count} actions',
-  'toolGroup.exploredJoin': ', ',
-  'toolGroup.exploredFallback': 'Executed {count} steps',
-  'toolGroup.showEarlier': 'Show {count} earlier steps',
-
   // Pause & Compaction
   'pause.loopTitle': 'Paused — Loop / Repeated Error Detected',
   'pause.budgetTurnsTitle': 'Paused — Custom Step Budget Reached',

@@ -47,7 +47,7 @@ const isExpanded = computed(() => {
     class="overflow-hidden text-xs"
     :class="task ? 'border-b' : 'rounded-lg border'"
     :style="{
-      borderColor: allDone ? 'var(--vc-border-subtle)' : 'var(--vc-border)',
+      borderColor: task || allDone ? 'var(--vc-border-subtle)' : 'var(--vc-border)',
       backgroundColor: task ? 'transparent' : 'var(--vc-bg-elevated)',
     }"
   >
@@ -58,16 +58,12 @@ const isExpanded = computed(() => {
       :title="plan.title || t('plan.defaultTitle')"
       @click="manualExpanded = !isExpanded"
     >
-      <Check v-if="task?.status === 'completed'" class="w-4 h-4 shrink-0 text-(--vc-success)" />
-      <Loader2 v-else-if="task?.status === 'in_progress' && isStreaming" class="w-4 h-4 shrink-0 animate-spin text-(--vc-brand)" />
-      <Circle v-else-if="task" class="w-3.5 h-3.5 shrink-0 text-(--vc-brand)" />
       <ListTodo
-        v-else
         class="w-3.5 h-3.5 shrink-0"
-        :style="{ color: allDone ? 'var(--vc-success)' : 'var(--vc-brand)' }"
+        :style="{ color: !task && allDone ? 'var(--vc-success)' : 'var(--vc-brand)' }"
       />
       <span v-if="task" class="flex-1 min-w-0 break-words font-semibold">
-        {{ task.status === 'in_progress' && task.activeForm ? task.activeForm : task.content }}
+        {{ task.content }}
       </span>
       <span v-else class="font-medium truncate flex-1 min-w-0 text-[12px]" :style="{ color: 'var(--vc-fg)' }">
         {{ plan.title || t('plan.defaultTitle') }}

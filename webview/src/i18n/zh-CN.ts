@@ -148,26 +148,6 @@ export const zhCN: Record<MessageKey, string> = {
   'tool.hideRawArgs': '隐藏原始参数',
   'tool.showRawArgs': '查看原始参数',
 
-  // ToolGroupRow
-  'toolGroup.exploringTarget': '正在探索 {target} ({count})',
-  'toolGroup.exploringGeneric': '正在探索代码库 ({count})',
-  'toolGroup.runningStep': '第 {step} 步 · {verb} {target}',
-  'toolGroup.runningStepNoTarget': '第 {step} 步 · {verb}',
-  'toolGroup.stepsBadge': '{count} 步',
-  'toolGroup.failedBadge': '{count} 失败',
-  'toolGroup.readOne': '读取 1 个文件',
-  'toolGroup.readMany': '读取 {count} 个文件',
-  'toolGroup.searchOne': '1 次搜索',
-  'toolGroup.searchMany': '{count} 次搜索',
-  'toolGroup.editOne': '1 次编辑',
-  'toolGroup.editMany': '{count} 次编辑',
-  'toolGroup.cmdOne': '1 次命令',
-  'toolGroup.cmdMany': '{count} 次命令',
-  'toolGroup.otherMany': '{count} 项操作',
-  'toolGroup.exploredJoin': ' · ',
-  'toolGroup.exploredFallback': '已执行 {count} 步工具调用',
-  'toolGroup.showEarlier': '展开更早的 {count} 步记录',
-
   // Pause & Compaction
   'pause.loopTitle': '已自动暂停 — 检测到重复调用或相同报错循环',
   'pause.budgetTurnsTitle': '已暂停 — 达到自定义步数预算上限',
