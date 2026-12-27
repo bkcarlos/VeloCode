@@ -190,7 +190,10 @@ export const en = {
   'diff.outdatedHint': 'This file has changed since the diff was recorded.',
 
   // Composer
-  'composer.placeholderReady': 'Ask anything, @ to mention files, / for commands…',
+  'composer.placeholderReady': 'Ask VeloCode',
+  'composer.addContext': 'Add context',
+  'composer.filterCommands': 'Filter commands…',
+  'composer.noCommands': 'No matching commands',
   'composer.placeholderNoProfile': 'Sign in or configure an API key first…',
   'composer.slashHeader': 'Slash commands',
   'composer.slashCompactDesc': 'Summarize & compact conversation context (/compact [focus])',
@@ -209,7 +212,8 @@ export const en = {
   'composer.modeDefaultLabel': 'Default',
   'composer.modeAcceptEditsLabel': 'Accept Edits',
   'composer.modeStrictLabel': 'Strict',
-  'composer.modeMenuTitle': 'Permission Mode',
+  'composer.modeMenuTitle': 'Mode',
+  'composer.switchMode': 'to switch',
   'composer.modePlanDesc': 'Read-only: blocks all file writes & mutating commands',
   'composer.modeDefaultDesc': 'Reads silent; asks before file edits & mutating commands',
   'composer.modeAcceptEditsDesc': 'Workspace edits silent; asks only on risky actions',

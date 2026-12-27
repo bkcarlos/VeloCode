@@ -192,7 +192,10 @@ export const zhCN: Record<MessageKey, string> = {
   'diff.outdatedHint': '生成这份 Diff 后，文件又有了新的改动。',
 
   // Composer
-  'composer.placeholderReady': '输入需求，@ 引用文件，/ 快捷命令…',
+  'composer.placeholderReady': '询问 VeloCode',
+  'composer.addContext': '添加上下文',
+  'composer.filterCommands': '筛选命令…',
+  'composer.noCommands': '没有匹配的命令',
   'composer.placeholderNoProfile': '请先登录或配置 API Key…',
   'composer.slashHeader': '快捷命令',
   'composer.slashCompactDesc': '语义摘要压缩当前会话上下文（/compact [重点]）',
@@ -211,7 +214,8 @@ export const zhCN: Record<MessageKey, string> = {
   'composer.modeDefaultLabel': '默认审批',
   'composer.modeAcceptEditsLabel': '自动采纳编辑',
   'composer.modeStrictLabel': '严格确认',
-  'composer.modeMenuTitle': '权限模式 (Permission Mode)',
+  'composer.modeMenuTitle': '模式',
+  'composer.switchMode': '切换',
   'composer.modePlanDesc': '只读规划：强制拦截一切文件写入与变更命令',
   'composer.modeDefaultDesc': '只读静默放行，写文件与变更命令需确认',
   'composer.modeAcceptEditsDesc': '工作区内编辑静默放行，仅高危操作确认',

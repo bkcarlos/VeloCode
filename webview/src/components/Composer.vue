@@ -13,10 +13,11 @@ import {
   ListPlus,
   Navigation,
   Play,
-  Shield,
+  Hand,
   ShieldAlert,
-  ShieldCheck,
-  Slash,
+  Plus,
+  ScrollText,
+  SquareSlash,
   Square,
   X,
 } from 'lucide-vue-next';
@@ -60,10 +61,20 @@ const emit = defineEmits<{
   openSettings: [];
 }>();
 
-const showReasoningMenu = ref(false);
-const reasoningMenuRef = ref<HTMLElement | null>(null);
-const showModeMenu = ref(false);
-const modeMenuRef = ref<HTMLElement | null>(null);
+type Menu = 'attach' | 'commands' | 'slash' | 'files' | 'model' | 'reasoning' | 'mode';
+const menu = ref<Menu | null>(null);
+const composerRef = ref<HTMLElement | null>(null);
+const filterRef = ref<HTMLInputElement | null>(null);
+const modeIcons = { plan: ScrollText, default: Hand, 'accept-edits': Code2, strict: ShieldAlert };
+
+function toggleMenu(name: Menu): void {
+  menu.value = menu.value === name ? null : name;
+  if (menu.value === 'commands') {
+    slashQuery.value = '';
+    activeSlashIdx.value = 0;
+    void nextTick(() => filterRef.value?.focus());
+  }
+}
 
 const canonicalMode = computed<CanonicalApprovalMode>(() => {
   if (props.approvalMode === 'plan') return 'plan';
@@ -84,7 +95,7 @@ const activeModeMeta = computed(
 );
 
 function selectApprovalMode(mode: CanonicalApprovalMode): void {
-  showModeMenu.value = false;
+  menu.value = null;
   if (mode !== canonicalMode.value) {
     emit('changeApprovalMode', mode);
   }
@@ -103,36 +114,18 @@ const activeReasoningLabel = computed(() => {
 });
 
 function selectReasoningEffort(effort: ReasoningEffort): void {
-  showReasoningMenu.value = false;
+  menu.value = null;
   if (effort !== props.reasoningEffort) {
     emit('changeReasoningEffort', effort);
   }
 }
 
-function handleDocumentClick(e: MouseEvent): void {
-  if (
-    showReasoningMenu.value &&
-    reasoningMenuRef.value &&
-    !reasoningMenuRef.value.contains(e.target as Node)
-  ) {
-    showReasoningMenu.value = false;
-  }
-  if (
-    showModeMenu.value &&
-    modeMenuRef.value &&
-    !modeMenuRef.value.contains(e.target as Node)
-  ) {
-    showModeMenu.value = false;
-  }
+function dismissOutside(e: PointerEvent): void {
+  if (!composerRef.value?.contains(e.target as Node)) menu.value = null;
 }
 
-onMounted(() => {
-  document.addEventListener('click', handleDocumentClick);
-});
-
-onUnmounted(() => {
-  document.removeEventListener('click', handleDocumentClick);
-});
+onMounted(() => document.addEventListener('pointerdown', dismissOutside, true));
+onUnmounted(() => document.removeEventListener('pointerdown', dismissOutside, true));
 
 interface SlashCommandItem {
   cmd: string;
@@ -218,12 +211,11 @@ function removeImage(id: string): void {
 }
 
 // @ File Picker state
-const showFilePicker = ref(false);
 const fileCandidates = ref<string[]>([]);
 const activeCandidateIdx = ref(0);
 
 // / Slash Command Menu state
-const showSlashMenu = ref(false);
+const showSlashMenu = computed(() => menu.value === 'slash' || menu.value === 'commands');
 const slashQuery = ref('');
 const activeSlashIdx = ref(0);
 
@@ -237,14 +229,6 @@ const filteredSlashCommands = computed(() => {
 
 const errorCount = computed(
   () => props.ideContext.diagnostics.filter((d) => d.severity === 'error').length,
-);
-
-const hasAnyContextChips = computed(
-  () =>
-    Boolean(props.ideContext.activeFile) ||
-    Boolean(props.ideContext.selection) ||
-    props.ideContext.diagnostics.length > 0 ||
-    extraFiles.value.length > 0,
 );
 
 // Auto-toggle selection chip when user selects code in editor
@@ -295,8 +279,7 @@ function splitFilePath(relPath: string): { name: string; dir: string } {
 }
 
 async function openAtSearch(query: string): Promise<void> {
-  showSlashMenu.value = false;
-  showFilePicker.value = true;
+  menu.value = 'files';
   activeCandidateIdx.value = 0;
   try {
     const res = await rpc('ide:searchFiles', { query });
@@ -325,26 +308,24 @@ function handleInput(): void {
   // Slash command detection at start of input
   const slashMatch = text.match(/^\/([a-zA-Z]*)$/);
   if (slashMatch) {
-    showFilePicker.value = false;
     slashQuery.value = slashMatch[1];
-    showSlashMenu.value = true;
+    menu.value = 'slash';
     activeSlashIdx.value = 0;
     return;
   }
-  showSlashMenu.value = false;
 
   // @ file mention detection
   const atMatch = text.match(/(?:^|\s)@([^\s@]*)$/);
   if (atMatch) {
     void openAtSearch(atMatch[1]);
   } else {
-    showFilePicker.value = false;
+    menu.value = null;
   }
 }
 
 function selectSlashCommand(item: SlashCommandItem): void {
-  draft.value = '';
-  showSlashMenu.value = false;
+  if (menu.value === 'slash' && /^\/[a-zA-Z]*$/.test(draft.value)) draft.value = '';
+  menu.value = null;
   emit('slashCommand', item.cmd);
   void nextTick(() => {
     autoResize();
@@ -357,7 +338,7 @@ function selectFileCandidate(file: string): void {
     extraFiles.value.push(file);
   }
   draft.value = draft.value.replace(/(?:^|\s)@([^\s@]*)$/, (m) => (m.startsWith(' ') ? ' ' : ''));
-  showFilePicker.value = false;
+  menu.value = null;
   void nextTick(() => {
     autoResize();
     textareaRef.value?.focus();
@@ -386,7 +367,7 @@ function submit(mode: 'send' | 'steer' = 'send'): void {
       );
       if (matched) {
         draft.value = '';
-        showSlashMenu.value = false;
+        menu.value = null;
         emit('slashCommand', matched.cmd, cmdArg);
         void nextTick(() => {
           autoResize();
@@ -416,12 +397,28 @@ function submit(mode: 'send' | 'steer' = 'send'): void {
   draft.value = '';
   extraFiles.value = [];
   includeDiagnostics.value = false;
-  showFilePicker.value = false;
-  showSlashMenu.value = false;
+  menu.value = null;
   void nextTick(autoResize);
 }
 
+function switchMode(e: KeyboardEvent): void {
+  if (e.target !== textareaRef.value && menu.value !== 'mode') return;
+  e.preventDefault();
+  emit('toggleApprovalMode');
+}
+
+watch(activeSlashIdx, () => {
+  composerRef.value?.querySelector('.command-item.highlighted')?.scrollIntoView({ block: 'nearest' });
+}, { flush: 'post' });
+
 function onKeydown(e: KeyboardEvent): void {
+  if (e.isComposing || (e.key === 'Tab' && e.shiftKey)) return;
+  if (e.key === 'Escape' && menu.value) {
+    menu.value = null;
+    focusInput();
+    return;
+  }
+  if (e.target === filterRef.value && !filteredSlashCommands.value.length) return;
   if (showSlashMenu.value && filteredSlashCommands.value.length > 0) {
     if (e.key === 'ArrowDown') {
       e.preventDefault();
@@ -440,13 +437,9 @@ function onKeydown(e: KeyboardEvent): void {
       selectSlashCommand(filteredSlashCommands.value[activeSlashIdx.value]);
       return;
     }
-    if (e.key === 'Escape') {
-      showSlashMenu.value = false;
-      return;
-    }
   }
 
-  if (showFilePicker.value && fileCandidates.value.length > 0) {
+  if (menu.value === 'files' && fileCandidates.value.length > 0) {
     if (e.key === 'ArrowDown') {
       e.preventDefault();
       activeCandidateIdx.value = (activeCandidateIdx.value + 1) % fileCandidates.value.length;
@@ -463,10 +456,6 @@ function onKeydown(e: KeyboardEvent): void {
       selectFileCandidate(fileCandidates.value[activeCandidateIdx.value]);
       return;
     }
-    if (e.key === 'Escape') {
-      showFilePicker.value = false;
-      return;
-    }
   }
 
   if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
@@ -479,46 +468,15 @@ function onKeydown(e: KeyboardEvent): void {
 
 <template>
   <div
+    ref="composerRef"
     class="relative px-3 pt-1.5 pb-3 shrink-0"
+    @keydown.esc="menu = null"
+    @keydown.shift.tab="switchMode"
     :style="{ backgroundColor: 'var(--vc-bg)' }"
   >
-    <!-- / Slash Commands Popover -->
-    <div
-      v-if="showSlashMenu && filteredSlashCommands.length > 0"
-      class="absolute left-3 right-3 bottom-full mb-1.5 rounded-lg border shadow-2xl p-1 z-20"
-      :style="{ backgroundColor: 'var(--vc-bg-elevated)', borderColor: 'var(--vc-border)' }"
-    >
-      <div
-        class="px-2 py-1 text-[10px] font-medium flex items-center gap-1"
-        :style="{ color: 'var(--vc-fg-muted)' }"
-      >
-        <Slash class="w-3 h-3" />
-        <span>{{ t('composer.slashHeader') }}</span>
-      </div>
-      <button
-        v-for="(item, idx) in filteredSlashCommands"
-        :key="item.cmd"
-        type="button"
-        class="w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-md text-xs text-left cursor-pointer vc-hover"
-        :style="
-          idx === activeSlashIdx
-            ? { backgroundColor: 'var(--vc-bg-selected)' }
-            : {}
-        "
-        @click="selectSlashCommand(item)"
-      >
-        <span class="font-mono font-medium" :style="{ color: 'var(--vc-brand)' }">
-          {{ item.label }}
-        </span>
-        <span class="text-[11px] truncate" :style="{ color: 'var(--vc-fg-muted)' }">
-          {{ item.desc }}
-        </span>
-      </button>
-    </div>
-
     <!-- @ File Autocomplete Popover -->
     <div
-      v-if="showFilePicker && fileCandidates.length > 0"
+      v-if="menu === 'files' && fileCandidates.length > 0"
       class="absolute left-3 right-3 bottom-full mb-1.5 max-h-52 overflow-y-auto rounded-lg border shadow-2xl p-1 z-20"
       :style="{ backgroundColor: 'var(--vc-bg-elevated)', borderColor: 'var(--vc-border)' }"
     >
@@ -550,14 +508,30 @@ function onKeydown(e: KeyboardEvent): void {
       </button>
     </div>
 
-    <!-- Claude Code Unified Rounded Composer Card -->
+    <!-- Composer and its upward-opening menus -->
     <div
-      class="vc-composer-shell rounded-xl overflow-visible"
+      class="vc-composer-shell relative rounded-xl overflow-visible"
       :style="dragActive ? { outline: '1px dashed var(--vc-brand)', outlineOffset: '2px' } : {}"
       @dragover="onDragOver"
       @dragleave="dragActive = false"
       @drop="onDrop"
     >
+      <div v-if="showSlashMenu" class="composer-popup flex flex-col">
+        <input ref="filterRef" v-model="slashQuery" type="text" class="command-filter"
+          :placeholder="t('composer.filterCommands')" :aria-label="t('composer.filterCommands')"
+          @input="activeSlashIdx = 0" @keydown="onKeydown" />
+        <div class="overflow-y-auto p-1">
+          <div class="menu-heading">{{ t('composer.slashHeader') }}</div>
+          <button v-for="(item, idx) in filteredSlashCommands" :key="item.cmd" type="button"
+            class="command-item vc-hover" :class="{ highlighted: idx === activeSlashIdx }"
+            :title="item.desc" @click="selectSlashCommand(item)">
+            <span>{{ item.label }}</span>
+            <span class="menu-description truncate">{{ item.desc }}</span>
+          </button>
+          <div v-if="!filteredSlashCommands.length" class="menu-heading">{{ t('composer.noCommands') }}</div>
+        </div>
+      </div>
+
       <!-- REQ-10: attached image thumbnails -->
       <div v-if="images.length > 0 || imageError" class="px-2.5 pt-2 space-y-1">
         <div v-if="images.length > 0" class="flex flex-wrap gap-1.5">
@@ -590,121 +564,10 @@ function onKeydown(e: KeyboardEvent): void {
         </div>
         <div v-if="imageError" class="text-[10.5px]" :style="{ color: 'var(--vc-danger)' }">{{ imageError }}</div>
       </div>
-      <!-- Context Chips Bar (compact, docked inside top of composer) -->
-      <div
-        v-if="hasAnyContextChips"
-        class="flex flex-wrap items-center gap-1 px-2.5 pt-2 pb-1"
-      >
-        <button
-          v-if="ideContext.activeFile"
-          type="button"
-          class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[11px] border cursor-pointer max-w-[175px] transition-opacity"
-          :style="
-            includeActiveFile
-              ? {
-                  borderColor: 'var(--vc-brand-border)',
-                  backgroundColor: 'var(--vc-brand-soft)',
-                  color: 'var(--vc-fg)',
-                }
-              : {
-                  borderColor: 'var(--vc-border-subtle)',
-                  color: 'var(--vc-fg-muted)',
-                  opacity: 0.6,
-                }
-          "
-          :title="t('composer.toggleActiveFileTitle')"
-          @click="includeActiveFile = !includeActiveFile"
-        >
-          <FileText class="w-3 h-3 shrink-0 opacity-80" />
-          <span class="truncate font-mono text-[10.5px]">
-            {{ ideContext.activeFile.relativePath.split('/').pop() }}
-          </span>
-        </button>
-
-        <button
-          v-if="ideContext.selection"
-          type="button"
-          class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[11px] border cursor-pointer transition-opacity"
-          :style="
-            includeSelection
-              ? {
-                  borderColor: 'var(--vc-brand-border)',
-                  backgroundColor: 'var(--vc-brand-soft)',
-                  color: 'var(--vc-fg)',
-                }
-              : {
-                  borderColor: 'var(--vc-border-subtle)',
-                  color: 'var(--vc-fg-muted)',
-                  opacity: 0.6,
-                }
-          "
-          :title="t('composer.toggleSelectionTitle')"
-          @click="includeSelection = !includeSelection"
-        >
-          <Code2 class="w-3 h-3 shrink-0" />
-          <span class="font-mono text-[10.5px] truncate max-w-[200px]" :title="ideContext.selection.relativePath">
-            {{
-              ideContext.selection.symbolName
-                ? `${ideContext.selection.symbolName} · L${ideContext.selection.startLine}-${ideContext.selection.endLine}`
-                : `L${ideContext.selection.startLine}-${ideContext.selection.endLine}`
-            }}
-          </span>
-        </button>
-
-        <button
-          v-if="ideContext.diagnostics.length > 0"
-          type="button"
-          class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[11px] border cursor-pointer"
-          :style="
-            includeDiagnostics
-              ? {
-                  borderColor: 'var(--vc-danger)',
-                  backgroundColor: 'var(--vc-danger-soft)',
-                  color: 'var(--vc-danger)',
-                }
-              : {
-                  borderColor: 'var(--vc-border-subtle)',
-                  color: 'var(--vc-fg-muted)',
-                }
-          "
-          :title="t('composer.toggleDiagnosticsTitle')"
-          @click="includeDiagnostics = !includeDiagnostics"
-        >
-          <AlertTriangle class="w-3 h-3 shrink-0" />
-          <span>
-            {{
-              errorCount > 0
-                ? t('composer.errorsCount', { count: errorCount })
-                : t('composer.diagnosticsCount', { count: ideContext.diagnostics.length })
-            }}
-          </span>
-        </button>
-
-        <span
-          v-for="file in extraFiles"
-          :key="file"
-          class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[11px] border max-w-[165px]"
-          :style="{
-            borderColor: 'var(--vc-border)',
-            backgroundColor: 'var(--vc-bg-elevated)',
-          }"
-        >
-          <AtSign class="w-3 h-3 shrink-0 opacity-65" />
-          <span class="truncate font-mono text-[10.5px]">{{ file.split('/').pop() }}</span>
-          <button
-            type="button"
-            class="cursor-pointer opacity-60 hover:opacity-100"
-            @click="removeExtraFile(file)"
-          >
-            <X class="w-3 h-3" />
-          </button>
-        </span>
-      </div>
-
       <!-- Plan Mode Read-Only Banner (REQ-16) -->
       <div
         v-if="canonicalMode === 'plan'"
-        class="flex items-center justify-between gap-2 px-2.5 py-1.5 border-b text-[11px]"
+        class="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-t-xl border-b text-[11px]"
         :style="{
           borderColor: 'var(--vc-border-subtle)',
           backgroundColor: 'var(--vc-brand-soft)',
@@ -727,11 +590,11 @@ function onKeydown(e: KeyboardEvent): void {
       </div>
 
       <!-- Prompt Textarea -->
-      <div class="px-3" :class="hasAnyContextChips ? 'pt-1 pb-1' : 'pt-2.5 pb-1'">
+      <div class="px-3 pt-3 pb-2">
         <textarea
           ref="textareaRef"
           v-model="draft"
-          rows="2"
+          rows="1"
           class="w-full bg-transparent resize-none outline-none text-[13px] leading-5 max-h-44 block"
           :placeholder="
             !hasActiveProfile
@@ -740,182 +603,130 @@ function onKeydown(e: KeyboardEvent): void {
                 ? t('composer.placeholderRunning')
                 : t('composer.placeholderReady')
           "
+          @pointerdown="menu = null"
           @input="handleInput"
           @keydown="onKeydown"
           @paste="onPaste"
         />
       </div>
 
-      <!-- Bottom Control Toolbar (Claude Code Mode Switcher + Model Picker + @ + Send) -->
-      <div class="flex items-center justify-between gap-1.5 px-2 pb-2 pt-0.5">
-        <div class="flex items-center gap-1 min-w-0 flex-1">
-          <!-- 4-Tier Permission Mode Selector (REQ-16) -->
-          <div ref="modeMenuRef" class="relative shrink-0">
-            <button
-              type="button"
-              class="inline-flex items-center gap-1 px-1.5 py-1 rounded-md text-[11px] vc-hover cursor-pointer select-none"
-              :style="{
-                color:
-                  canonicalMode === 'plan'
-                    ? 'var(--vc-brand)'
-                    : canonicalMode === 'strict'
-                      ? 'var(--vc-warn)'
-                      : 'var(--vc-fg-muted)',
-              }"
-              :title="`${activeModeMeta.label}: ${activeModeMeta.desc}`"
-              @click.stop="showModeMenu = !showModeMenu"
-            >
-              <Eye v-if="canonicalMode === 'plan'" class="w-3.5 h-3.5 shrink-0" />
-              <ShieldAlert v-else-if="canonicalMode === 'strict'" class="w-3.5 h-3.5 shrink-0" />
-              <ShieldCheck
-                v-else-if="canonicalMode === 'accept-edits'"
-                class="w-3.5 h-3.5 shrink-0"
-                :style="{ color: 'var(--vc-success)' }"
-              />
-              <Shield v-else class="w-3.5 h-3.5 shrink-0" />
-              <span class="truncate font-medium">{{ activeModeMeta.label }}</span>
-            </button>
+      <div v-if="extraFiles.length || (ideContext.selection && includeSelection) || (includeDiagnostics && ideContext.diagnostics.length)"
+        class="flex flex-wrap gap-1 px-2 pb-1 max-h-24 overflow-auto">
+        <button v-if="ideContext.selection && includeSelection" class="context-chip" :title="ideContext.selection.relativePath" @click="includeSelection = false">
+          <Code2 class="size-3 shrink-0" />
+          <span class="truncate">{{ ideContext.selection.symbolName }} L{{ ideContext.selection.startLine }}–{{ ideContext.selection.endLine }}</span>
+          <X class="size-3 shrink-0" />
+        </button>
+        <button v-if="includeDiagnostics && ideContext.diagnostics.length" class="context-chip" @click="includeDiagnostics = false">
+          <AlertTriangle class="size-3" />
+          {{ errorCount ? t('composer.errorsCount', { count: errorCount }) : t('composer.diagnosticsCount', { count: ideContext.diagnostics.length }) }}
+          <X class="size-3" />
+        </button>
+        <button v-for="file in extraFiles" :key="file" class="context-chip" :title="file" @click="removeExtraFile(file)">
+          <FileText class="size-3 shrink-0" /><span class="truncate">{{ splitFilePath(file).name }}</span><X class="size-3 shrink-0" />
+        </button>
+      </div>
 
-            <div
-              v-if="showModeMenu"
-              class="absolute left-0 bottom-full mb-1.5 w-64 rounded-lg border shadow-2xl p-1 z-30"
-              :style="{ backgroundColor: 'var(--vc-bg-elevated)', borderColor: 'var(--vc-border)' }"
-            >
-              <div class="px-2 py-1 text-[10px] font-medium" :style="{ color: 'var(--vc-fg-muted)' }">
-                {{ t('composer.modeMenuTitle') }}
-              </div>
-              <button
-                v-for="opt in modeOptions"
-                :key="opt.value"
-                type="button"
-                class="w-full flex items-start justify-between gap-2 px-2 py-1.5 rounded-md text-left cursor-pointer vc-hover"
-                :style="
-                  canonicalMode === opt.value
-                    ? { backgroundColor: 'var(--vc-bg-selected)', color: 'var(--vc-fg)' }
-                    : { color: 'var(--vc-fg-muted)' }
-                "
-                @click="selectApprovalMode(opt.value)"
-              >
-                <div class="min-w-0 flex-1">
-                  <div class="text-[11.5px] font-medium" :style="{ color: 'var(--vc-fg)' }">
-                    {{ opt.label }}
-                  </div>
-                  <div class="text-[10px] leading-snug opacity-80">{{ opt.desc }}</div>
-                </div>
-                <Check
-                  v-if="canonicalMode === opt.value"
-                  class="w-3.5 h-3.5 shrink-0 mt-0.5"
-                  :style="{ color: 'var(--vc-brand)' }"
-                />
-              </button>
+      <div class="composer-controls flex items-center gap-0.5 px-1.5 pb-1.5" :class="{ running: isRunning }">
+        <button type="button" class="control vc-hover" :title="t('composer.addContext')"
+          :aria-expanded="menu === 'attach'" @click="toggleMenu('attach')">
+          <Plus class="size-[17px]" />
+        </button>
+        <input ref="fileInputRef" type="file" class="hidden" accept="image/png,image/jpeg,image/webp,image/gif" multiple @change="onFilePicked" />
+        <div v-if="menu === 'attach'" class="composer-popup attachment-menu p-1">
+          <button class="vc-hover" data-testid="composer-attach-image" @click="menu = null; fileInputRef?.click()">
+            <ImagePlus />{{ t('composer.attachImage') }}
+          </button>
+          <button class="vc-hover" @click="triggerAtPicker"><AtSign />{{ t('composer.atButtonTitle') }}</button>
+          <button v-if="ideContext.activeFile" class="vc-hover" :aria-pressed="includeActiveFile" @click="includeActiveFile = !includeActiveFile">
+            <FileText /><span class="truncate">{{ splitFilePath(ideContext.activeFile.relativePath).name }}</span><Check v-if="includeActiveFile" class="ml-auto" />
+          </button>
+          <button v-if="ideContext.selection" class="vc-hover" :aria-pressed="includeSelection" @click="includeSelection = !includeSelection">
+            <Code2 />{{ t('composer.toggleSelectionTitle') }}<Check v-if="includeSelection" class="ml-auto" />
+          </button>
+          <button v-if="ideContext.diagnostics.length" class="vc-hover" :aria-pressed="includeDiagnostics" @click="includeDiagnostics = !includeDiagnostics">
+            <AlertTriangle />{{ t('composer.toggleDiagnosticsTitle') }}<Check v-if="includeDiagnostics" class="ml-auto" />
+          </button>
+        </div>
+        <button type="button" class="control vc-hover" :title="t('composer.slashHeader')"
+          :aria-expanded="showSlashMenu" @click="showSlashMenu ? menu = null : toggleMenu('commands')">
+          <SquareSlash class="size-4" />
+        </button>
+        <ModelPicker
+          class="model-trigger"
+          :open="menu === 'model'"
+          :profiles="profiles"
+          :active-profile-id="activeProfileId"
+          :disabled="isRunning"
+          @update:open="menu = $event ? 'model' : null"
+          @profiles-updated="(p, active) => emit('profilesUpdated', p, active)"
+          @open-settings="menu = null; emit('openSettings')"
+        />
+        <div class="shrink-0">
+          <button type="button" class="control effort vc-hover" :disabled="isRunning"
+            :title="activeModelSupportsReasoning ? t('reasoning.tooltip', { level: activeReasoningLabel }) : t('reasoning.unsupportedHint')"
+            :aria-expanded="menu === 'reasoning'" @click="toggleMenu('reasoning')">
+            <Brain class="size-3.5" /><span>{{ activeReasoningLabel }}</span>
+          </button>
+          <div v-if="menu === 'reasoning'" class="composer-popup p-1">
+            <div class="px-2 py-1 text-[10px] font-medium" :style="{ color: 'var(--vc-fg-muted)' }">
+              {{ t('reasoning.menuTitle') }}
             </div>
-          </div>
-
-          <span class="opacity-25 text-[10px] select-none">|</span>
-
-          <!-- In-Chat Model Picker -->
-          <ModelPicker
-            :profiles="profiles"
-            :active-profile-id="activeProfileId"
-            :disabled="isRunning"
-            @profiles-updated="(p, active) => emit('profilesUpdated', p, active)"
-            @open-settings="emit('openSettings')"
-          />
-
-          <span class="opacity-25 text-[10px] select-none">|</span>
-
-          <!-- Reasoning Effort Quick Selector -->
-          <div ref="reasoningMenuRef" class="relative shrink-0">
             <button
+              v-for="opt in reasoningOptions"
+              :key="opt.value"
               type="button"
-              class="inline-flex items-center gap-1 px-1.5 py-1 rounded-md text-[11px] vc-hover cursor-pointer select-none"
-              :style="{
-                color:
-                  reasoningEffort !== 'off' && activeModelSupportsReasoning
-                    ? 'var(--vc-brand)'
-                    : 'var(--vc-fg-muted)',
-                opacity: !activeModelSupportsReasoning && reasoningEffort !== 'off' ? 0.65 : 1,
-              }"
-              :title="
-                activeModelSupportsReasoning
-                  ? t('reasoning.tooltip', { level: activeReasoningLabel })
-                  : t('reasoning.unsupportedHint')
+              class="w-full flex items-center justify-between px-2 py-1.5 rounded-md text-[11.5px] text-left cursor-pointer vc-hover"
+              :style="
+                reasoningEffort === opt.value
+                  ? { backgroundColor: 'var(--vc-bg-selected)', color: 'var(--vc-fg)' }
+                  : { color: 'var(--vc-fg-muted)' }
               "
-              :disabled="isRunning"
-              @click.stop="showReasoningMenu = !showReasoningMenu"
+              @click="selectReasoningEffort(opt.value)"
             >
-              <Brain class="w-3.5 h-3.5 shrink-0" />
-              <span class="text-[10.5px] font-medium">{{ activeReasoningLabel }}</span>
+              <span>{{ opt.label }}</span>
+              <Check
+                v-if="reasoningEffort === opt.value"
+                class="w-3 h-3"
+                :style="{ color: 'var(--vc-brand)' }"
+              />
             </button>
-
             <div
-              v-if="showReasoningMenu"
-              class="absolute left-0 bottom-full mb-1.5 w-44 rounded-lg border shadow-2xl p-1 z-30"
-              :style="{ backgroundColor: 'var(--vc-bg-elevated)', borderColor: 'var(--vc-border)' }"
+              v-if="!activeModelSupportsReasoning"
+              class="px-2 py-1 text-[10px] leading-snug border-t mt-1"
+              :style="{ borderColor: 'var(--vc-border-subtle)', color: 'var(--vc-fg-faint)' }"
             >
-              <div class="px-2 py-1 text-[10px] font-medium" :style="{ color: 'var(--vc-fg-muted)' }">
-                {{ t('reasoning.menuTitle') }}
-              </div>
-              <button
-                v-for="opt in reasoningOptions"
-                :key="opt.value"
-                type="button"
-                class="w-full flex items-center justify-between px-2 py-1.5 rounded-md text-[11.5px] text-left cursor-pointer vc-hover"
-                :style="
-                  reasoningEffort === opt.value
-                    ? { backgroundColor: 'var(--vc-bg-selected)', color: 'var(--vc-fg)' }
-                    : { color: 'var(--vc-fg-muted)' }
-                "
-                @click="selectReasoningEffort(opt.value)"
-              >
-                <span>{{ opt.label }}</span>
-                <Check
-                  v-if="reasoningEffort === opt.value"
-                  class="w-3 h-3"
-                  :style="{ color: 'var(--vc-brand)' }"
-                />
-              </button>
-              <div
-                v-if="!activeModelSupportsReasoning"
-                class="px-2 py-1 text-[10px] leading-snug border-t mt-1"
-                :style="{ borderColor: 'var(--vc-border-subtle)', color: 'var(--vc-fg-faint)' }"
-              >
-                {{ t('reasoning.unsupportedHint') }}
-              </div>
+              {{ t('reasoning.unsupportedHint') }}
             </div>
           </div>
         </div>
-
-        <div class="flex items-center gap-1 shrink-0">
-          <!-- REQ-10: attach images -->
-          <button
-            type="button"
-            class="p-1.5 rounded-md vc-hover cursor-pointer opacity-65 hover:opacity-100"
-            :title="t('composer.attachImage')"
-            data-testid="composer-attach-image"
-            @click="fileInputRef?.click()"
-          >
-            <ImagePlus class="w-3.5 h-3.5" />
+        <button v-if="ideContext.activeFile && includeActiveFile" type="button" class="context-chip active-file"
+          :title="`${ideContext.activeFile.relativePath} · ${t('composer.toggleActiveFileTitle')}`" @click="includeActiveFile = false">
+          <FileText class="size-3 shrink-0" />
+          <span class="truncate">{{ splitFilePath(ideContext.activeFile.relativePath).name }}</span>
+          <X class="size-3 shrink-0" />
+        </button>
+        <div class="ml-auto flex items-center gap-1 shrink-0 pl-1">
+          <button type="button" class="control mode-trigger vc-hover" :aria-expanded="menu === 'mode'"
+            :title="`${activeModeMeta.label}: ${activeModeMeta.desc}`" @click="toggleMenu('mode')">
+            <component :is="modeIcons[canonicalMode]" class="size-4" />
+            <span>{{ activeModeMeta.label }}</span>
           </button>
-          <input
-            ref="fileInputRef"
-            type="file"
-            class="hidden"
-            accept="image/png,image/jpeg,image/webp,image/gif"
-            multiple
-            @change="onFilePicked"
-          />
-
-          <!-- Quick @ File Mention Trigger -->
-          <button
-            type="button"
-            class="p-1.5 rounded-md vc-hover cursor-pointer opacity-65 hover:opacity-100"
-            :title="t('composer.atButtonTitle')"
-            @click="triggerAtPicker"
-          >
-            <AtSign class="w-3.5 h-3.5" />
-          </button>
-
+          <div v-if="menu === 'mode'" class="composer-popup p-1">
+            <div class="menu-heading flex items-center justify-between gap-1">
+              <span>{{ t('composer.modeMenuTitle') }}</span>
+              <span class="menu-description"><kbd>Shift</kbd> <kbd>Tab</kbd> {{ t('composer.switchMode') }}</span>
+            </div>
+            <button v-for="opt in modeOptions" :key="opt.value" type="button" class="mode-item vc-hover"
+              :aria-pressed="canonicalMode === opt.value" @click="selectApprovalMode(opt.value)">
+              <component :is="modeIcons[opt.value]" class="size-4 mt-0.5" />
+              <span class="min-w-0">
+                {{ opt.label }}
+                <span class="menu-description block">{{ opt.desc }}</span>
+              </span>
+              <Check v-if="canonicalMode === opt.value" class="size-4 mt-0.5" />
+            </button>
+          </div>
           <!-- Running: Steer (Cmd/Ctrl+Enter) + Queue (Enter) + Stop -->
           <template v-if="isRunning">
             <button
@@ -954,8 +765,7 @@ function onKeydown(e: KeyboardEvent): void {
           <button
             v-else
             type="button"
-            class="w-7 h-7 rounded-lg flex items-center justify-center cursor-pointer shrink-0 transition-opacity disabled:opacity-35"
-            :style="{ backgroundColor: 'var(--vc-brand)', color: '#ffffff' }"
+            class="send-button size-7 rounded-lg flex items-center justify-center shrink-0"
             :disabled="(!draft.trim() && images.length === 0) || (!draft.trim().startsWith('/') && !hasActiveProfile)"
             :title="t('composer.sendTitle')"
             @click="submit('send')"
@@ -974,3 +784,95 @@ function onKeydown(e: KeyboardEvent): void {
     </div>
   </div>
 </template>
+
+<style scoped>
+.composer-popup {
+  position: absolute;
+  inset: auto -1px calc(100% + 8px);
+  z-index: 30;
+  max-height: min(55vh, 420px);
+  overflow-y: auto;
+  background: var(--vc-bg-elevated);
+  color: var(--vc-fg);
+  border: 1px solid var(--vc-border);
+  border-radius: 9px;
+  box-shadow: 0 4px 16px rgb(0 0 0 / 16%), 0 1px 3px rgb(0 0 0 / 10%);
+}
+.menu-heading { padding: 6px 9px; color: var(--vc-fg-muted); font-size: 12px; font-weight: 500; }
+.menu-description { color: var(--vc-fg-muted); font-size: 11px; font-weight: 400; }
+kbd { padding: 0 4px; border: 1px solid var(--vc-border); border-radius: 4px; font: inherit; }
+.command-filter {
+  width: 100%;
+  padding: 8px 12px;
+  font-size: 13px;
+  background: transparent;
+  outline: none;
+  border-bottom: 1px solid var(--vc-border);
+}
+.command-filter:focus { border-color: var(--vc-fg-muted); }
+.command-item, .mode-item, .attachment-menu button {
+  width: 100%;
+  display: grid;
+  grid-template-columns: 32% minmax(0, 1fr);
+  align-items: baseline;
+  gap: 8px;
+  padding: 4px 9px;
+  font-size: 13px;
+  text-align: left;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.mode-item { grid-template-columns: 17px 1fr 16px; align-items: start; padding-block: 6px; }
+.attachment-menu button { display: flex; align-items: center; font-size: 12px; padding-block: 7px; }
+.attachment-menu svg { width: 15px; height: 15px; flex: none; }
+.control {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  gap: 5px;
+  min-width: 26px;
+  height: 27px;
+  border-radius: 7px;
+  cursor: pointer;
+  font-size: 12px;
+}
+.control[aria-expanded='true'], .command-item.highlighted { background: var(--vc-bg-hover); }
+.mode-trigger { padding-inline: 6px; }
+.effort { color: var(--vc-fg-muted); padding-right: 5px; }
+.effort svg { display: none; }
+.context-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: min(180px, 100%);
+  padding: 2px 6px;
+  border-radius: 6px;
+  font-size: 11px;
+  background: color-mix(in srgb, var(--vc-fg) 8%, transparent);
+  cursor: pointer;
+}
+.context-chip:hover { background: var(--vc-bg-hover); }
+.active-file { min-width: 58px; max-width: 30%; }
+.send-button { background: var(--vc-brand); color: white; cursor: pointer; width: 27px; height: 27px; }
+.send-button:disabled { background: var(--vc-brand-soft); color: var(--vc-brand); cursor: default; }
+.send-button:hover:enabled { background: var(--vc-brand-hover); }
+.vc-composer-shell { container-type: inline-size; }
+@container (max-width: 480px) {
+  .running [data-testid='composer-steer'] span, .running .mode-trigger span { display: none; }
+}
+@container (max-width: 395px) {
+  .mode-trigger span { display: none; }
+  .active-file { max-width: 26%; }
+}
+@container (max-width: 340px) {
+  .effort span { display: none; }
+  .effort svg { display: block; }
+  .effort { padding-right: 0; }
+  .model-trigger { max-width: 32%; }
+  .running { flex-wrap: wrap; }
+}
+@container (max-width: 265px) {
+  .composer-controls { flex-wrap: wrap; }
+}
+</style>

@@ -1,10 +1,8 @@
 <script setup lang="ts">
 import { canUseProfile } from '@shared/oauth';
-import { computed, onMounted, onUnmounted, ref } from 'vue';
+import { computed, ref } from 'vue';
 import {
   Check,
-  ChevronDown,
-  Cpu,
   RefreshCw,
   Search,
   Settings2,
@@ -26,12 +24,11 @@ const emit = defineEmits<{
   openSettings: [];
 }>();
 
-const open = ref(false);
+const open = defineModel<boolean>('open', { required: true });
 const searchQuery = ref('');
 const customModelInput = ref('');
 const refreshingProfileId = ref<string | null>(null);
 const fetchStatusMsg = ref<{ profileId: string; ok: boolean; text: string } | null>(null);
-const rootRef = ref<HTMLElement | null>(null);
 
 const activeProfile = computed(
   () => props.profiles.find((p) => p.id === props.activeProfileId) ?? props.profiles[0] ?? null,
@@ -116,40 +113,17 @@ function toggleOpen(): void {
     void refreshModels(activeProfile.value.id);
   }
 }
-
-function onDocumentClick(e: MouseEvent): void {
-  if (!open.value) return;
-  if (rootRef.value && !rootRef.value.contains(e.target as Node)) {
-    open.value = false;
-  }
-}
-
-function onKeydown(e: KeyboardEvent): void {
-  if (e.key === 'Escape' && open.value) {
-    open.value = false;
-  }
-}
-
-onMounted(() => {
-  document.addEventListener('click', onDocumentClick);
-  document.addEventListener('keydown', onKeydown);
-});
-
-onUnmounted(() => {
-  document.removeEventListener('click', onDocumentClick);
-  document.removeEventListener('keydown', onKeydown);
-});
 </script>
 
 <template>
-  <div ref="rootRef" class="relative inline-flex items-center min-w-0">
+  <div class="inline-flex items-center min-w-0 max-w-[165px]">
     <!-- Trigger Pill inside Chat Composer -->
     <button
       type="button"
-      class="inline-flex items-center gap-1 px-1.5 py-1 rounded-md text-[11px] vc-hover cursor-pointer max-w-[165px] disabled:opacity-50"
+      class="inline-flex items-center min-w-0 px-1 h-7 rounded-md text-xs vc-hover cursor-pointer disabled:opacity-50"
       :style="
         activeProfile
-          ? { color: 'var(--vc-fg-muted)' }
+          ? { color: 'var(--vc-fg)' }
           : { color: 'var(--vc-warn)' }
       "
       :disabled="disabled"
@@ -161,19 +135,18 @@ onUnmounted(() => {
             })
           : t('modelPicker.configureTooltip')
       "
-      @click.stop="toggleOpen"
+      :aria-expanded="open"
+      @click="toggleOpen"
     >
-      <Cpu class="w-3.5 h-3.5 shrink-0 opacity-75" />
-      <span class="truncate font-mono">
+      <span class="truncate">
         {{ activeProfile?.modelId || t(activeProfile?.availableModels?.length ? 'modelPicker.selectModel' : 'modelPicker.configureApi') }}
       </span>
-      <ChevronDown class="w-3 h-3 shrink-0 opacity-55" />
     </button>
 
     <!-- Upward Multi-Model Switcher Popover -->
     <div
       v-if="open"
-      class="absolute left-0 bottom-full mb-2 z-30 w-72 max-w-[calc(100vw-24px)] rounded-lg border shadow-2xl overflow-hidden flex flex-col"
+      class="absolute inset-x-0 bottom-full mb-2 z-30 max-h-[55vh] rounded-lg border shadow-xl overflow-y-auto flex flex-col"
       :style="{ backgroundColor: 'var(--vc-bg-elevated)', borderColor: 'var(--vc-border)' }"
       @click.stop
     >

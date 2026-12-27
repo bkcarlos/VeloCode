@@ -95,13 +95,12 @@ body,
 
 .vc-composer-shell {
   background-color: var(--vc-bg-input);
-  border: 1px solid var(--vc-input-border);
-  transition: border-color 150ms ease, box-shadow 150ms ease;
+  border: 1px solid var(--vc-brand);
+  transition: box-shadow 150ms ease;
 }
 
 .vc-composer-shell:focus-within {
-  border-color: var(--vc-focus);
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--vc-focus) 35%, transparent);
+  box-shadow: 0 0 0 1px var(--vc-brand-border);
 }
 
 /* Subtle Claude Code working pulse */
