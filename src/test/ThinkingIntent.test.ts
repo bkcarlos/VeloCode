@@ -387,9 +387,12 @@ describe('REQ-02 AgentRunner end-to-end reasoning, pre-action intent, and dynami
 
     // 1. Reasoning effort was activated (not hardcoded 'off')
     expect(seenReasoningOptions[0]).toBe('high');
-    // 2. System prompt enforces Pre-Action Intent & Dynamic Checklist
+    // 2. Built-in instructions cover intent, progress and final reporting.
     expect(seenSystemPrompt).toContain('Pre-Action Intent');
     expect(seenSystemPrompt).toContain('TodoWrite');
+    expect(seenSystemPrompt).toContain('Task Completion Summary');
+    expect(seenSystemPrompt).toContain('implementation approach');
+    expect(seenSystemPrompt).toContain('verification results');
     // 3. Thinking deltas & thinkingEnd emitted cleanly
     expect(events.some((e) => e.kind === 'event:thinkingDelta')).toBe(true);
     expect(events.some((e) => e.kind === 'event:thinkingEnd')).toBe(true);

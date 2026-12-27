@@ -211,6 +211,11 @@ function buildSystemPrompt(
     '- Keep explanations concise, accurate, and formatted cleanly in Markdown.',
     '- Respond in the same language as the user.',
   ];
+  if (!planMode) {
+    lines.push(
+      '- Task Completion Summary (MANDATORY): End the final reply for each execution task with one concise summary in the user’s language. For code changes, use a short “Implementation summary” heading (“实现总结” in Chinese). Explain the outcome, implementation approach, key changes and affected files, then report verification results or explicitly say what was not checked. If incomplete, state the blocker and remaining work instead of claiming success. Keep simple tasks to one sentence. Do not repeat the checklist or add a summary to ordinary Q&A or intermediate updates.',
+    );
+  }
   if (toolNames?.includes('Remember')) {
     lines.push(
       '- Memory: when the user says "remember ..." / "记住：..." (or states a lasting project convention/preference), call `Remember` (default to "project" on this machine, use "user" only for explicitly cross-project preferences). Do not save secrets or one-off task details.',
