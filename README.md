@@ -1,34 +1,36 @@
 # VeloCode
 
-轻量级 VS Code AI 编程插件，基于 **Pi Agent SDK**（`@mariozechner/pi-agent-core` + `@mariozechner/pi-ai`）构建，主打：
-- **原生多协议 & 零转译**：原生直连 Anthropic `/v1/messages`、OpenAI `/v1/chat/completions`、OpenAI `/v1/responses` 与 Google Gemini `/v1beta`，支持多套配置一键切换、保存后自动拉取模型列表、以及**会话中途跨 Provider / 跨模型无缝切换**。
-- **凭证与网络连接**：API Key 和 OAuth 凭证统一存入 VS Code `SecretStorage`。ChatGPT 订阅模式下，登录、模型列表和聊天请求都使用 VS Code 扩展宿主的网络设置。其他渠道的模型请求使用 Direct-TLS 直连。
-- **进程内轻量编码工具链**：零外部二进制依赖，内置 `Read`、`Write`、`Edit`、`Glob`、`Grep`、`Bash`（支持流式输出与超时/中断控制），单轮系统提示词极简轻快，无后台隐藏消耗请求。
-- **编程式零打扰免弹窗审批**：通过 Pi Agent `beforeToolCall` Hook 接管权限逻辑——工作区常规读写与命令静默放行，破坏性命令硬拦截，敏感文件与高危命令在侧边栏内联卡片确认。
-- **原生 Diff 审阅、会话分支与一键回滚**：通过 `afterToolCall` + `SnapshotManager` 配合 `velocode-snapshot:` 虚拟文档与 `vscode.diff` 提供零 Git 污染的整文件对比、单文件回退与整轮回滚；支持项目级会话恢复（Resume）与分支（Fork）。
-- **IDE 上下文注入**：自动感知当前文件、选区（快捷键 `Cmd+Shift+L`）、Diagnostics 报错与 `@` 文件引用。
+**在 VS Code 里读懂代码、规划修改、运行测试，逐块审阅 AI 写下的改动。**
 
-## 本地开发与调试
+VeloCode 是一款支持多模型的 AI 编程助手。你可以让一个模型分析问题，再在同一段对话里切换模型实施修复。任务运行时，侧边栏会显示工具调用、任务清单和文件改动，你可以随时补充要求或停止任务。
 
-```bash
-# 安装依赖
-pnpm install
+## 快速上手
 
-# 类型检查
-pnpm run typecheck
+1. 在 VS Code 1.93 或更高版本中打开项目，点击活动栏的 **VeloCode** 图标，或从命令面板运行 `VeloCode: Open Chat`。
+2. 打开右上角设置，填写 API Key 或使用 ChatGPT、Google 账号登录，然后在输入框旁选择模型。需要中文界面时，将 `velocode.locale` 设为 `zh-CN`。
+3. 在输入框中用 `@` 引用文件，或选中一段代码并运行 `VeloCode: Add Selection to Chat`（macOS：`Cmd+Shift+L`）。
+4. 切换到 **Plan** 模式，试着发送：
 
-# 构建插件主体（esbuild）与 Vue 3 Webview（Vite）
-pnpm run build
+   > 找出这个函数在输入为空时失败的原因。列出调用它的地方和需要补充的测试，先不要改代码。
 
-# 运行单元测试
-pnpm test
-```
+   确认方案后切回默认模式，发送：
 
-### 在 VS Code 中运行调试（F5）
-1. 用 VS Code 打开本项目目录 `/Users/bkcarlos/code/VeloCode`。
-2. 按 `F5` 启动 **Run VeloCode Extension**（Extension Development Host）。
-3. 在新打开的 VS Code 窗口左侧 Activity Bar 点击 **VeloCode** 图标（可将面板拖至右侧辅助侧边栏，左侧看代码/Diff、右侧看 Agent）。
-4. 打开右上角设置，选择协议。使用 API Key 时可填写 Base URL、Model ID 和 API Key。使用账号登录时按下方说明操作。
+   > 按方案修复，补一条回归测试并运行相关测试。不要修改无关文件。
+
+默认模式下，普通文件修改需要确认。**审批发生在写入前，Diff 审阅发生在写入后。** 你可以在聊天中逐块接受或拒绝修改，也可以打开 VS Code 的并排对比视图。文件被其他工具改写后，VeloCode 会阻止应用过期的审阅结果。
+
+## 处理更复杂的任务
+
+- **边执行边调整**：用实时引导给当前任务补充约束，或将后续请求排队。测试和开发服务器可以转到后台，随时查看日志、打开端口或停止进程。
+- **并行调查与修改**：让多个只读子任务分别检查不同模块。需要并行改代码时，可在 Git 仓库中使用独立的 worktree，完成后选择合并或丢弃。
+- **跨会话接续工作**：搜索以前的讨论，从某条消息分叉尝试另一种方案，或让 VeloCode 记住项目约定。长对话可用 `/compact` 压缩上下文。
+- **扩展可用工具**：读取图片和 PDF、检索网页，或连接 MCP 服务，按工具设置启用状态和审批规则。内置网页检索与抓取可通过 `velocode.enableWebTools` 关闭。
+
+## 模型与连接
+
+使用 API Key 时，可选择 Anthropic Messages、OpenAI Chat Completions、OpenAI Responses 或 Google Gemini。支持自定义服务地址、拉取模型列表和手填模型 ID。也可以通过下方的 OAuth 方式登录。
+
+API Key 和 OAuth 凭证保存在 VS Code `SecretStorage`。ChatGPT 订阅模式使用 VS Code 扩展宿主的网络设置，其他渠道的模型请求使用 Direct-TLS 直连。
 
 ### 接入 AGY 网关
 
@@ -53,10 +55,23 @@ pnpm test
 
 登录期间需让浏览器能访问扩展主机的本地回调端口。可在 VS Code 进度通知中取消登录。退出登录会清除该配置在本地保存的 OAuth 凭证，保留模型选择。如需撤销授权，请在对应服务的账号设置中操作。
 
-### 项目记忆
+## 项目记忆
 
 新建会话时，VeloCode 会加载本机当前项目的记忆。在设置的「记忆」页点击 `MEMORY.md` 可直接编辑，或在聊天中说「记住：测试用 pnpm test」。只有明确选择「所有项目」的偏好才会保存到本机的 `preferences.md`。
 
 - 每个项目在 VS Code 扩展的本地存储中有独立的 `memory/projects/<项目名>-<路径摘要>/MEMORY.md`，不随 Git 提交。使用远程开发时，文件保存在运行扩展的机器上。
 - 同一 Git 仓库的子目录和关联 worktree 共用记忆。不同克隆、不同机器各自独立。非 Git 项目按文件夹区分，多根工作区以第一个文件夹为准。
 - 团队规则仍从 `AGENTS.md`、`CLAUDE.md` 和 `.velo/rules/*.md` 加载。仓库根目录的旧 `MEMORY.md` 保留原样，升级后不会自动加载。需要保留的条目可以复制到「记忆」页打开的本机文件中。
+
+## 本地开发与调试
+
+VeloCode 基于 Pi Agent SDK 构建，扩展宿主使用 TypeScript 和 esbuild，侧边栏使用 Vue 3 和 Vite。
+
+```bash
+pnpm install
+pnpm run typecheck
+pnpm run build
+pnpm test
+```
+
+用 VS Code 打开仓库根目录，按 `F5` 启动 **Run VeloCode Extension**。在新窗口中点击活动栏的 **VeloCode** 图标，按上面的快速上手步骤配置模型。
