@@ -36,6 +36,37 @@ afterEach(async () => {
   }
 });
 
+it('persists model switches per session and restores the selection at a fork point', async () => {
+  const context = makeFakeContext(await makeTempDir('vc-model-store-'));
+  const workspace = await makeTempDir('vc-model-ws-');
+  const mgr = new SessionManager(context, workspace);
+  const a = { profileId: 'p1', modelId: 'alpha' };
+  const b = { profileId: 'p1', modelId: 'beta' };
+  const c = { profileId: 'p2', modelId: 'beta' };
+  const first = await mgr.createSession();
+  await mgr.rememberModel(a);
+  expect(first.messages).toHaveLength(0);
+  const switchAB = await mgr.rememberModel(b, 'alpha → beta');
+  expect(switchAB).toMatchObject({ role: 'system', modelSwitch: { from: a, to: b } });
+  expect(await mgr.rememberModel(b, 'duplicate')).toBeUndefined();
+  await mgr.appendMessage({ id: 'u1', role: 'user', content: 'First question', createdAt: Date.now() });
+  expect(first.title).toBe(deriveSessionTitle('First question'));
+  await mgr.rememberModel(c, 'p1 → p2');
+  const second = await mgr.createSession();
+  await mgr.rememberModel(a);
+
+  const reopened = new SessionManager(context, workspace);
+  const loaded = await reopened.selectSession(first.id);
+  expect(loaded.selectedModel).toEqual(c);
+  expect(loaded.messages).toHaveLength(3);
+  expect(loaded.messages[0]).toEqual(switchAB);
+  expect(loaded.agentMessages).toBeUndefined();
+  const fork = await reopened.forkSession(first.id, 'u1');
+  expect(fork.activeSession.selectedModel).toEqual(b);
+  expect(fork.activeSession.messages).toHaveLength(2);
+  expect(await reopened.selectSession(second.id)).toMatchObject({ selectedModel: a, messages: [] });
+});
+
 it('keeps steering in the original turn and never forks future summaries into earlier turns', () => {
   const ui: ChatMessage[] = ['q1', 'a1', 'q2', 'a2', 'q3', 'a3'].map((content, i) => ({
     id: content, content, createdAt: i, role: i % 2 ? 'assistant' : 'user',

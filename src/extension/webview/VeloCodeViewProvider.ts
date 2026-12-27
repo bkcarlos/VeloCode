@@ -16,6 +16,9 @@ import type {
   Locale,
   McpServerConfigInput,
   MemoryState,
+  ModelProfilePublic,
+  SessionDetail,
+  SessionModel,
   SecurityPolicyConfig,
   ThinkingPreferences,
 } from '../../shared/types.js';
@@ -204,16 +207,61 @@ export class VeloCodeViewProvider implements vscode.WebviewViewProvider, vscode.
     return raw === 'zh-CN' ? 'zh-CN' : 'en';
   }
 
+  private async restoreSessionModel(session: SessionDetail): Promise<ModelProfilePublic[]> {
+    const profiles = await this.profileManager.listPublicProfiles();
+    const active = profiles.find(p => p.id === this.profileManager.getActiveProfileId());
+    let saved = session.selectedModel;
+    if (!saved) {
+      // Older sessions only stored the profile name on assistant messages.
+      const last = [...session.messages].reverse().find(m => m.role === 'assistant' && m.modelId);
+      const matches = last && profiles.filter(p => last.profileId ? p.id === last.profileId : p.name === last.profileName);
+      if (last?.modelId && matches?.length === 1) {
+        saved = { profileId: matches[0].id, modelId: last.modelId };
+      } else if (active?.modelId) {
+        saved = { profileId: active.id, modelId: active.modelId };
+      }
+    }
+    if (!saved || this.sessionManager.getActiveSession() !== session) return profiles;
+    const target = profiles.find(p => p.id === saved.profileId);
+    if (!target || !canUseProfile(target) || (target.protocol === 'oauth-chatgpt' &&
+        !target.availableModels?.some(m => m.id === saved.modelId))) return profiles;
+    if (!session.selectedModel) await this.sessionManager.rememberModel(saved);
+    if (active?.id === target.id && active.modelId === saved.modelId) return profiles;
+    const res = await this.profileManager.selectModel(target.id, saved.modelId);
+    this.postEvent({ kind: 'event:profilesUpdated', payload: res });
+    return res.profiles;
+  }
+
+  private async publishSelection(state: { profiles: ModelProfilePublic[]; activeProfileId: string | null }): Promise<void> {
+    this.postEvent({ kind: 'event:profilesUpdated', payload: state });
+    const session = this.sessionManager.getActiveSession();
+    const active = state.profiles.find(p => p.id === state.activeProfileId);
+    if (!session || !active?.modelId) return;
+    const from = session.selectedModel;
+    const to = { profileId: active.id, modelId: active.modelId };
+    const label = (model: SessionModel) => {
+      if (from?.profileId === to.profileId) return model.modelId;
+      const name = state.profiles.find(p => p.id === model.profileId)?.name;
+      return name ? `${name} / ${model.modelId}` : model.modelId;
+    };
+    const prefix = this.readLocale() === 'zh-CN' ? '模型已切换：' : 'Model switched: ';
+    const message = await this.sessionManager.rememberModel(to, from && `${prefix}${label(from)} → ${label(to)}`);
+    if (message) {
+      this.postEvent({ kind: 'event:modelSwitched', payload: { sessionId: session.id, message } });
+      this.postEvent({ kind: 'event:sessionsUpdated', payload: {
+        sessions: await this.sessionManager.listSessions(), activeSessionId: session.id,
+      } });
+    }
+  }
+
   private async dispatchRpc<M extends RpcMethod>(
     method: M,
     params: RpcMethodMap[M]['params'],
   ): Promise<RpcMethodMap[M]['result']> {
     switch (method) {
       case 'bootstrap': {
-        const [{ sessions, activeSession }, profiles] = await Promise.all([
-          this.sessionManager.loadOrCreateActiveSession(),
-          this.profileManager.listPublicProfiles(),
-        ]);
+        const { sessions, activeSession } = await this.sessionManager.loadOrCreateActiveSession();
+        const profiles = await this.restoreSessionModel(activeSession);
 
         // Background auto-fetch for any authenticated profile that doesn't have cached models yet
         const profilesNeedingModels = profiles.filter(
@@ -380,10 +428,7 @@ export class VeloCodeViewProvider implements vscode.WebviewViewProvider, vscode.
       case 'profile:save': {
         const p = params as RpcMethodMap['profile:save']['params'];
         const res = await this.profileManager.saveProfile(p);
-        this.postEvent({
-          kind: 'event:profilesUpdated',
-          payload: { profiles: res.profiles, activeProfileId: res.activeProfileId },
-        });
+        await this.publishSelection(res);
         return res as RpcMethodMap[M]['result'];
       }
 
@@ -405,30 +450,21 @@ export class VeloCodeViewProvider implements vscode.WebviewViewProvider, vscode.
         const p = params as RpcMethodMap['profile:setActive']['params'];
         const activeProfileId = await this.profileManager.setActiveProfileId(p.id);
         const profiles = await this.profileManager.listPublicProfiles();
-        this.postEvent({
-          kind: 'event:profilesUpdated',
-          payload: { profiles, activeProfileId },
-        });
+        await this.publishSelection({ profiles, activeProfileId });
         return { activeProfileId } as RpcMethodMap[M]['result'];
       }
 
       case 'profile:selectModel': {
         const p = params as RpcMethodMap['profile:selectModel']['params'];
         const res = await this.profileManager.selectModel(p.profileId, p.modelId);
-        this.postEvent({
-          kind: 'event:profilesUpdated',
-          payload: { profiles: res.profiles, activeProfileId: res.activeProfileId },
-        });
+        await this.publishSelection(res);
         return res as RpcMethodMap[M]['result'];
       }
 
       case 'profile:fetchModels': {
         const p = params as RpcMethodMap['profile:fetchModels']['params'];
         const res = await this.profileManager.fetchModels(p.id);
-        this.postEvent({
-          kind: 'event:profilesUpdated',
-          payload: { profiles: res.profiles, activeProfileId: res.activeProfileId },
-        });
+        await this.publishSelection(res);
         return res as RpcMethodMap[M]['result'];
       }
 
@@ -530,6 +566,7 @@ export class VeloCodeViewProvider implements vscode.WebviewViewProvider, vscode.
         this.policyEngine.clearSessionApprovals();
         this.agentRunner.clearQueue();
         const activeSession = await this.sessionManager.createSession();
+        await this.restoreSessionModel(activeSession);
         const sessions = await this.sessionManager.listSessions();
         return { sessions, activeSession } as RpcMethodMap[M]['result'];
       }
@@ -558,6 +595,7 @@ export class VeloCodeViewProvider implements vscode.WebviewViewProvider, vscode.
         this.policyEngine.clearSessionApprovals();
         this.agentRunner.clearQueue();
         const activeSession = await this.sessionManager.selectSession(p.id, p.workspaceKey);
+        await this.restoreSessionModel(activeSession);
         return { activeSession } as RpcMethodMap[M]['result'];
       }
 
@@ -566,6 +604,7 @@ export class VeloCodeViewProvider implements vscode.WebviewViewProvider, vscode.
         this.policyEngine.clearSessionApprovals();
         this.agentRunner.clearQueue();
         const res = await this.sessionManager.forkSession(p?.id, p?.upToMessageId, p?.workspaceKey);
+        await this.restoreSessionModel(res.activeSession);
         return res as RpcMethodMap[M]['result'];
       }
 
@@ -590,12 +629,14 @@ export class VeloCodeViewProvider implements vscode.WebviewViewProvider, vscode.
       case 'session:delete': {
         const p = params as RpcMethodMap['session:delete']['params'];
         const res = await this.sessionManager.deleteSession(p.id, p.workspaceKey);
+        await this.restoreSessionModel(res.activeSession);
         return res as RpcMethodMap[M]['result'];
       }
 
       case 'session:deleteBatch': {
         const p = params as RpcMethodMap['session:deleteBatch']['params'];
         const res = await this.sessionManager.deleteSessions(p.items ?? []);
+        await this.restoreSessionModel(res.activeSession);
         return res as RpcMethodMap[M]['result'];
       }
 

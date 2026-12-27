@@ -216,10 +216,13 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       await viewProvider?.reveal();
       policyEngine.clearSessionApprovals();
       const activeSession = await sessionManager.createSession();
+      const activeId = profileManager.getActiveProfileId();
+      const profile = (await profileManager.listPublicProfiles()).find(p => p.id === activeId);
+      if (profile?.modelId) await sessionManager.rememberModel({ profileId: profile.id, modelId: profile.modelId });
       const sessions = await sessionManager.listSessions();
       viewProvider?.postEvent({
         kind: 'event:sessionsUpdated',
-        payload: { sessions, activeSessionId: activeSession.id },
+        payload: { sessions, activeSessionId: activeSession.id, activeSession },
       });
     }),
     vscode.commands.registerCommand('velocode.addSelectionToChat', async () => {

@@ -937,8 +937,18 @@ onMounted(async () => {
       case 'event:thinkingPrefsUpdated':
         thinkingPreferences.value = evt.payload;
         break;
+      case 'event:modelSwitched': {
+        const { sessionId, message } = evt.payload;
+        const session = activeSession.value;
+        if (session.id !== sessionId || session.messages.some(m => m.id === message.id)) break;
+        session.selectedModel = message.modelSwitch?.to;
+        session.messages.push(message);
+        scrollToBottomIfNear(true);
+        break;
+      }
       case 'event:sessionsUpdated': {
         sessions.value = evt.payload.sessions;
+        if (evt.payload.activeSession) activeSession.value = evt.payload.activeSession;
         const current = sessions.value.find(s => s.id === activeSession.value.id);
         if (current) activeSession.value.title = current.title;
         break;

@@ -384,6 +384,11 @@ export interface MessageQueueState {
   pauseDetail?: string;
 }
 
+export interface SessionModel {
+  profileId: string;
+  modelId: string;
+}
+
 export interface ChatMessage {
   id: string;
   role: 'user' | 'assistant' | 'system';
@@ -391,7 +396,9 @@ export interface ChatMessage {
   thinking?: string;
   segments?: MessageSegment[];
   modelId?: string;
+  profileId?: string;
   profileName?: string;
+  modelSwitch?: { from: SessionModel; to: SessionModel };
   toolCalls?: ToolCallState[];
   fileChanges?: FileChangeRecord[];
   plan?: TaskPlanState;
@@ -448,6 +455,7 @@ export interface SessionSearchResult {
 }
 
 export interface SessionDetail extends SessionSummary {
+  selectedModel?: SessionModel;
   messages: ChatMessage[];
   /** Serialized Pi Agent message history for cross-provider resume and fork */
   agentMessages?: unknown[];

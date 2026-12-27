@@ -754,7 +754,7 @@ export class AgentRunner {
       }
     }
     const current = this.sessionManager.getActiveSession();
-    const needsTopic = !current || (!current.messages.length && current.title === 'New Chat');
+    const needsTopic = !current || (current.title === 'New Chat' && !current.messages.some(m => m.role === 'user'));
     await this.sessionManager.appendMessage(userMsg);
     this.emitEvent({ kind: 'event:userMessage', payload: userMsg });
 
@@ -766,6 +766,7 @@ export class AgentRunner {
       thinking: '',
       segments: [],
       modelId: upstream.profile.modelId,
+      profileId: upstream.profile.id,
       profileName: upstream.profile.name,
       toolCalls: [],
       fileChanges: [],

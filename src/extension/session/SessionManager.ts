@@ -7,6 +7,7 @@ import type {
   ChatMessage,
   FileChangeRecord,
   SessionDetail,
+  SessionModel,
   SessionSearchResult,
   SessionSummary,
   TaskPlanState,
@@ -474,10 +475,28 @@ export class SessionManager {
     return this.activeSession;
   }
 
+  async rememberModel(next: SessionModel, notice?: string): Promise<ChatMessage | undefined> {
+    const session = this.activeSession;
+    if (!session) return;
+    const from = session.selectedModel;
+    if (from?.profileId === next.profileId && from.modelId === next.modelId) return;
+    session.selectedModel = next;
+    if (!from || !notice) {
+      await this.persistSession(session);
+      return;
+    }
+    const message: ChatMessage = {
+      id: `model_${crypto.randomUUID()}`, role: 'system', createdAt: Date.now(),
+      content: notice, modelSwitch: { from, to: next },
+    };
+    await this.appendMessage(message);
+    return message;
+  }
+
   async appendMessage(message: ChatMessage): Promise<SessionDetail> {
     const session = this.activeSession ?? (await this.createSession());
     session.messages.push(message);
-    if (session.messages.length === 1 && message.role === 'user' && session.title === 'New Chat') {
+    if (message.role === 'user' && session.title === 'New Chat' && session.messages.find(m => m.role === 'user') === message) {
       session.title = deriveSessionTitle(message.content);
     }
     session.messageCount = session.messages.length;
@@ -687,6 +706,9 @@ export class SessionManager {
       messageCount: slicedMessages.length,
       parentSessionId: source.id,
       messages: slicedMessages,
+      selectedModel: upToMessageId
+        ? source.messages.slice(slicedMessages.length).find(m => m.modelSwitch)?.modelSwitch?.from ?? source.selectedModel
+        : source.selectedModel,
       agentMessages: slicedAgentMessages,
       memoryExcluded: source.memoryExcluded ? [...source.memoryExcluded] : undefined,
     };

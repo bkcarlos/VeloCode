@@ -349,7 +349,8 @@ export type ExtensionEventMessage =
   | { kind: 'event:budgetUpdated'; payload: ExecutionBudgetConfig }
   | { kind: 'event:policyUpdated'; payload: SecurityPolicyConfig }
   | { kind: 'event:thinkingPrefsUpdated'; payload: ThinkingPreferences }
-  | { kind: 'event:sessionsUpdated'; payload: { sessions: SessionSummary[]; activeSessionId: string } }
+  | { kind: 'event:sessionsUpdated'; payload: { sessions: SessionSummary[]; activeSessionId: string; activeSession?: SessionDetail } }
+  | { kind: 'event:modelSwitched'; payload: { sessionId: string; message: ChatMessage } }
   | { kind: 'event:profilesUpdated'; payload: { profiles: ModelProfilePublic[]; activeProfileId: string | null } }
   | { kind: 'event:localeUpdated'; payload: { locale: Locale } }
   | { kind: 'event:openSettings'; payload: undefined }
