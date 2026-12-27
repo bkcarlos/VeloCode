@@ -1,13 +1,14 @@
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
+import { projectMemoryPath } from './projectPath.js';
 import type { MemoryItem, MemoryPromptSummary, MemoryScope, MemoryState } from '../../shared/types.js';
 
 /**
  * REQ-13: Transparent & controllable cross-session memory.
  *
  * Three layers:
- *  1. Project memory (shared via Git): `MEMORY.md`, `.velo/rules/*.md`, plus native discovery of
+ *  1. Machine-local project memory plus shared rules in `.velo/rules/*.md` and
  *     existing `CLAUDE.md` / `AGENTS.md` files (root and nested sub-directories, hierarchical scope).
  *  2. Global personal preferences: a human-readable `preferences.md` in VeloCode's global storage.
  *  3. Cross-session recall: provided by SessionManager search (exposed to the agent as a tool).
@@ -23,14 +24,13 @@ export interface KeyValueStore {
 
 export interface MemoryManagerOptions {
   getRoots: () => string[];
-  /** Directory for global personal preferences (e.g. context.globalStorageUri.fsPath/memory) */
+  /** Local storage for personal preferences and per-project memory on the extension host. */
   userDir: string;
   projectStore: KeyValueStore;
   userStore: KeyValueStore;
 }
 
 const DISABLED_KEY = 'velocode.memory.disabled';
-const PROJECT_MEMORY_FILE = 'MEMORY.md';
 const USER_MEMORY_FILE = 'preferences.md';
 const RULE_FILE_NAMES = new Set(['CLAUDE.md', 'AGENTS.md']);
 const MAX_SCAN_DEPTH = 4;
@@ -121,7 +121,8 @@ function truncate(text: string, max: number): string {
 }
 
 export class MemoryManager {
-  private cache: MemoryItem[] | null = null;
+  private cache?: { root?: string; items: MemoryItem[] };
+  private project?: { root: string; file: string };
 
   constructor(private readonly opts: MemoryManagerOptions) {}
 
@@ -129,8 +130,25 @@ export class MemoryManager {
     return this.opts.getRoots()[0];
   }
 
-  getProjectMemoryPath(): string | undefined {
-    return this.root ? path.join(this.root, PROJECT_MEMORY_FILE) : undefined;
+  async getProjectMemoryPath(): Promise<string | undefined> {
+    const root = this.root;
+    if (!root) return;
+    if (this.project?.root !== root) {
+      this.project = { root, file: await projectMemoryPath(this.opts.userDir, root) };
+    }
+    return this.project.file;
+  }
+
+  async ensureFile(scope: MemoryScope): Promise<string | undefined> {
+    const file = scope === 'project' ? await this.getProjectMemoryPath() : this.getUserMemoryPath();
+    if (!file) return;
+    await fs.mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
+    try {
+      await fs.writeFile(file, scope === 'project' ? PROJECT_HEADER : USER_HEADER, { flag: 'wx', mode: 0o600 });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+    }
+    return file;
   }
 
   getUserMemoryPath(): string {
@@ -148,20 +166,13 @@ export class MemoryManager {
   }
 
   invalidate(): void {
-    this.cache = null;
+    this.cache = undefined;
   }
 
-  /** Discovers project rule files: MEMORY.md, .velo/rules/*.md, nested CLAUDE.md / AGENTS.md. */
-  async discoverProjectFiles(): Promise<string[]> {
-    const root = this.root;
+  /** Discovers shared rule files: .velo/rules/*.md, nested CLAUDE.md / AGENTS.md. */
+  async discoverProjectFiles(root = this.root): Promise<string[]> {
     if (!root) return [];
     const found: string[] = [];
-    const memoryPath = path.join(root, PROJECT_MEMORY_FILE);
-    try {
-      if ((await fs.stat(memoryPath)).isFile()) found.push(memoryPath);
-    } catch {
-      // none
-    }
     for (const dir of [path.join(root, '.velo', 'rules')]) {
       try {
         const entries = await fs.readdir(dir, { withFileTypes: true });
@@ -205,15 +216,35 @@ export class MemoryManager {
     return Array.from(new Set(found));
   }
 
-  async list(force = false): Promise<MemoryItem[]> {
-    if (this.cache && !force) return this.cache.map((i) => ({ ...i }));
-    const items: MemoryItem[] = [];
-    const root = this.root;
-    const projectDisabled = this.disabledSet('project');
-    const userDisabled = this.disabledSet('user');
+  private async entries(scope: MemoryScope, file: string, disabled: Set<string>): Promise<MemoryItem[]> {
+    let content: string;
+    try {
+      content = await fs.readFile(file, 'utf8');
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+      throw error;
+    }
+    const source = path.basename(file);
+    const prefix = scope === 'project' ? `project:${path.basename(path.dirname(file))}/${source}` : `user:${source}`;
+    return parseBullets(content).map((b) => {
+      const id = `${prefix}#${shortHash(b.content)}`;
+      return {
+        id, scope, kind: 'entry', source,
+        title: b.content.split('\n')[0].slice(0, 120),
+        content: b.content, enabled: !disabled.has(id), editable: true, line: b.startLine + 1,
+      };
+    });
+  }
 
-    if (root) {
-      for (const file of await this.discoverProjectFiles()) {
+  async list(force = false): Promise<MemoryItem[]> {
+    const root = this.root;
+    if (this.cache && this.cache.root === root && !force) return this.cache.items.map((i) => ({ ...i }));
+    const items: MemoryItem[] = [];
+    const projectDisabled = this.disabledSet('project');
+    const filePath = await this.getProjectMemoryPath();
+    if (root && filePath) {
+      items.push(...await this.entries('project', filePath, projectDisabled));
+      for (const file of await this.discoverProjectFiles(root)) {
         let content: string;
         try {
           content = await fs.readFile(file, 'utf8');
@@ -223,26 +254,6 @@ export class MemoryManager {
         const rel = path.relative(root, file).replace(/\\/g, '/');
         const relDir = path.posix.dirname(rel);
         const scopeDir = relDir === '.' || relDir === '.claude' ? undefined : relDir;
-        if (path.basename(file) === PROJECT_MEMORY_FILE && !scopeDir) {
-          const bullets = parseBullets(content);
-          if (bullets.length > 0) {
-            for (const b of bullets) {
-              const id = `project:${rel}#${shortHash(b.content)}`;
-              items.push({
-                id,
-                scope: 'project',
-                kind: 'entry',
-                source: rel,
-                title: b.content.split('\n')[0].slice(0, 120),
-                content: b.content,
-                enabled: !projectDisabled.has(id),
-                editable: true,
-                line: b.startLine + 1,
-              });
-            }
-            continue;
-          }
-        }
         if (!content.trim()) continue;
         const id = `project:${rel}`;
         items.push({
@@ -259,27 +270,9 @@ export class MemoryManager {
       }
     }
 
-    try {
-      const userContent = await fs.readFile(this.getUserMemoryPath(), 'utf8');
-      for (const b of parseBullets(userContent)) {
-        const id = `user:${USER_MEMORY_FILE}#${shortHash(b.content)}`;
-        items.push({
-          id,
-          scope: 'user',
-          kind: 'entry',
-          source: USER_MEMORY_FILE,
-          title: b.content.split('\n')[0].slice(0, 120),
-          content: b.content,
-          enabled: !userDisabled.has(id),
-          editable: true,
-          line: b.startLine + 1,
-        });
-      }
-    } catch {
-      // no personal preferences yet
-    }
-
-    this.cache = items;
+    items.push(...await this.entries('user', this.getUserMemoryPath(), this.disabledSet('user')));
+    if (this.root !== root) throw new Error('Workspace changed while loading project memory.');
+    this.cache = { root, items };
     return items.map((i) => ({ ...i }));
   }
 
@@ -287,57 +280,52 @@ export class MemoryManager {
     return {
       items: await this.list(),
       sessionExcluded,
-      projectFile: this.getProjectMemoryPath(),
+      projectFile: await this.getProjectMemoryPath(),
       userFile: this.getUserMemoryPath(),
     };
   }
 
-  private async appendBullet(file: string, header: string, content: string): Promise<void> {
-    await fs.mkdir(path.dirname(file), { recursive: true });
-    let existing = '';
-    try {
-      existing = await fs.readFile(file, 'utf8');
-    } catch {
-      existing = header;
-    }
+  private async appendBullet(file: string, content: string): Promise<void> {
+    const existing = await fs.readFile(file, 'utf8');
     const normalized = content
       .trim()
       .split('\n')
       .map((l, idx) => (idx === 0 ? l.trim() : `  ${l.trim()}`))
       .join('\n');
     const sep = existing.length === 0 || existing.endsWith('\n') ? '' : '\n';
-    await fs.writeFile(file, `${existing}${sep}- ${normalized}\n`, 'utf8');
+    await fs.appendFile(file, `${sep}- ${normalized}\n`, 'utf8');
   }
 
   async add(scope: MemoryScope, content: string): Promise<MemoryItem> {
     const text = content.trim();
     if (!text) throw new Error('Memory content is empty.');
-    const file = scope === 'project' ? this.getProjectMemoryPath() : this.getUserMemoryPath();
+    const file = await this.ensureFile(scope);
     if (!file) throw new Error('No workspace folder is open; project memory is unavailable.');
     const items = await this.list(true);
     const duplicate = items.find((i) => i.scope === scope && i.kind === 'entry' && i.content === text);
     if (duplicate) return duplicate;
-    await this.appendBullet(file, scope === 'project' ? PROJECT_HEADER : USER_HEADER, text);
+    await this.appendBullet(file, text);
     const refreshed = await this.list(true);
     const created = refreshed.find((i) => i.scope === scope && i.kind === 'entry' && i.content === text.split('\n').map((l) => l.trim()).join('\n'));
     if (!created) throw new Error('Failed to save memory entry.');
     return created;
   }
 
-  private fileFor(item: MemoryItem): string | undefined {
+  private async fileFor(item: MemoryItem): Promise<string | undefined> {
     if (item.scope === 'user') return this.getUserMemoryPath();
+    if (item.kind === 'entry') return this.getProjectMemoryPath();
     return this.root ? path.join(this.root, item.source) : undefined;
   }
 
   async resolveSourcePath(id: string): Promise<{ path: string; line?: number } | undefined> {
     const item = (await this.list()).find((i) => i.id === id);
     if (!item) return undefined;
-    const file = this.fileFor(item);
+    const file = await this.fileFor(item);
     return file ? { path: file, line: item.line } : undefined;
   }
 
   private async rewriteBullet(item: MemoryItem, replacement: string | null): Promise<void> {
-    const file = this.fileFor(item);
+    const file = await this.fileFor(item);
     if (!file) throw new Error('Memory source file is unavailable.');
     const content = await fs.readFile(file, 'utf8');
     const bullets = parseBullets(content);
@@ -365,7 +353,8 @@ export class MemoryManager {
       await this.rewriteBullet(item, patch.content);
       const disabled = this.disabledSet(item.scope);
       const wasDisabled = disabled.delete(id);
-      currentId = `${item.scope}:${item.source}#${shortHash(patch.content.trim().split('\n').map((l) => l.trim()).join('\n'))}`;
+      const normalized = patch.content.trim().split('\n').map((l) => l.trim()).join('\n');
+      currentId = `${id.slice(0, id.lastIndexOf('#'))}#${shortHash(normalized)}`;
       if (wasDisabled) disabled.add(currentId);
       await this.saveDisabled(item.scope, disabled);
     }

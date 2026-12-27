@@ -73,6 +73,14 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     projectStore: context.workspaceState,
     userStore: context.globalState,
   });
+  const initializeProjectMemory = async () => {
+    try {
+      await memoryManager.ensureFile('project');
+    } catch (error) {
+      logger.warn(`Could not initialize project memory: ${String(error)}`);
+    }
+  };
+  await initializeProjectMemory();
   const mcpManager = new McpManager(
     new McpConfigStore(vscode.Uri.joinPath(context.globalStorageUri, 'mcp.json').fsPath, () =>
       ideContextService.getWorkspaceRoot(),
@@ -194,6 +202,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     vscode.workspace.onDidChangeWorkspaceFolders(() => {
       sessionManager.setWorkspaceRoot(ideContextService.getWorkspaceRoot());
       memoryManager.invalidate();
+      void initializeProjectMemory().then(() => agentRunner.emitMemoryState());
       void mcpManager.reload();
       if (backgroundManager.runningCount() > 0) {
         backgroundManager.killAll();

@@ -52,3 +52,11 @@ pnpm test
 - 未安装 gcloud 时，仍可选择「改用桌面客户端 JSON 登录」，按照 [Gemini API OAuth 指南](https://ai.google.dev/gemini-api/docs/oauth) 创建桌面客户端。该模式使用 JSON 中的项目 ID。
 
 登录期间需让浏览器能访问扩展主机的本地回调端口。可在 VS Code 进度通知中取消登录。退出登录会清除该配置在本地保存的 OAuth 凭证，保留模型选择。如需撤销授权，请在对应服务的账号设置中操作。
+
+### 项目记忆
+
+新建会话时，VeloCode 会加载本机当前项目的记忆。在设置的「记忆」页点击 `MEMORY.md` 可直接编辑，或在聊天中说「记住：测试用 pnpm test」。只有明确选择「所有项目」的偏好才会保存到本机的 `preferences.md`。
+
+- 每个项目在 VS Code 扩展的本地存储中有独立的 `memory/projects/<项目名>-<路径摘要>/MEMORY.md`，不随 Git 提交。使用远程开发时，文件保存在运行扩展的机器上。
+- 同一 Git 仓库的子目录和关联 worktree 共用记忆。不同克隆、不同机器各自独立。非 Git 项目按文件夹区分，多根工作区以第一个文件夹为准。
+- 团队规则仍从 `AGENTS.md`、`CLAUDE.md` 和 `.velo/rules/*.md` 加载。仓库根目录的旧 `MEMORY.md` 保留原样，升级后不会自动加载。需要保留的条目可以复制到「记忆」页打开的本机文件中。

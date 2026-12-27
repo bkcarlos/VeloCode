@@ -1072,12 +1072,12 @@ export function createCodingTools(
       name: 'Remember',
       label: 'Save Memory',
       description:
-        'Persist a durable rule or preference across future sessions. Use when the user explicitly asks you to remember something (e.g. "remember: ...", "记住：...") or when you discover a stable project convention worth keeping. scope="project" saves to the repo MEMORY.md (shared with the team); scope="user" saves a personal preference across all workspaces. Keep each entry to one concise, actionable sentence.',
+        'Persist a durable rule or preference across future sessions. Use when the user explicitly asks you to remember something (e.g. "remember: ...", "记住：...") or when you discover a stable project convention worth keeping. Use scope="project" by default to save locally for this project on this machine. Use scope="user" only when the user asks for a preference across projects. Keep each entry to one concise, actionable sentence.',
       parameters: Type.Object({
         content: Type.String({ description: 'One concise, self-contained rule or preference.' }),
         scope: Type.Optional(
           Type.Union([Type.Literal('project'), Type.Literal('user')], {
-            description: 'project (default): repo convention; user: personal preference.',
+            description: 'project (default): local to this project. user: all projects on this machine.',
           }),
         ),
       }),

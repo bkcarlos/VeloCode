@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -77,12 +78,91 @@ describe('REQ-13 MemoryManager', () => {
     expect(items.find((i) => i.source === 'CLAUDE.md')?.title).toBe('Team Rules');
   });
 
+  it('isolates same-named projects and machines and invalidates cached entries when switching roots', async () => {
+    const { root, userDir } = await makeWorkspace();
+    const a = path.join(root, 'a', 'demo');
+    const b = path.join(root, 'b', 'demo');
+    await Promise.all([a, b].map(dir => fs.mkdir(dir, { recursive: true })));
+    let current: string | undefined = a;
+    const create = (dir: string) => new MemoryManager({
+      getRoots: () => current ? [current] : [], userDir: dir,
+      projectStore: new MemStore(), userStore: new MemStore(),
+    });
+    const mgr = create(userDir);
+    const first = await mgr.ensureFile('project');
+    expect(first).toMatch(/projects[/\\]demo-[a-f0-9]+[/\\]MEMORY.md$/);
+    expect((await mgr.list())).toHaveLength(0);
+    const note = await mgr.add('project', 'Local rule');
+    await mgr.add('user', 'Global preference');
+    await mgr.update(note.id, { enabled: false });
+    current = b;
+    expect((await mgr.list()).map(i => i.content)).toEqual(['Global preference']);
+    expect(await mgr.ensureFile('project')).not.toBe(first);
+    const other = await mgr.add('project', 'Local rule');
+    expect(other.id).not.toBe(note.id);
+    expect(other.enabled).toBe(true);
+    await mgr.remove(note.id);
+    expect((await mgr.list()).some(i => i.id === other.id)).toBe(true);
+    current = a;
+    const reopened = create(userDir);
+    expect(await reopened.ensureFile('project')).toBe(first);
+    expect((await reopened.buildPromptBlock()).block).toContain('Local rule');
+    const secondMachine = create(path.join(userDir, 'other-machine'));
+    expect(await secondMachine.ensureFile('project')).not.toBe(first);
+    expect(await secondMachine.list()).toEqual([]);
+    current = undefined;
+    expect(await mgr.ensureFile('project')).toBeUndefined();
+    await expect(mgr.add('project', 'No project')).rejects.toThrow('No workspace');
+    expect((await mgr.list()).map(i => i.content)).toEqual(['Global preference']);
+  });
+
+  it('shares local entries across Git subdirectories and linked worktrees, but not separate clones', async () => {
+    const { root, userDir, mgr } = await makeWorkspace();
+    const git = (...args: string[]) => execFileSync('git', args, { cwd: root, stdio: 'pipe' });
+    git('init');
+    git('-c', 'user.name=Test', '-c', 'user.email=test@example.org', 'commit', '--allow-empty', '-m', 'init');
+    const worktree = path.join(userDir, 'checkout');
+    const clone = path.join(userDir, 'clone');
+    git('worktree', 'add', '--detach', worktree);
+    git('clone', root, clone);
+    const file = await mgr.ensureFile('project');
+    const rule = await mgr.add('project', 'Run tests');
+    const managerFor = (dir: string) => new MemoryManager({
+      getRoots: () => [dir], userDir, projectStore: new MemStore(), userStore: new MemStore(),
+    });
+    expect(await managerFor(path.join(root, 'packages/api')).getProjectMemoryPath()).toBe(file);
+    expect(await managerFor(worktree).getProjectMemoryPath()).toBe(file);
+    expect(await managerFor(worktree).resolveSourcePath(rule.id)).toMatchObject({ path: file });
+    expect(await managerFor(clone).getProjectMemoryPath()).not.toBe(file);
+    const fake = path.join(userDir, 'unrelated');
+    await fs.mkdir(fake);
+    await fs.copyFile(path.join(worktree, '.git'), path.join(fake, '.git'));
+    expect(await managerFor(fake).getProjectMemoryPath()).not.toBe(file);
+  });
+
+  it('leaves repository MEMORY.md untouched and out of local prompts', async () => {
+    const { root, mgr } = await makeWorkspace();
+    const legacy = path.join(root, 'MEMORY.md');
+    await fs.writeFile(legacy, '- Team note');
+    const file = await mgr.ensureFile('project');
+    await mgr.add('project', 'Private note');
+    const { block } = await mgr.buildPromptBlock();
+    expect(block).not.toContain('Team note');
+    expect(block).toContain('Private note');
+    expect(await fs.readFile(legacy, 'utf8')).toBe('- Team note');
+    expect(await fs.readFile(file!, 'utf8')).toContain('Private note');
+  });
+
   it('adds, edits, disables and removes entries; prompt block reflects state immediately', async () => {
     const { root, mgr } = await makeWorkspace();
     const proj = await mgr.add('project', 'Run vitest before committing');
     const user = await mgr.add('user', 'Reply in Chinese');
     expect(proj.kind).toBe('entry');
-    expect(await fs.readFile(path.join(root, 'MEMORY.md'), 'utf8')).toContain('- Run vitest before committing');
+    await expect(fs.access(path.join(root, 'MEMORY.md'))).rejects.toMatchObject({ code: 'ENOENT' });
+    const file = (await mgr.getState()).projectFile!;
+    expect(await mgr.resolveSourcePath(proj.id)).toEqual({ path: file, line: 5 });
+    expect(await mgr.resolveSourcePath('project:CLAUDE.md')).toEqual({ path: path.join(root, 'CLAUDE.md') });
+    expect(await fs.readFile((await mgr.getProjectMemoryPath())!, 'utf8')).toContain('- Run vitest before committing');
 
     let { block, summary } = await mgr.buildPromptBlock();
     expect(summary).toMatchObject({ projectCount: 4, userCount: 1 });
@@ -107,7 +187,7 @@ describe('REQ-13 MemoryManager', () => {
     expect(block).toContain('Run pnpm test before committing');
 
     await mgr.remove(edited!.id);
-    expect(await fs.readFile(path.join(root, 'MEMORY.md'), 'utf8')).not.toContain('pnpm test');
+    expect(await fs.readFile((await mgr.getProjectMemoryPath())!, 'utf8')).not.toContain('pnpm test');
     await expect(mgr.remove((await mgr.list()).find((i) => i.source === 'CLAUDE.md')!.id)).rejects.toThrow();
   });
 });
@@ -223,7 +303,7 @@ describe('REQ-13 AgentRunner memory integration', () => {
     const saved = events.find((e) => e.kind === 'event:memorySaved');
     expect(saved).toBeDefined();
     expect(events.some((e) => e.kind === 'event:memoryUpdated')).toBe(true);
-    expect(await fs.readFile(path.join(root, 'MEMORY.md'), 'utf8')).toContain('- Use 2-space indentation');
+    expect(await fs.readFile((await mgr.getProjectMemoryPath())!, 'utf8')).toContain('- Use 2-space indentation');
     const assistantMsg = session.messages.find((m) => m.role === 'assistant');
     expect(assistantMsg?.memoryNotices?.[0]).toMatchObject({ toolUseId: 'r1', scope: 'project', content: 'Use 2-space indentation' });
   });

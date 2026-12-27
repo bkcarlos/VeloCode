@@ -605,7 +605,7 @@ export interface MemoryItem {
   scope: MemoryScope;
   /** `entry`: single bullet (editable); `rule-file`: whole file such as CLAUDE.md / AGENTS.md */
   kind: 'entry' | 'rule-file';
-  /** Source file (workspace-relative for project items, `preferences.md` for user items) */
+  /** Display name for local memory files or workspace-relative path for shared rules */
   source: string;
   title: string;
   content: string;

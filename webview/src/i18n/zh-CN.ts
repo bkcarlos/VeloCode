@@ -389,10 +389,10 @@ export const zhCN: Record<MessageKey, string> = {
   'composer.slashMemoryDesc': '管理跨会话记忆（项目规范与个人偏好）',
 
   // Memory (REQ-13)
-  'memory.loadedSummary': '已加载：项目规范 {project} 条 · 个人偏好 {user} 条',
+  'memory.loadedSummary': '已加载：项目记忆与规则 {project} 条 · 个人偏好 {user} 条',
   'memory.bannerTitle': '已自动加载到本会话的记忆（点击查看明细）',
   'memory.sessionToggleHint': '取消勾选仅在当前会话中临时忽略该条记忆。',
-  'memory.projectRules': '项目规范',
+  'memory.projectRules': '项目记忆与规则',
   'memory.personalPrefs': '个人偏好',
   'memory.manage': '管理记忆 (/memory)',
   'memory.openSource': '打开来源文件',
@@ -403,12 +403,12 @@ export const zhCN: Record<MessageKey, string> = {
   'memory.edit': '编辑',
   'memory.undo': '撤销',
   'memory.panelIntro':
-    '记忆会自动加载到每个新会话。项目规范保存在仓库中（MEMORY.md、.velo/rules/*.md、CLAUDE.md、AGENTS.md）并随 Git 共享；个人偏好跨所有工作区生效。',
+    '项目记忆仅保存在本机，个人偏好适用于本机所有项目。仓库中的团队规则仍会自动加载。',
   'memory.addTitle': '新增记忆',
   'memory.addPlaceholder': '例如：使用 pnpm 而不是 npm；测试使用 vitest 编写',
   'memory.addBtn': '添加',
-  'memory.scopeProject': '项目',
-  'memory.scopeUser': '个人',
+  'memory.scopeProject': '当前项目',
+  'memory.scopeUser': '所有项目',
   'memory.searchPlaceholder': '搜索记忆…',
   'memory.filterAll': '全部',
   'memory.empty': '暂无内容。',

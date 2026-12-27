@@ -114,7 +114,10 @@ export class VeloCodeViewProvider implements vscode.WebviewViewProvider, vscode.
         void this.agentRunner.emitMemoryState();
       }, 200);
     };
-    for (const glob of ['**/{MEMORY.md,CLAUDE.md,AGENTS.md}', '**/.velo/rules/*.md']) {
+    const localDir = path.dirname(this.memoryManager.getUserMemoryPath());
+    const localFiles = new vscode.RelativePattern(localDir, '{preferences.md,projects/*/MEMORY.md}');
+    this.disposables.push({ dispose: () => { if (timer) clearTimeout(timer); } });
+    for (const glob of [localFiles, '**/{CLAUDE.md,AGENTS.md}', '**/.velo/rules/*.md']) {
       const w = vscode.workspace.createFileSystemWatcher(glob);
       this.disposables.push(w, w.onDidChange(refresh), w.onDidCreate(refresh), w.onDidDelete(refresh));
     }
@@ -724,20 +727,8 @@ export class VeloCodeViewProvider implements vscode.WebviewViewProvider, vscode.
         if (p.id) {
           target = await mm.resolveSourcePath(p.id);
         } else {
-          const file = p.scope === 'user' ? mm.getUserMemoryPath() : mm.getProjectMemoryPath();
-          if (file) {
-            try {
-              await fs.access(file);
-            } catch {
-              await fs.mkdir(path.dirname(file), { recursive: true });
-              await fs.writeFile(
-                file,
-                p.scope === 'user' ? '# Personal Preferences\n\n' : '# Project Memory\n\n',
-                'utf8',
-              );
-            }
-            target = { path: file };
-          }
+          const file = await mm.ensureFile(p.scope ?? 'project');
+          if (file) target = { path: file };
         }
         if (!target) return { opened: false } as RpcMethodMap[M]['result'];
         const line = Math.max(0, (target.line ?? 1) - 1);

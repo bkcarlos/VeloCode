@@ -131,10 +131,10 @@ async function openSource(item?: MemoryItem, scope?: MemoryScope): Promise<void>
       />
       <div class="flex items-center justify-between">
         <div class="flex gap-2 text-[10.5px]">
-          <button type="button" class="cursor-pointer hover:underline" :style="{ color: 'var(--vc-link)' }" @click="openSource(undefined, 'project')">
+          <button v-if="state.projectFile" type="button" :title="state.projectFile" class="cursor-pointer hover:underline" :style="{ color: 'var(--vc-link)' }" @click="openSource(undefined, 'project')">
             MEMORY.md
           </button>
-          <button type="button" class="cursor-pointer hover:underline" :style="{ color: 'var(--vc-link)' }" @click="openSource(undefined, 'user')">
+          <button type="button" :title="state.userFile" class="cursor-pointer hover:underline" :style="{ color: 'var(--vc-link)' }" @click="openSource(undefined, 'user')">
             preferences.md
           </button>
         </div>

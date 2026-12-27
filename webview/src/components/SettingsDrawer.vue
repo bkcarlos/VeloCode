@@ -4,7 +4,6 @@ import {
   Brain,
   Check,
   Gauge,
-  Globe,
   KeyRound,
   Loader2,
   Plug,
@@ -513,12 +512,14 @@ onUnmounted(() => {
           :style="{ borderColor: 'var(--vc-border)', backgroundColor: 'var(--vc-bg-elevated)' }"
           :title="t('settings.languageLabel')"
         >
-          <Globe class="w-3 h-3 mx-1 opacity-60 shrink-0" />
           <button
             v-for="opt in LOCALE_OPTIONS"
             :key="opt.value"
             type="button"
-            class="px-1.5 py-0.5 rounded cursor-pointer transition-colors"
+            :title="opt.label"
+            :aria-label="opt.label"
+            :aria-pressed="locale === opt.value"
+            class="min-w-7 px-1.5 py-0.5 rounded cursor-pointer transition-colors"
             :style="
               locale === opt.value
                 ? { backgroundColor: 'var(--vc-brand)', color: '#ffffff' }
@@ -526,7 +527,7 @@ onUnmounted(() => {
             "
             @click="emit('localeChange', opt.value)"
           >
-            {{ opt.label }}
+            {{ opt.value === 'en' ? 'EN' : '简' }}
           </button>
         </div>
         <button
