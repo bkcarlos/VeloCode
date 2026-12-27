@@ -247,7 +247,7 @@ describe('REQ-03 Queue & Steering end-to-end', () => {
     expect(userMsgs).toEqual(['initial task', 'follow-up 3', 'follow-up 2 (edited)']);
   });
 
-  it('AC2: steering is injected at the next tool boundary, visible in the timeline, and keeps prior context', async () => {
+  it.each([false, true])('AC2: steering is injected once at the next tool boundary and keeps context (from queue: %s)', async (fromQueue) => {
     const cwd = await makeWorkspace();
     const contexts: Context[] = [];
     let call = 0;
@@ -283,8 +283,17 @@ describe('REQ-03 Queue & Steering end-to-end', () => {
     await waitUntil(() =>
       events.some((e) => e.kind === 'event:toolUpdate' && e.payload.toolCall.status === 'completed'),
     );
-    const res = await runner.steer('Use TypeScript for any examples');
-    expect(res.mode).toBe('steered');
+    const guidance = 'Use TypeScript for any examples';
+    if (fromQueue) {
+      const { queueItemId } = await runner.submitMessage('draft');
+      runner.updateQueuedMessage(queueItemId!, guidance);
+      runner.steerQueuedMessage(queueItemId!);
+      runner.steerQueuedMessage(queueItemId!);
+      expect(runner.getQueueState().items).toHaveLength(0);
+      expect(runner.getQueueState().pendingSteers[0]).not.toHaveProperty('source');
+    } else {
+      expect((await runner.steer(guidance)).mode).toBe('steered');
+    }
     expect(runner.getQueueState().pendingSteers).toHaveLength(1);
     releaseTool();
 
@@ -389,7 +398,7 @@ describe('REQ-03 Queue & Steering end-to-end', () => {
     expect(state.items[0].text).toBe('next task');
   });
 
-  it('recovers steering messages that were never injected back into the queue', async () => {
+  it.each([false, true])('recovers uninjected steering messages (from queue: %s)', async (fromQueue) => {
     const cwd = await makeWorkspace();
     let release!: () => void;
     const gate = new Promise<void>((r) => (release = r));
@@ -408,14 +417,18 @@ describe('REQ-03 Queue & Steering end-to-end', () => {
     await runner.submitMessage('first');
     // Steer while the (soon failing) LLM request is in flight, so it never reaches a tool boundary
     await waitUntil(() => entered);
-    await runner.steer('please also add tests');
+    const text = 'please also add tests';
+    const original = fromQueue ? await runner.submitMessage(text) : undefined;
+    if (original) runner.steerQueuedMessage(original.queueItemId!);
+    else await runner.steer(text);
     release();
     await waitUntil(() => doneCount(events) === 1 && !runner.isRunning());
     await new Promise((r) => setTimeout(r, 30));
 
     const state = runner.getQueueState();
     expect(state.pendingSteers).toHaveLength(0);
-    expect(state.items.map((i) => i.text)).toEqual(['please also add tests']);
+    expect(state.items.map((i) => i.text)).toEqual([text]);
+    if (original) expect(state.items[0].id).toBe(original.queueItemId);
     expect(state.paused).toBe(true);
   });
 });

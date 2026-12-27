@@ -9,7 +9,6 @@ import {
   Pencil,
   Play,
   Trash2,
-  X,
 } from 'lucide-vue-next';
 import type { MessageQueueState, QueuedMessage } from '@shared/types';
 import { useI18n } from '../i18n';
@@ -22,6 +21,7 @@ const props = defineProps<{
 }>();
 
 const emit = defineEmits<{
+  steer: [id: string];
   update: [id: string, text: string];
   remove: [item: QueuedMessage];
   reorder: [orderedIds: string[]];
@@ -288,7 +288,7 @@ function onItemKeydown(e: KeyboardEvent, id: string): void {
           class="whitespace-pre-wrap break-words line-clamp-3 leading-snug py-0.5 cursor-text"
           :style="{ color: 'var(--vc-fg)' }"
           :title="t('queue.editTitle')"
-          @dblclick="startEdit(item)"
+          @click="startEdit(item)"
         >
           {{ item.text }}
         </div>
@@ -312,11 +312,24 @@ function onItemKeydown(e: KeyboardEvent, id: string): void {
       </div>
       <div
         v-if="editingId !== item.id"
-        class="flex items-center gap-0.5 shrink-0 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"
+        class="flex items-center gap-0.5 shrink-0"
+        :style="{ color: 'var(--vc-fg-muted)' }"
       >
+        <button
+          v-if="isRunning"
+          type="button"
+          class="inline-flex items-center gap-1 px-1 py-0.5 rounded vc-hover cursor-pointer"
+          :style="{ color: 'var(--vc-brand)' }"
+          data-testid="queue-item-steer"
+          @click="emit('steer', item.id)"
+        >
+          <Navigation class="w-3 h-3" />{{ t('composer.steerLabel') }}
+        </button>
         <button
           type="button"
           class="p-1 rounded vc-hover cursor-pointer"
+          data-testid="queue-item-edit"
+          :aria-label="t('queue.editTitle')"
           :title="t('queue.editTitle')"
           @click="startEdit(item)"
         >
@@ -325,11 +338,12 @@ function onItemKeydown(e: KeyboardEvent, id: string): void {
         <button
           type="button"
           class="p-1 rounded vc-hover cursor-pointer"
+          :aria-label="t('queue.removeTitle')"
           :title="t('queue.removeTitle')"
           data-testid="queue-item-remove"
           @click="emit('remove', item)"
         >
-          <X class="w-3 h-3" />
+          <Trash2 class="w-3 h-3" />
         </button>
       </div>
     </div>

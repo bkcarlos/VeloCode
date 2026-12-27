@@ -335,7 +335,7 @@ export class AgentRunner {
   /** REQ-03: follow-up queue state machine (drained when the active turn settles) */
   private readonly queue: MessageQueue;
   /** REQ-03: steering AgentMessages submitted to the active agent, awaiting consumption */
-  private readonly steerByMessage = new Map<AgentMessage, PendingSteer>();
+  private readonly steerByMessage = new Map<AgentMessage, PendingSteer & { source?: QueuedEntry }>();
   /** REQ-03: steering messages submitted before the Pi Agent instance was created */
   private readonly unsubmittedSteers: AgentMessage[] = [];
   /** REQ-13: cross-session memory (optional; injected by the extension host) */
@@ -463,6 +463,23 @@ export class AgentRunner {
       const res = await this.sendMessage(text, attachedContext);
       return { mode: 'started', turnId: res.turnId };
     }
+    return { mode: 'steered', steerId: this.submitSteer(text) };
+  }
+
+  steerQueuedMessage(id: string): MessageQueueState {
+    const entry = this.queue.find(id);
+    if (!entry || !this.running || this.abortedByUser) return this.queue.getState();
+    if (entry.images?.length) {
+      const model = this.activeAgent?.state.model;
+      if (!model || !inferSupportsVision(model.id) || entry.images.some(img => Math.floor(img.data.length * 3 / 4) > MAX_IMAGE_BYTES)) {
+        throw new Error('Cannot steer with these images on the current model. The message remains queued.');
+      }
+    }
+    this.submitSteer(entry.text, entry);
+    return this.queue.getState();
+  }
+
+  private submitSteer(text: string, source?: QueuedEntry): string {
     const pending: PendingSteer = {
       id: `steer_${crypto.randomUUID().slice(0, 10)}`,
       text,
@@ -470,18 +487,21 @@ export class AgentRunner {
     };
     const agentMessage = {
       role: 'user',
-      content: [{ type: 'text', text: formatSteeringPrompt(text) }],
+      content: [
+        { type: 'text', text: formatSteeringPrompt((source?.contextPrefix ?? '') + text) },
+        ...(source?.images ?? []).map(({ data, mimeType }) => ({ type: 'image' as const, data, mimeType })),
+      ],
       timestamp: Date.now(),
     } as AgentMessage;
-    this.steerByMessage.set(agentMessage, pending);
-    this.queue.addPendingSteer(pending);
     if (this.activeAgent) {
       this.activeAgent.steer(agentMessage);
     } else {
       this.unsubmittedSteers.push(agentMessage);
     }
+    this.steerByMessage.set(agentMessage, { ...pending, source });
+    this.queue.addPendingSteer(pending, source);
     this.logger.info(`[steer] Submitted real-time steering ${pending.id}`);
-    return { mode: 'steered', steerId: pending.id };
+    return pending.id;
   }
 
   updateQueuedMessage(id: string, text: string): MessageQueueState {
@@ -546,7 +566,7 @@ export class AgentRunner {
       this.queue.removePendingSteer(steer.id);
     }
     this.queue.prepend(
-      leftovers.map((s) => ({
+      leftovers.map((s) => s.source ?? ({
         id: s.id.replace(/^steer_/, 'q_'),
         text: s.text,
         createdAt: s.createdAt,
@@ -1638,6 +1658,7 @@ export class AgentRunner {
                 if (accumulatedText.length > 0) {
                   needsTextBreak = true;
                 }
+                userRequest += `\n\nUser steering: ${steer.text}`;
                 this.queue.removePendingSteer(steer.id);
                 this.emitEvent({
                   kind: 'event:steerInjected',

@@ -50,6 +50,7 @@ export interface RpcMethodMap {
     /** `steered`: injected into the running turn; `started`: no turn was running so a new turn started. */
     result: { mode: 'steered' | 'started'; steerId?: string; turnId?: string };
   };
+  'queue:steer': { params: { id: string }; result: MessageQueueState };
   'queue:update': {
     params: { id: string; text: string };
     result: MessageQueueState;

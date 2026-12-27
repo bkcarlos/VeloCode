@@ -4,6 +4,7 @@ import {
   ChevronDown,
   ChevronRight,
   ExternalLink,
+  HardDriveDownload,
   MonitorUp,
   ShieldAlert,
 } from 'lucide-vue-next';
@@ -273,6 +274,8 @@ function onDecision(decision: ApprovalDecision): void {
           {{ toolVerb }}
         </span>
 
+        <HardDriveDownload v-if="isBackgroundResult && primaryTarget" class="size-3.5 shrink-0"
+          :style="{ color: 'var(--vc-brand)' }" aria-hidden="true" />
         <span
           v-if="primaryTarget"
           class="font-mono text-[11.5px] truncate"

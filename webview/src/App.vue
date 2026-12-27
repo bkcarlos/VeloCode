@@ -992,15 +992,6 @@ async function handleSend(
   }
 }
 
-async function handleSteer(text: string, context: AttachedContext): Promise<void> {
-  errorBanner.value = null;
-  try {
-    await rpc('chat:steer', { text, context });
-  } catch (err) {
-    showError(err instanceof Error ? err.message : String(err));
-  }
-}
-
 async function runQueueRpc<T>(fn: () => Promise<T>): Promise<T | undefined> {
   try {
     return await fn();
@@ -1008,6 +999,15 @@ async function runQueueRpc<T>(fn: () => Promise<T>): Promise<T | undefined> {
     showError(err instanceof Error ? err.message : String(err));
     return undefined;
   }
+}
+
+async function handleSteer(text: string, context: AttachedContext): Promise<void> {
+  errorBanner.value = null;
+  await runQueueRpc(() => rpc('chat:steer', { text, context }));
+}
+
+async function handleQueueSteer(id: string): Promise<void> {
+  await runQueueRpc(() => rpc('queue:steer', { id }));
 }
 
 async function handleQueueUpdate(id: string, text: string): Promise<void> {
@@ -1019,10 +1019,6 @@ async function handleQueueRemove(item: QueuedMessage): Promise<void> {
   const res = await runQueueRpc(() => rpc('queue:remove', { id: item.id }));
   if (!res) return;
   messageQueue.value = res.state;
-  // Cancelled queue items are back-filled into the input box so nothing typed is lost
-  if (res.removed) {
-    composerRef.value?.setDraft(res.removed.text);
-  }
 }
 
 async function handleQueueReorder(orderedIds: string[]): Promise<void> {
@@ -1835,6 +1831,7 @@ async function handleSlashCommand(cmd: string, arg?: string): Promise<void> {
     <MessageQueuePanel
       :queue="messageQueue"
       :is-running="isRunning"
+      @steer="handleQueueSteer"
       @update="handleQueueUpdate"
       @remove="handleQueueRemove"
       @reorder="handleQueueReorder"

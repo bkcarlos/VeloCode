@@ -99,9 +99,13 @@ export class MessageQueue {
     this.emit();
   }
 
+  find(id: string): QueuedEntry | undefined {
+    return this.items.find((i) => i.id === id);
+  }
+
   update(id: string, text: string): boolean {
     const trimmed = text.trim();
-    const target = this.items.find((i) => i.id === id);
+    const target = this.find(id);
     if (!target || !trimmed) {
       return false;
     }
@@ -181,7 +185,12 @@ export class MessageQueue {
     }
   }
 
-  addPendingSteer(steer: PendingSteer): void {
+  addPendingSteer(steer: PendingSteer, source?: QueuedEntry): void {
+    // Publish the transfer as one state change, without an empty intermediate queue.
+    if (source) {
+      this.items = this.items.filter(item => item !== source);
+      if (!this.items.length) this.clearPauseState();
+    }
     this.steers.push(steer);
     this.emit();
   }

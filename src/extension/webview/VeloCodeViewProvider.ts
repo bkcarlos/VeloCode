@@ -318,6 +318,10 @@ export class VeloCodeViewProvider implements vscode.WebviewViewProvider, vscode.
         return result as RpcMethodMap[M]['result'];
       }
 
+      case 'queue:steer': {
+        const { id } = params as RpcMethodMap['queue:steer']['params'];
+        return this.agentRunner.steerQueuedMessage(id) as RpcMethodMap[M]['result'];
+      }
       case 'queue:update': {
         const p = params as RpcMethodMap['queue:update']['params'];
         return this.agentRunner.updateQueuedMessage(p.id, p.text) as RpcMethodMap[M]['result'];

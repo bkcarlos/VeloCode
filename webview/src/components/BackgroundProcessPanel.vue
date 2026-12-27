@@ -2,6 +2,7 @@
 import { computed, onUnmounted, ref, watch } from 'vue';
 import {
   ExternalLink,
+  HardDriveDownload,
   RotateCw,
   ScrollText,
   Send,
@@ -166,6 +167,7 @@ function openPort(port: number): void {
             :class="{ 'vc-dot-running': p.status === 'running' }"
             :style="{ backgroundColor: statusColor(p) }"
           />
+          <HardDriveDownload class="size-3.5 shrink-0" :style="{ color: 'var(--vc-brand)' }" aria-hidden="true" />
           <span class="font-mono text-[11px] truncate flex-1" :title="`${p.command}\n${p.cwd}`" :style="{ color: 'var(--vc-fg)' }">
             {{ p.command }}
           </span>

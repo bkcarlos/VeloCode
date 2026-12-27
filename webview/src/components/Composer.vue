@@ -8,12 +8,11 @@ import {
   Check,
   ChevronUp,
   ListChecks,
+  ListPlus,
   Code2,
   Eye,
   FileText,
   ImagePlus,
-  ListPlus,
-  Navigation,
   Play,
   Hand,
   ShieldCheck,
@@ -361,10 +360,11 @@ function removeExtraFile(file: string): void {
 
 function submit(mode: 'send' | 'steer' = 'send'): void {
   const text = draft.value.trim();
+  if (mode === 'steer' && !text) return;
   if (!text && images.value.length === 0) return;
 
-  // Direct slash command execution on Enter (supports optional arguments like `/compact focus on auth`)
-  if (text.startsWith('/')) {
+  // A draft explicitly added to the queue should not execute a command immediately.
+  if (!props.isRunning && text.startsWith('/')) {
     const match = text.match(/^\/([a-zA-Z]+)(?:\s+([\s\S]+))?$/);
     if (match) {
       const cmdName = match[1].toLowerCase();
@@ -397,7 +397,7 @@ function submit(mode: 'send' | 'steer' = 'send'): void {
     includeDiagnostics: includeDiagnostics.value && props.ideContext.diagnostics.length > 0,
     extraFiles: extraFiles.value.length > 0 ? [...extraFiles.value] : undefined,
   };
-  if (mode === 'steer' && props.isRunning) {
+  if (mode === 'steer') {
     emit('steer', text, ctx);
   } else {
     emit('send', text, ctx, images.value.length > 0 ? [...images.value] : undefined);
@@ -468,9 +468,8 @@ function onKeydown(e: KeyboardEvent): void {
     }
   }
 
-  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+  if (e.key === 'Enter' && !e.shiftKey) {
     e.preventDefault();
-    // While running: Enter queues a follow-up, Cmd/Ctrl+Enter steers the running turn in real time
     submit(props.isRunning && (e.metaKey || e.ctrlKey) ? 'steer' : 'send');
   }
 }
@@ -637,13 +636,17 @@ function onKeydown(e: KeyboardEvent): void {
         </button>
       </div>
 
-      <div class="composer-controls flex items-center gap-0.5 px-1.5 pb-1.5" :class="{ running: isRunning }">
+      <div class="composer-controls flex items-center gap-0.5 px-1.5 pb-1.5">
         <button type="button" class="control vc-hover" :title="t('composer.addContext')"
           :aria-expanded="menu === 'attach'" @click="toggleMenu('attach')">
           <Plus class="size-[17px]" />
         </button>
         <input ref="fileInputRef" type="file" class="hidden" accept="image/png,image/jpeg,image/webp,image/gif" multiple @change="onFilePicked" />
         <div v-if="menu === 'attach'" class="composer-popup attachment-menu p-1">
+          <button v-if="isRunning" type="button" class="vc-hover disabled:opacity-50" data-testid="queue-draft"
+            :disabled="!hasActiveProfile || (!draft.trim() && !images.length)" @click="submit()">
+            <ListPlus />{{ t('composer.addToQueue') }}
+          </button>
           <button class="vc-hover" data-testid="composer-attach-image" @click="menu = null; fileInputRef?.click()">
             <ImagePlus />{{ t('composer.attachImage') }}
           </button>
@@ -737,54 +740,29 @@ function onKeydown(e: KeyboardEvent): void {
               <Check v-if="canonicalMode === opt.value" class="size-4 mt-0.5" />
             </button>
           </div>
-          <!-- Running: Steer (Cmd/Ctrl+Enter) + Queue (Enter) + Stop -->
-          <template v-if="isRunning">
-            <button
-              type="button"
-              class="h-7 px-1.5 rounded-lg flex items-center gap-1 cursor-pointer shrink-0 border text-[11px] transition-opacity disabled:opacity-35"
-              :style="{ borderColor: 'var(--vc-brand-border)', color: 'var(--vc-brand)' }"
-              :disabled="!draft.trim() || draft.trim().startsWith('/') || !hasActiveProfile"
-              :title="t('composer.steerTitle')"
-              data-testid="composer-steer"
-              @click="submit('steer')"
-            >
-              <Navigation class="w-3 h-3" />
-              <span>{{ t('composer.steerLabel') }}</span>
-            </button>
-            <button
-              type="button"
-              class="w-7 h-7 rounded-lg flex items-center justify-center cursor-pointer shrink-0 transition-opacity disabled:opacity-35"
-              :style="{ backgroundColor: 'var(--vc-brand)', color: '#ffffff' }"
-              :disabled="(!draft.trim() && images.length === 0) || (!draft.trim().startsWith('/') && !hasActiveProfile)"
-              :title="t('composer.queueTitle')"
-              data-testid="composer-queue"
-              @click="submit('send')"
-            >
-              <ListPlus class="w-4 h-4" />
-            </button>
-            <button
-              type="button"
-              class="w-7 h-7 rounded-lg flex items-center justify-center cursor-pointer shrink-0 transition-opacity hover:opacity-90"
-              :style="{ backgroundColor: 'var(--vc-danger)', color: '#ffffff' }"
-              :title="t('composer.stopTitle')"
-              @click="emit('abort')"
-            >
-              <Square class="w-3 h-3 fill-current" />
-            </button>
-          </template>
+          <button
+            v-if="isRunning"
+            type="button"
+            class="send-button size-7 rounded-lg flex items-center justify-center shrink-0 hover:opacity-90"
+            :style="{ backgroundColor: 'var(--vc-danger)' }"
+            :title="t('composer.stopTitle')"
+            @click="emit('abort')"
+          >
+            <Square class="w-3 h-3 fill-current" />
+          </button>
           <button
             v-else
             type="button"
             class="send-button size-7 rounded-lg flex items-center justify-center shrink-0"
             :disabled="(!draft.trim() && images.length === 0) || (!draft.trim().startsWith('/') && !hasActiveProfile)"
             :title="t('composer.sendTitle')"
-            @click="submit('send')"
+            @click="submit()"
           >
             <ArrowUp class="w-4 h-4 stroke-[2.25]" />
           </button>
         </div>
       </div>
-      <div v-if="processes.length || isRunning" class="flex items-center gap-2 px-3 pb-1.5 text-[10px] select-none"
+      <div v-if="processes.length" class="flex items-center gap-2 px-3 pb-1.5 text-[10px] select-none"
         :style="{ color: 'var(--vc-fg-faint)' }">
         <button v-if="processes.length" type="button" data-testid="background-bar"
           class="inline-flex items-center gap-1 shrink-0 rounded vc-hover cursor-pointer text-[11px]"
@@ -802,7 +780,6 @@ function onKeydown(e: KeyboardEvent): void {
         <BackgroundProcessPanel v-if="menu === 'tasks' && processes.length" class="composer-popup w-full select-text"
           :processes="processes" :summary="taskSummary"
           @send-logs="menu = null; emit('sendLogs', $event)" @error="emit('error', $event)" />
-        <span v-if="isRunning" class="ml-auto truncate" :title="t('composer.runningHint')">{{ t('composer.runningHint') }}</span>
       </div>
     </div>
   </div>
@@ -893,9 +870,6 @@ kbd { padding: 0 4px; border: 1px solid var(--vc-border); border-radius: 4px; fo
 .send-button:disabled { background: var(--vc-brand-soft); color: var(--vc-brand); cursor: default; }
 .send-button:hover:enabled { background: var(--vc-brand-hover); }
 .vc-composer-shell { container-type: inline-size; anchor-scope: --effort; }
-@container (max-width: 480px) {
-  .running [data-testid='composer-steer'] span, .running .mode-trigger span { display: none; }
-}
 @container (max-width: 395px) {
   .mode-trigger span { display: none; }
   .active-file { max-width: 26%; }
@@ -905,7 +879,6 @@ kbd { padding: 0 4px; border: 1px solid var(--vc-border); border-radius: 4px; fo
   .effort svg { display: block; }
   .effort { padding-right: 0; }
   .model-trigger { max-width: 32%; }
-  .running { flex-wrap: wrap; }
 }
 @container (max-width: 265px) {
   .composer-controls { flex-wrap: wrap; }
