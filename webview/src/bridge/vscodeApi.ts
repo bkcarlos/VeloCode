@@ -1,3 +1,4 @@
+import { toRaw } from 'vue';
 import type {
   ExtensionEventMessage,
   ExtensionToWebviewMessage,
@@ -58,6 +59,19 @@ window.addEventListener('message', (evt: MessageEvent<ExtensionToWebviewMessage>
   }
 });
 
+// A shallow copy (e.g. [...images.value]) can still contain Vue proxies,
+// which MessagePort cannot clone. Walk RPC records without serializing image data.
+function toPlainRpcData(value: unknown): unknown {
+  if (value === null || typeof value !== 'object') return value;
+  const raw = toRaw(value);
+  if (Array.isArray(raw)) return raw.map(toPlainRpcData);
+  const prototype = Object.getPrototypeOf(raw);
+  if (prototype !== Object.prototype && prototype !== null) return raw;
+  return Object.fromEntries(
+    Object.entries(raw).map(([key, item]) => [key, toPlainRpcData(item)]),
+  );
+}
+
 export function rpc<M extends RpcMethod>(
   method: M,
   params?: RpcMethodMap[M]['params'],
@@ -99,7 +113,13 @@ export function rpc<M extends RpcMethod>(
         reject(err);
       },
     });
-    vscodeApi.postMessage(message);
+    try {
+      vscodeApi.postMessage(toPlainRpcData(message));
+    } catch (error) {
+      const entry = pending.get(id);
+      pending.delete(id);
+      entry?.reject(error);
+    }
   });
 }
 
