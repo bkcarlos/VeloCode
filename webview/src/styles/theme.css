@@ -237,26 +237,17 @@ body,
 }
 
 .vc-md .vc-code-block {
-  margin: 0.55rem 0;
-  border: 1px solid var(--vc-border-subtle);
-  border-radius: 7px;
-  overflow: hidden;
-  background: var(--vc-code-bg);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
 }
 
-.vc-md .vc-code-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 0.28rem 0.65rem;
-  font-size: 11px;
-  font-family: var(--vc-font-mono);
-  color: var(--vc-fg-muted);
-  border-bottom: 1px solid var(--vc-border-subtle);
-  background: var(--vc-bg-subtle);
+.vc-md .vc-code-block > code {
+  overflow-x: auto;
 }
 
 .vc-md .vc-code-copy {
+  margin: 0.45rem 0.35rem 0 0;
   cursor: pointer;
   border: none;
   background: transparent;
@@ -271,13 +262,6 @@ body,
 .vc-md .vc-code-copy:hover {
   color: var(--vc-fg);
   background: var(--vc-bg-hover);
-}
-
-.vc-md .vc-code-block pre {
-  margin: 0;
-  border: none;
-  border-radius: 0;
-  background: transparent;
 }
 
 .vc-md blockquote {

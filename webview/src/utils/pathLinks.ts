@@ -79,7 +79,7 @@ export function getCachedPathResult(p: string): PathCheckResult | undefined {
   return cached(p);
 }
 
-const SKIP_SELECTOR = 'a, button, textarea, input, .vc-path-candidate, .vc-code-header, [data-no-path-links]';
+const SKIP_SELECTOR = 'a, button, textarea, input, .vc-path-candidate, [data-no-path-links]';
 
 function wrapCandidates(root: HTMLElement): HTMLElement[] {
   const created: HTMLElement[] = [];

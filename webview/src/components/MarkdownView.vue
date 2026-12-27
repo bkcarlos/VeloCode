@@ -40,7 +40,8 @@ const md = new MarkdownIt({
     }
     const label = cleanLang || 'text';
     const encodedRaw = encodeURIComponent(str);
-    return `<div class="vc-code-block"><div class="vc-code-header"><span>${escapeHtml(label)}</span><button type="button" class="vc-code-copy" data-code="${encodedRaw}">${escapeHtml(t('common.copy'))}</button></div><pre><code class="hljs language-${escapeHtml(label)}">${highlighted}</code></pre></div>`;
+    // Starting with <pre> tells markdown-it not to add a second pre/code wrapper.
+    return `<pre class="vc-code-block"><code class="hljs language-${escapeHtml(label)}">${highlighted}</code><button type="button" class="vc-code-copy" data-code="${encodedRaw}">${escapeHtml(t('common.copy'))}</button></pre>`;
   },
 });
 
