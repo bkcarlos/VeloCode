@@ -302,6 +302,7 @@ export class SnapshotManager implements vscode.TextDocumentContentProvider, vsco
     filePath: string,
     relativePath: string,
     checkpointUuid?: string,
+    toolUseId?: string,
   ): Promise<FileChangeRecord | null> {
     const resolved = path.resolve(filePath);
     const key = `${turnId}::${resolved}`;
@@ -339,6 +340,7 @@ export class SnapshotManager implements vscode.TextDocumentContentProvider, vsco
     snapshot.record = {
       ...snapshot.record,
       checkpointUuid: checkpointUuid ?? snapshot.record.checkpointUuid,
+      toolUseId,
       status,
       addedLines,
       removedLines,

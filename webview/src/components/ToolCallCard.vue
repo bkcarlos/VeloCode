@@ -137,6 +137,7 @@ interface DiffLine {
 
 const editDiffInfo = computed<{ added: number; removed: number; lines: DiffLine[] } | null>(() => {
   const input = props.tool.input || {};
+  if (props.fileChange) return null; // The timeline renders the actual snapshot diff.
   if (props.tool.toolName === 'Edit') {
     const oldStr = typeof input.old_string === 'string' ? input.old_string : '';
     const newStr = typeof input.new_string === 'string' ? input.new_string : '';

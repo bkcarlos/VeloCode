@@ -74,6 +74,7 @@ import MessageQueuePanel from './components/MessageQueuePanel.vue';
 import SettingsDrawer from './components/SettingsDrawer.vue';
 import SubAgentsPanel from './components/SubAgentsPanel.vue';
 import TaskChecklist from './components/TaskChecklist.vue';
+import { groupTimelineDiffs } from './utils/diffTimeline';
 import { taskBoundaries } from './utils/taskTimeline';
 import ThinkingBlock from './components/ThinkingBlock.vue';
 import ToolCallCard from './components/ToolCallCard.vue';
@@ -419,27 +420,12 @@ type RenderBlock =
       key: string;
       tool: ToolCallState;
       fileChange?: FileChangeRecord;
+    }
+  | {
+      kind: 'diff';
+      key: string;
+      changes: FileChangeRecord[];
     };
-
-function findMatchingFileChange(
-  msg: ChatMessage,
-  tool: ToolCallState,
-): FileChangeRecord | undefined {
-  if (!msg.fileChanges?.length) return undefined;
-  const rawPath =
-    typeof tool.input?.file_path === 'string'
-      ? tool.input.file_path
-      : typeof tool.input?.path === 'string'
-        ? tool.input.path
-        : '';
-  if (!rawPath) return undefined;
-  const norm = rawPath.replace(/\\/g, '/');
-  return msg.fileChanges.find((c) => {
-    const rel = c.relativePath.replace(/\\/g, '/');
-    const abs = c.filePath.replace(/\\/g, '/');
-    return abs === norm || rel === norm || norm.endsWith(`/${rel}`) || abs.endsWith(`/${norm}`);
-  });
-}
 
 function buildRenderBlocks(msg: ChatMessage): RenderBlock[] {
   const toolById = new Map<string, ToolCallState>();
@@ -458,6 +444,10 @@ function buildRenderBlocks(msg: ChatMessage): RenderBlock[] {
         ];
 
   const blocks: RenderBlock[] = [];
+  const diffs = msg.fileChanges?.length ? groupTimelineDiffs(
+    rawSegments.flatMap(seg => seg.type === 'tool' ? toolById.get(seg.toolUseId) ?? [] : []),
+    msg.fileChanges,
+  ) : undefined;
   let pendingGroup: ToolCallState[] = [];
   let hasPrecedingTextIntent = false;
   let precedingThinkingText: string | undefined;
@@ -484,12 +474,16 @@ function buildRenderBlocks(msg: ChatMessage): RenderBlock[] {
     if (pendingGroup.length === 0) return;
     ensurePreActionIntent(pendingGroup, pendingGroup[0].toolUseId);
     for (const tool of pendingGroup) {
+      const changes = diffs?.byTool.get(tool.toolUseId);
       blocks.push({
         kind: 'tool',
         key: `${msg.id}:tool:${tool.toolUseId}`,
         tool,
-        fileChange: findMatchingFileChange(msg, tool),
+        fileChange: changes?.length === 1 ? changes[0] : undefined,
       });
+      if (changes) {
+        blocks.push({ kind: 'diff', key: `${msg.id}:diff:${tool.toolUseId}`, changes });
+      }
     }
     pendingGroup = [];
     hasPrecedingTextIntent = false;
@@ -590,6 +584,9 @@ function buildRenderBlocks(msg: ChatMessage): RenderBlock[] {
   });
 
   flushGroup();
+  if (diffs?.unmatched.length) {
+    blocks.push({ kind: 'diff', key: `${msg.id}:diff`, changes: diffs.unmatched });
+  }
   return blocks;
 }
 
@@ -1591,6 +1588,13 @@ async function handleSlashCommand(cmd: string, arg?: string): Promise<void> {
               @open-diff="handleOpenDiff"
             />
 
+            <DiffReviewCard
+              v-else-if="block.kind === 'diff'"
+              :changes="block.changes"
+              @open-diff="handleOpenDiff"
+              @ask="handleAskAboutDiff"
+            />
+
             <!-- Interleaved Assistant Markdown Text -->
             <div v-else-if="block.kind === 'text'" class="px-1">
               <MarkdownView :content="block.text" />
@@ -1760,14 +1764,6 @@ async function handleSlashCommand(cmd: string, arg?: string): Promise<void> {
               {{ formatElapsed(msg.createdAt) }}
             </span>
           </div>
-
-          <!-- Per-file diff previews -->
-          <DiffReviewCard
-            v-if="msg.fileChanges && msg.fileChanges.length > 0"
-            :changes="msg.fileChanges"
-            @open-diff="handleOpenDiff"
-            @ask="handleAskAboutDiff"
-          />
 
           <!-- Subtle Completed Turn Footer & Copy Action -->
           <div

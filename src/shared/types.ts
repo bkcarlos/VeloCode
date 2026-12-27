@@ -214,6 +214,8 @@ export interface ReadMeta {
 
 export interface FileChangeRecord {
   id: string;
+  /** Last successful tool call contributing to this turn's file snapshot. */
+  toolUseId?: string;
   turnId: string;
   checkpointUuid?: string;
   filePath: string;

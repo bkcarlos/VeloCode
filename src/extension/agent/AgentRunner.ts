@@ -1512,6 +1512,8 @@ export class AgentRunner {
                 turnId,
                 targetPath,
                 relPath,
+                undefined,
+                toolCall.id,
               );
               if (change) {
                 changeMap.set(change.id, change);
