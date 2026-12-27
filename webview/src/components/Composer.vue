@@ -6,6 +6,8 @@ import {
   AtSign,
   Brain,
   Check,
+  ChevronUp,
+  ListChecks,
   Code2,
   Eye,
   FileText,
@@ -28,6 +30,7 @@ import { modeCycle, normalizeApprovalMode } from '@shared/approvalModes';
 import type {
   ApprovalMode,
   AttachedContext,
+  BackgroundProcessInfo,
   CanonicalApprovalMode,
   IdeContextState,
   ImageAttachment,
@@ -37,11 +40,13 @@ import type {
 import { rpc } from '../bridge/vscodeApi';
 import { useI18n } from '../i18n';
 import { ACCEPTED_IMAGE_TYPES, attachmentSrc, fileToAttachment } from '../utils/images';
+import BackgroundProcessPanel from './BackgroundProcessPanel.vue';
 import ModelPicker from './ModelPicker.vue';
 
 const { t } = useI18n();
 
 const props = defineProps<{
+  processes: BackgroundProcessInfo[];
   ideContext: IdeContextState;
   profiles: ModelProfilePublic[];
   activeProfileId: string | null;
@@ -57,6 +62,8 @@ const emit = defineEmits<{
   send: [text: string, context: AttachedContext, images?: ImageAttachment[]];
   steer: [text: string, context: AttachedContext];
   abort: [];
+  sendLogs: [info: BackgroundProcessInfo];
+  error: [message: string];
   toggleApprovalMode: [];
   changeApprovalMode: [mode: CanonicalApprovalMode];
   changeReasoningEffort: [effort: ReasoningEffort];
@@ -65,8 +72,17 @@ const emit = defineEmits<{
   openSettings: [];
 }>();
 
-type Menu = 'attach' | 'commands' | 'slash' | 'files' | 'model' | 'reasoning' | 'mode';
+type Menu = 'tasks' | 'attach' | 'commands' | 'slash' | 'files' | 'model' | 'reasoning' | 'mode';
 const menu = ref<Menu | null>(null);
+const runningTasks = computed(() => props.processes.filter(p => p.status === 'running').length);
+const failedTasks = computed(() => props.processes.filter(p => p.status === 'failed').length);
+const taskSummary = computed(() => {
+  const summary = t('bg.summary', { running: runningTasks.value, total: props.processes.length });
+  return failedTasks.value ? `${summary} · ${t('bg.failedCount', { count: failedTasks.value })}` : summary;
+});
+watch(() => props.processes.length, count => {
+  if (!count && menu.value === 'tasks') menu.value = null;
+});
 const composerRef = ref<HTMLElement | null>(null);
 const filterRef = ref<HTMLInputElement | null>(null);
 const modeIcons = {
@@ -768,12 +784,25 @@ function onKeydown(e: KeyboardEvent): void {
           </button>
         </div>
       </div>
-      <div
-        v-if="isRunning"
-        class="px-3 pb-1.5 -mt-1 text-[10px] select-none"
-        :style="{ color: 'var(--vc-fg-faint)' }"
-      >
-        {{ t('composer.runningHint') }}
+      <div v-if="processes.length || isRunning" class="flex items-center gap-2 px-3 pb-1.5 text-[10px] select-none"
+        :style="{ color: 'var(--vc-fg-faint)' }">
+        <button v-if="processes.length" type="button" data-testid="background-bar"
+          class="inline-flex items-center gap-1 shrink-0 rounded vc-hover cursor-pointer text-[11px]"
+          :title="taskSummary" :aria-label="taskSummary" :aria-expanded="menu === 'tasks'"
+          :style="{ color: runningTasks ? 'var(--vc-success)' : 'var(--vc-fg-muted)' }"
+          @click="toggleMenu('tasks')">
+          <span v-if="runningTasks" class="size-1.5 rounded-full bg-current vc-dot-running" />
+          <ListChecks v-else class="size-3.5" />
+          {{ runningTasks ? t(runningTasks === 1 ? 'bg.oneTask' : 'bg.manyTasks', { count: runningTasks }) : t('bg.tasks') }}
+          <span v-if="failedTasks" class="inline-flex items-center gap-0.5" :style="{ color: 'var(--vc-danger)' }">
+            <AlertTriangle class="size-3" />{{ failedTasks }}
+          </span>
+          <ChevronUp class="size-3" :class="{ 'rotate-180': menu === 'tasks' }" />
+        </button>
+        <BackgroundProcessPanel v-if="menu === 'tasks' && processes.length" class="composer-popup w-full select-text"
+          :processes="processes" :summary="taskSummary"
+          @send-logs="menu = null; emit('sendLogs', $event)" @error="emit('error', $event)" />
+        <span v-if="isRunning" class="ml-auto truncate" :title="t('composer.runningHint')">{{ t('composer.runningHint') }}</span>
       </div>
     </div>
   </div>

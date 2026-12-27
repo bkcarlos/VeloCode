@@ -1,13 +1,10 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, watch } from 'vue';
 import {
-  ChevronDown,
-  ChevronUp,
   ExternalLink,
   RotateCw,
   ScrollText,
   Send,
-  Server,
   Square,
   X,
 } from 'lucide-vue-next';
@@ -19,6 +16,7 @@ const { t } = useI18n();
 
 const props = defineProps<{
   processes: BackgroundProcessInfo[];
+  summary: string;
 }>();
 
 const emit = defineEmits<{
@@ -26,7 +24,6 @@ const emit = defineEmits<{
   error: [message: string];
 }>();
 
-const expanded = ref(false);
 const logsFor = ref<string | null>(null);
 const logText = ref('');
 const logRef = ref<HTMLElement[] | HTMLElement | null>(null);
@@ -39,16 +36,10 @@ function logEl(): HTMLElement | null {
 }
 
 const running = computed(() => props.processes.filter((p) => p.status === 'running'));
-const failed = computed(() => props.processes.filter((p) => p.status === 'failed'));
-const allPorts = computed(() => Array.from(new Set(running.value.flatMap((p) => p.ports))));
-
-// Auto-expand when something crashes so the user notices immediately
-watch(
-  () => failed.value.map((p) => p.id).join(','),
-  (ids, prev) => {
-    if (ids && ids !== prev) expanded.value = true;
-  },
-);
+const completed = computed(() => props.processes.filter(p => p.status === 'exited'));
+watch(() => props.processes, processes => {
+  if (!processes.some(p => p.id === logsFor.value)) logsFor.value = null;
+});
 
 watch(
   () => running.value.length > 0,
@@ -101,9 +92,10 @@ async function call<T>(fn: () => Promise<T>): Promise<T | undefined> {
 }
 
 async function refreshLogs(): Promise<void> {
-  if (!logsFor.value) return;
-  const res = await call(() => rpc('bg:logs', { id: logsFor.value!, lines: 400 }));
-  if (!res) return;
+  const id = logsFor.value;
+  if (!id) return;
+  const res = await call(() => rpc('bg:logs', { id, lines: 400 }));
+  if (!res || logsFor.value !== id) return;
   const el = logEl();
   const atBottom = !el || el.scrollHeight - el.scrollTop - el.clientHeight < 24;
   logText.value = res.text;
@@ -154,43 +146,13 @@ function openPort(port: number): void {
 </script>
 
 <template>
-  <div
-    v-if="processes.length > 0"
-    class="mx-3 mb-1.5 rounded-lg border text-[11.5px] overflow-hidden"
-    :style="{
-      borderColor: failed.length > 0 ? 'var(--vc-danger)' : 'var(--vc-border-subtle)',
-      backgroundColor: 'var(--vc-bg-subtle)',
-    }"
-    data-testid="background-bar"
-  >
-    <button
-      type="button"
-      class="w-full flex items-center gap-1.5 px-2.5 py-1 cursor-pointer text-left"
-      @click="expanded = !expanded"
-    >
-      <Server class="w-3 h-3 shrink-0" :style="{ color: running.length > 0 ? 'var(--vc-success)' : 'var(--vc-fg-muted)' }" />
-      <span class="font-medium" :style="{ color: 'var(--vc-fg)' }">
-        {{ t('bg.summary', { running: running.length, total: processes.length }) }}
-      </span>
-      <span v-if="failed.length > 0" class="text-[10.5px]" :style="{ color: 'var(--vc-danger)' }">
-        · {{ t('bg.failedCount', { count: failed.length }) }}
-      </span>
-      <span class="flex items-center gap-1 min-w-0 truncate">
-        <span
-          v-for="port in allPorts"
-          :key="port"
-          class="px-1 rounded font-mono text-[10px] cursor-pointer hover:underline"
-          :style="{ backgroundColor: 'var(--vc-code-bg)', color: 'var(--vc-link)' }"
-          :title="t('bg.openPort', { port })"
-          @click.stop="openPort(port)"
-        >
-          :{{ port }}
-        </span>
-      </span>
-      <component :is="expanded ? ChevronDown : ChevronUp" class="w-3 h-3 ml-auto shrink-0 opacity-60" />
-    </button>
-
-    <div v-if="expanded" class="border-t max-h-80 overflow-y-auto" :style="{ borderColor: 'var(--vc-border-subtle)' }">
+  <div class="text-[11.5px]" data-testid="background-panel">
+    <div class="flex items-center justify-between gap-2 px-2.5 py-2">
+      <span class="font-medium">{{ summary }}</span>
+      <button v-if="completed.length" type="button" class="vc-hover px-1 rounded cursor-pointer shrink-0"
+        @click="completed.forEach(remove)">{{ t('bg.clearCompleted') }}</button>
+    </div>
+    <div class="border-t" :style="{ borderColor: 'var(--vc-border-subtle)' }">
       <div
         v-for="p in processes"
         :key="p.id"

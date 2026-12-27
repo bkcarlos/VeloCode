@@ -64,7 +64,6 @@ import PromptNavDots from './components/PromptNavDots.vue';
 import ImageLightbox from './components/ImageLightbox.vue';
 import { useI18n } from './i18n';
 import Composer from './components/Composer.vue';
-import BackgroundProcessBar from './components/BackgroundProcessBar.vue';
 import CodeRefChip from './components/CodeRefChip.vue';
 import DiffReviewCard from './components/DiffReviewCard.vue';
 import MarkdownView from './components/MarkdownView.vue';
@@ -1846,14 +1845,11 @@ async function handleSlashCommand(cmd: string, arg?: string): Promise<void> {
 
     <SubAgentsPanel :sub-agents="subAgents" @error="showError" />
 
-    <BackgroundProcessBar
+    <Composer
+      ref="composerRef"
       :processes="backgroundProcesses"
       @send-logs="handleSendBackgroundLogs"
       @error="showError"
-    />
-
-    <Composer
-      ref="composerRef"
       :ide-context="ideContext"
       :profiles="profiles"
       :active-profile-id="activeProfileId"
