@@ -1559,7 +1559,6 @@ async function handleSlashCommand(cmd: string, arg?: string): Promise<void> {
               v-if="block.kind === 'task' && msg.plan"
               :plan="msg.plan"
               :step="block.step"
-              :is-streaming="msg.isStreaming"
             />
             <!-- Streaming & Auto-Collapsing Thinking Chain -->
             <ThinkingBlock
