@@ -107,14 +107,15 @@ describe('REQ-16 Permission Modes (Plan Mode), Persistent Allowlist, Hooks & San
     expect(parseApprovalMode('unknown')).toBeUndefined();
   });
 
-  it.each(['dontAsk', 'auto'] as const)('%s never prompts and honors approved commands', approvalMode => {
+  it.each(['dontAsk', 'auto'] as const)('%s honors approved commands and routes unapproved operations by mode', approvalMode => {
     const engine = new PolicyEngine({ approvalMode, allowedCommandPrefixes: ['pnpm test'] });
     expect(engine.evaluate('Bash', { command: 'pnpm test' }, workspaceRoots).decision).toBe('allow');
-    expect(engine.evaluate('Bash', { command: 'pnpm build' }, workspaceRoots).decision).toBe('deny');
-    expect(engine.evaluate('Read', { file_path: '/outside/a' }, workspaceRoots).decision).toBe('deny');
-    expect(engine.evaluate('Edit', { file_path: 'a.ts' }, workspaceRoots).decision)
-      .toBe(approvalMode === 'auto' ? 'allow' : 'deny');
-    expect(engine.evaluate('MultiEdit', { files: [{ file_path: 'a' }, { file_path: '.env' }] }, workspaceRoots).decision).toBe('deny');
+    const expected = approvalMode === 'auto' ? 'ask' : 'deny';
+    expect(engine.evaluate('Bash', { command: 'pnpm build' }, workspaceRoots).decision).toBe(expected);
+    expect(engine.evaluate('Read', { file_path: '/outside/a' }, workspaceRoots).decision).toBe(expected);
+    expect(engine.evaluate('Edit', { file_path: 'a.ts' }, workspaceRoots).decision).toBe(expected);
+    expect(engine.evaluate('MultiEdit', { files: [{ file_path: 'a' }, { file_path: '.env' }] }, workspaceRoots).decision).toBe(expected);
+    expect(engine.evaluate('Write', {}, workspaceRoots).decision).toBe('deny');
   });
 
   it('requires explicit session bypass and preserves high-risk checks', () => {

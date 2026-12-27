@@ -477,7 +477,7 @@ export class PolicyEngine {
     const mode = this.getCanonicalMode();
     const result = this.evaluateRules(toolName, rawInput, workspaceRoots, context, mode);
     if (result.decision !== 'ask') return result;
-    if (mode === 'dontAsk' || mode === 'auto') {
+    if (mode === 'dontAsk') {
       return { ...result, decision: 'deny', reason: `${mode}: approval required and prompts disabled. ${result.reason}` };
     }
     if (mode === 'bypassPermissions' && result.riskLevel !== 'high') {
@@ -601,7 +601,7 @@ export class PolicyEngine {
       }
 
       // Only simple, single-target workspace commands qualify as edits.
-      if ((mode === 'acceptEdits' || mode === 'auto') && workspaceRoots.length && !input.cwd) {
+      if (mode === 'acceptEdits' && workspaceRoots.length && !input.cwd) {
         const match = /^(?:mkdir(?: -p)?|touch) ([\w][\w.-]*(?:\/[\w][\w.-]*)*)$/.exec(command);
         if (match) {
           const target = path.resolve(workspaceRoots[0], match[1]);
@@ -677,12 +677,12 @@ export class PolicyEngine {
         }
       }
 
-      if (mode === 'default' || mode === 'dontAsk') {
+      if (mode === 'default' || mode === 'dontAsk' || mode === 'auto') {
         const ruleKey = 'default-file-edit';
         if (!this.isSessionAllowed(toolName, ruleKey)) {
           return {
             decision: 'ask',
-            reason: `Default mode: approve ${toolName} file modification`,
+            reason: `Approve ${toolName} file modification`,
             riskLevel: 'medium',
             matchedRule: ruleKey,
           };

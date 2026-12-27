@@ -99,7 +99,7 @@
             "Manual: ask before edits and non-read-only commands.",
             "Accept workspace edits and simple mkdir/touch commands.",
             "Plan: inspect without modifying files.",
-            "Auto (local rules): allow routine edits and deny actions requiring approval.",
+            "Auto (AI approval): the current model reviews actions requiring approval. Deny unless explicitly approved.",
             "Don't ask: deny actions that require manual approval."
           ],
           "default": "default",

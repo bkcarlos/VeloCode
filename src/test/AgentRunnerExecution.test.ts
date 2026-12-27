@@ -69,6 +69,7 @@ function createHarness(
   streamFnOverride: (model: Model<Api>, context: Context) => ReturnType<typeof makeStreamResult>,
   completeFnOverride?: (model: Model<Api>, context: Context) => Promise<AssistantMessage>,
   profileOverrides?: Partial<ModelProfile>,
+  approvalMode: 'silent-safe' | 'auto' = 'silent-safe',
 ) {
   const events: ExtensionEventMessage[] = [];
   const session: SessionDetail = {
@@ -134,7 +135,7 @@ function createHarness(
 
   const runner = new AgentRunner(
     profileManager as never,
-    new PolicyEngine({ approvalMode: 'silent-safe' }),
+    new PolicyEngine({ approvalMode }),
     snapshotManager as never,
     sessionManager as never,
     ideContextService as never,
@@ -171,6 +172,37 @@ describe('REQ-01 AgentRunner end-to-end execution guarantees', () => {
     );
     return dir;
   }
+
+  it.each([
+    ['ALLOW', 'stop', true],
+    ['DENY', 'stop', false],
+    ['ALLOW maybe', 'stop', false],
+    ['ALLOW', 'length', false],
+    ['ALLOW', 'error', false],
+  ] as const)('auto approval: %s (%s)', async (text, stopReason, allowed) => {
+    const cwd = await makeWorkspace();
+    const file = path.join(cwd, 'approved.txt');
+    const review = vi.fn(async (model: Model<Api>) =>
+      makeAssistantMessage(model, [{ type: 'text', text }], stopReason));
+    let first = true;
+    const { runner, events } = createHarness(
+      cwd,
+      { mode: 'unlimited', maxTurns: 0, maxTokenBudget: 0, loopBreakerThreshold: 4 },
+      model => {
+        if (!first) return makeStreamResult(makeAssistantMessage(model, [{ type: 'text', text: 'Done' }], 'stop'));
+        first = false;
+        return makeStreamResult(makeAssistantMessage(model, [{
+          type: 'toolCall', id: 'write_1', name: 'Write', arguments: { file_path: file, content: 'hello' },
+        }], 'toolUse'));
+      },
+      review, undefined, 'auto',
+    );
+    await runner.sendMessage('Write hello to approved.txt');
+    await waitForDone(events);
+    expect(review).toHaveBeenCalledTimes(1);
+    if (allowed) expect(await fs.readFile(file, 'utf8')).toBe('hello');
+    else await expect(fs.access(file)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
 
   it.each([false, true])('generates a first-turn topic with the fast model (manual rename: %s)', async (rename) => {
     const complete = vi.fn(async (model: Model<Api>) => {
