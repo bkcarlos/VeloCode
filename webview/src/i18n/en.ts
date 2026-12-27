@@ -310,7 +310,7 @@ export const en = {
   'read.truncatedTitle': 'Output was truncated before being sent to the model (the preview shows exactly what the model saw).',
 
   // Background commands (REQ-04)
-  'bg.summary': 'Background tasks: {running} running / {total}',
+  'bg.summary': 'Task: {running} running / {total}',
   'bg.failedCount': '{count} failed',
   'bg.running': 'running',
   'bg.failed': 'exited ({code})',

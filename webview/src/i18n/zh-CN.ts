@@ -312,7 +312,7 @@ export const zhCN: Record<MessageKey, string> = {
   'read.truncatedTitle': '内容在发送给模型前被截断（预览展示的正是模型看到的内容）。',
 
   // Background commands (REQ-04)
-  'bg.summary': '后台任务：运行中 {running} / 共 {total}',
+  'bg.summary': '任务：运行中 {running} / 共 {total}',
   'bg.failedCount': '{count} 个异常退出',
   'bg.running': '运行中',
   'bg.failed': '已退出（{code}）',
