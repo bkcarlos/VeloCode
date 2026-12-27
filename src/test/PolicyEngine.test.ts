@@ -4,7 +4,7 @@ import { PolicyEngine } from '../extension/agent/PolicyEngine.js';
 describe('PolicyEngine', () => {
   const workspaceRoots = ['/workspace/my-project'];
 
-  it('silently allows routine workspace edits and safe shell commands in silent-safe mode', () => {
+  it('maps silent-safe to workspace edits without auto-running project scripts', () => {
     const engine = new PolicyEngine({ approvalMode: 'silent-safe' });
 
     expect(
@@ -18,7 +18,7 @@ describe('PolicyEngine', () => {
 
     expect(
       engine.evaluate('Bash', { command: 'pnpm test && git status' }, workspaceRoots).decision,
-    ).toBe('allow');
+    ).toBe('ask');
 
     expect(
       engine.evaluate('Read', { file_path: '/workspace/my-project/package.json' }, workspaceRoots)

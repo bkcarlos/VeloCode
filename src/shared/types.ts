@@ -52,13 +52,10 @@ export interface SaveProfileInput {
   timeoutMs?: number;
 }
 
-export type CanonicalApprovalMode = 'plan' | 'default' | 'accept-edits' | 'strict';
+export type CanonicalApprovalMode = 'default' | 'acceptEdits' | 'plan' | 'auto' | 'dontAsk' | 'bypassPermissions' | 'strict';
 
-/**
- * Permission mode for agent tool execution (REQ-16).
- * Legacy values `'silent-safe'` and `'strict-confirm'` are normalized to `'accept-edits'` / `'strict'`.
- */
-export type ApprovalMode = CanonicalApprovalMode | 'silent-safe' | 'strict-confirm';
+/** Persisted aliases remain readable, including VeloCode's legacy strict mode. */
+export type ApprovalMode = CanonicalApprovalMode | 'manual' | 'accept-edits' | 'silent-safe' | 'strict-confirm';
 
 export interface ToolHookConfig {
   id: string;

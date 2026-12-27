@@ -11,6 +11,7 @@ import {
   isReadOnlyShellCommand,
   PolicyEngine,
 } from '../extension/agent/PolicyEngine.js';
+import { nextApprovalMode, parseApprovalMode } from '../shared/approvalModes.js';
 import { runToolHooks } from '../extension/agent/ToolHookRunner.js';
 
 const tmpDirs: string[] = [];
@@ -84,7 +85,43 @@ describe('REQ-16 Permission Modes (Plan Mode), Persistent Allowlist, Hooks & San
 
     const acceptEngine = new PolicyEngine({ approvalMode: 'accept-edits' });
     expect(acceptEngine.evaluate('Edit', { file_path: '/workspace/demo/a.ts' }, workspaceRoots).decision).toBe('allow');
-    expect(acceptEngine.evaluate('Bash', { command: 'pnpm test' }, workspaceRoots).decision).toBe('allow');
+    expect(acceptEngine.getCanonicalMode()).toBe('acceptEdits');
+    for (const command of ['pnpm test', 'touch ../file', 'mkdir src && pnpm test']) {
+      expect(acceptEngine.evaluate('Bash', { command }, workspaceRoots).decision).toBe('ask');
+    }
+    expect(acceptEngine.evaluate('Bash', { command: 'mkdir -p src/lib' }, workspaceRoots).decision).toBe('allow');
+    expect(acceptEngine.evaluate('Bash', { command: 'touch a', cwd: '/tmp' }, workspaceRoots).decision).toBe('ask');
+  });
+
+  it('cycles interactive modes without enabling bypass or dontAsk', () => {
+    expect(new PolicyEngine().getCanonicalMode()).toBe('default');
+    expect(['default', 'acceptEdits', 'plan', 'auto', 'bypassPermissions'].map(nextApprovalMode))
+      .toEqual(['acceptEdits', 'plan', 'auto', 'default', 'default']);
+    expect(parseApprovalMode('manual')).toBe('default');
+    expect(parseApprovalMode('dontask')).toBe('dontAsk');
+    expect(parseApprovalMode('unknown')).toBeUndefined();
+  });
+
+  it.each(['dontAsk', 'auto'] as const)('%s never prompts and honors approved commands', approvalMode => {
+    const engine = new PolicyEngine({ approvalMode, allowedCommandPrefixes: ['pnpm test'] });
+    expect(engine.evaluate('Bash', { command: 'pnpm test' }, workspaceRoots).decision).toBe('allow');
+    expect(engine.evaluate('Bash', { command: 'pnpm build' }, workspaceRoots).decision).toBe('deny');
+    expect(engine.evaluate('Read', { file_path: '/outside/a' }, workspaceRoots).decision).toBe('deny');
+    expect(engine.evaluate('Edit', { file_path: 'a.ts' }, workspaceRoots).decision)
+      .toBe(approvalMode === 'auto' ? 'allow' : 'deny');
+    expect(engine.evaluate('MultiEdit', { files: [{ file_path: 'a' }, { file_path: '.env' }] }, workspaceRoots).decision).toBe('deny');
+  });
+
+  it('requires explicit session bypass and preserves high-risk checks', () => {
+    const engine = new PolicyEngine({ approvalMode: 'bypassPermissions' });
+    expect(engine.getCanonicalMode()).toBe('default');
+    engine.updateConfig({ approvalMode: 'plan' });
+    engine.enableSessionBypass();
+    expect(engine.evaluate('Bash', { command: 'pnpm test' }, workspaceRoots).decision).toBe('allow');
+    expect(engine.evaluate('Bash', { command: 'rm -rf /' }, workspaceRoots).decision).toBe('deny');
+    expect(engine.evaluate('Write', { file_path: '.env' }, workspaceRoots).decision).toBe('ask');
+    engine.clearSessionApprovals();
+    expect(engine.getCanonicalMode()).toBe('plan');
   });
 
   it('persists allowed command prefixes across sessions without bypassing hard-deny or Plan Mode', () => {

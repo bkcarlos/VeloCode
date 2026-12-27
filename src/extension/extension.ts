@@ -164,7 +164,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     }),
     vscode.workspace.onDidChangeConfiguration((e) => {
       if (e.affectsConfiguration('velocode')) {
-        const updatedPolicy = policyEngine.updateConfig(readPolicyFromSettings());
+        const { approvalMode, ...settings } = readPolicyFromSettings();
+        const updatedPolicy = policyEngine.updateConfig(
+          e.affectsConfiguration('velocode.approvalMode') ? { ...settings, approvalMode } : settings,
+        );
         viewProvider?.postEvent({
           kind: 'event:policyUpdated',
           payload: updatedPolicy,
@@ -215,6 +218,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     vscode.commands.registerCommand('velocode.newSession', async () => {
       await viewProvider?.reveal();
       policyEngine.clearSessionApprovals();
+      viewProvider?.postEvent({ kind: 'event:policyUpdated', payload: policyEngine.getConfig() });
       const activeSession = await sessionManager.createSession();
       const activeId = profileManager.getActiveProfileId();
       const profile = (await profileManager.listPublicProfiles()).find(p => p.id === activeId);

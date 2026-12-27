@@ -74,6 +74,7 @@ import MessageQueuePanel from './components/MessageQueuePanel.vue';
 import SettingsDrawer from './components/SettingsDrawer.vue';
 import SubAgentsPanel from './components/SubAgentsPanel.vue';
 import TaskChecklist from './components/TaskChecklist.vue';
+import { nextApprovalMode, parseApprovalMode } from '@shared/approvalModes';
 import { groupTimelineDiffs } from './utils/diffTimeline';
 import { taskBoundaries } from './utils/taskTimeline';
 import ThinkingBlock from './components/ThinkingBlock.vue';
@@ -1198,16 +1199,7 @@ async function handleChangeApprovalMode(mode: CanonicalApprovalMode): Promise<vo
 }
 
 async function handleToggleApprovalMode(): Promise<void> {
-  const order: CanonicalApprovalMode[] = ['plan', 'default', 'accept-edits', 'strict'];
-  const cur =
-    securityPolicy.value.approvalMode === 'silent-safe'
-      ? 'accept-edits'
-      : securityPolicy.value.approvalMode === 'strict-confirm'
-        ? 'strict'
-        : securityPolicy.value.approvalMode;
-  const idx = order.indexOf(cur);
-  const next = order[(idx + 1) % order.length];
-  await handleChangeApprovalMode(next);
+  await handleChangeApprovalMode(nextApprovalMode(securityPolicy.value.approvalMode));
 }
 
 async function handleChangeReasoningEffort(effort: ReasoningEffort): Promise<void> {
@@ -1275,11 +1267,10 @@ async function handleSlashCommand(cmd: string, arg?: string): Promise<void> {
       openSettingsTab('mcp');
       break;
     case 'mode': {
-      const target = arg?.trim().toLowerCase();
-      if (target === 'plan' || target === 'default' || target === 'accept-edits' || target === 'strict') {
-        await handleChangeApprovalMode(target);
-      } else {
-        await handleToggleApprovalMode();
+      if (!arg?.trim()) await handleToggleApprovalMode();
+      else {
+        const target = parseApprovalMode(arg);
+        if (target) await handleChangeApprovalMode(target);
       }
       break;
     }

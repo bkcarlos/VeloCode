@@ -1,11 +1,12 @@
 import * as path from 'node:path';
+import { normalizeApprovalMode } from '../../shared/approvalModes.js';
+export { normalizeApprovalMode } from '../../shared/approvalModes.js';
 import {
   BUILTIN_ASK_SHELL_RULES,
   BUILTIN_DENY_SHELL_RULES,
   DEFAULT_SECURITY_POLICY,
 } from '../../shared/defaults.js';
 import type {
-  ApprovalMode,
   CanonicalApprovalMode,
   SecurityPolicyConfig,
 } from '../../shared/types.js';
@@ -39,26 +40,6 @@ const PRIVATE_KEY_READ_PATTERNS = [
   '**/*id_rsa*',
   '**/*id_ed25519*',
 ];
-
-/**
- * Normalizes legacy approval modes (`silent-safe`, `strict-confirm`) to the 4 canonical
- * permission modes (`plan`, `default`, `accept-edits`, `strict`).
- */
-export function normalizeApprovalMode(mode?: ApprovalMode): CanonicalApprovalMode {
-  switch (mode) {
-    case 'plan':
-      return 'plan';
-    case 'default':
-      return 'default';
-    case 'strict':
-    case 'strict-confirm':
-      return 'strict';
-    case 'accept-edits':
-    case 'silent-safe':
-    default:
-      return 'accept-edits';
-  }
-}
 
 /**
  * Extracts a safe reusable command prefix for the persistent allowlist
@@ -383,6 +364,7 @@ export function extractTargetFilePath(
 
 export class PolicyEngine {
   private config: SecurityPolicyConfig;
+  private sessionBypass = false;
   private readonly sessionAllowKeys = new Set<string>();
 
   constructor(initialConfig?: Partial<SecurityPolicyConfig>) {
@@ -401,7 +383,10 @@ export class PolicyEngine {
   }
 
   getCanonicalMode(): CanonicalApprovalMode {
-    return normalizeApprovalMode(this.config.approvalMode);
+    if (this.sessionBypass) return 'bypassPermissions';
+    const mode = normalizeApprovalMode(this.config.approvalMode);
+    // Persisted settings must never opt a user into bypass.
+    return mode === 'bypassPermissions' ? 'default' : mode;
   }
 
   getConfig(): SecurityPolicyConfig {
@@ -421,13 +406,14 @@ export class PolicyEngine {
   }
 
   updateConfig(partial: Partial<SecurityPolicyConfig>): SecurityPolicyConfig {
+    if (partial.approvalMode !== undefined) this.sessionBypass = false;
     this.config = {
       ...this.config,
       ...partial,
       approvalMode:
         partial.approvalMode !== undefined
           ? normalizeApprovalMode(partial.approvalMode)
-          : this.getCanonicalMode(),
+          : this.config.approvalMode,
       allowedCommandPrefixes:
         partial.allowedCommandPrefixes !== undefined
           ? Array.from(new Set(partial.allowedCommandPrefixes.map((p) => p.trim()).filter(Boolean)))
@@ -457,7 +443,13 @@ export class PolicyEngine {
     return this.getConfig();
   }
 
+  enableSessionBypass(): SecurityPolicyConfig {
+    this.sessionBypass = true;
+    return this.getConfig();
+  }
+
   clearSessionApprovals(): void {
+    this.sessionBypass = false;
     this.sessionAllowKeys.clear();
   }
 
@@ -482,9 +474,27 @@ export class PolicyEngine {
     workspaceRoots: string[] = [],
     context: PolicyContext = {},
   ): PolicyEvaluation {
+    const mode = this.getCanonicalMode();
+    const result = this.evaluateRules(toolName, rawInput, workspaceRoots, context, mode);
+    if (result.decision !== 'ask') return result;
+    if (mode === 'dontAsk' || mode === 'auto') {
+      return { ...result, decision: 'deny', reason: `${mode}: approval required and prompts disabled. ${result.reason}` };
+    }
+    if (mode === 'bypassPermissions' && result.riskLevel !== 'high') {
+      return { ...result, decision: 'allow', reason: 'Approved by session bypass' };
+    }
+    return result;
+  }
+
+  private evaluateRules(
+    toolName: string,
+    rawInput: unknown,
+    workspaceRoots: string[],
+    context: PolicyContext,
+    mode: CanonicalApprovalMode,
+  ): PolicyEvaluation {
     const input: Record<string, unknown> =
       rawInput && typeof rawInput === 'object' ? (rawInput as Record<string, unknown>) : {};
-    const mode = this.getCanonicalMode();
 
     // 1. Shell command inspection (hard deny always takes absolute priority)
     if (toolName === 'Bash') {
@@ -590,11 +600,22 @@ export class PolicyEngine {
         }
       }
 
-      if (mode === 'default') {
+      // Only simple, single-target workspace commands qualify as edits.
+      if ((mode === 'acceptEdits' || mode === 'auto') && workspaceRoots.length && !input.cwd) {
+        const match = /^(?:mkdir(?: -p)?|touch) ([\w][\w.-]*(?:\/[\w][\w.-]*)*)$/.exec(command);
+        if (match) {
+          const target = path.resolve(workspaceRoots[0], match[1]);
+          if (isPathInsideWorkspace(target, workspaceRoots) && !matchesAnyGlob(target, this.config.sensitiveFilePatterns)) {
+            return { decision: 'allow', reason: 'Simple workspace file operation', riskLevel: 'low' };
+          }
+        }
+      }
+
+      if (mode !== 'strict') {
         if (isReadOnlyShellCommand(command)) {
           return {
             decision: 'allow',
-            reason: 'Default mode: read-only inspection command allowed',
+            reason: 'Read-only inspection command allowed',
             riskLevel: 'low',
           };
         }
@@ -608,34 +629,26 @@ export class PolicyEngine {
         }
         return {
           decision: 'ask',
-          reason: 'Default mode: approve shell command execution',
+          reason: 'Approve shell command execution',
           riskLevel: 'medium',
           matchedRule: ruleKey,
           suggestedPrefix,
         };
       }
 
-      if (mode === 'strict') {
-        if (this.isSessionAllowed(toolName, 'strict-bash')) {
-          return {
-            decision: 'allow',
-            reason: 'Allowed for current session (strict-bash)',
-            riskLevel: 'medium',
-          };
-        }
+      if (this.isSessionAllowed(toolName, 'strict-bash')) {
         return {
-          decision: 'ask',
-          reason: 'Strict confirmation mode: approve shell command execution',
+          decision: 'allow',
+          reason: 'Allowed for current session (strict-bash)',
           riskLevel: 'medium',
-          matchedRule: 'strict-bash',
-          suggestedPrefix,
         };
       }
-
       return {
-        decision: 'allow',
-        reason: 'Routine shell command silently approved by VeloCode policy',
-        riskLevel: 'low',
+        decision: 'ask',
+        reason: 'Strict confirmation mode: approve shell command execution',
+        riskLevel: 'medium',
+        matchedRule: 'strict-bash',
+        suggestedPrefix,
       };
     }
 
@@ -651,8 +664,10 @@ export class PolicyEngine {
         };
       }
 
-      const targetPath = extractTargetFilePath(toolName, input, workspaceRoots[0]);
-      if (targetPath) {
+      const files = toolName === 'MultiEdit' && Array.isArray(input.files) ? input.files : [input];
+      for (const file of files) {
+        const targetPath = extractTargetFilePath(toolName, file ?? {}, workspaceRoots[0]);
+        if (!targetPath) return { decision: 'deny', reason: 'Missing file path', riskLevel: 'high' };
         const matchedSensitive = matchesAnyGlob(targetPath, this.config.sensitiveFilePatterns);
         if (matchedSensitive) {
           const ruleKey = `sensitive-file:${matchedSensitive}`;
@@ -679,7 +694,7 @@ export class PolicyEngine {
         }
       }
 
-      if (mode === 'default') {
+      if (mode === 'default' || mode === 'dontAsk') {
         const ruleKey = 'default-file-edit';
         if (!this.isSessionAllowed(toolName, ruleKey)) {
           return {
@@ -726,6 +741,9 @@ export class PolicyEngine {
             };
           }
         }
+        if (!isPathInsideWorkspace(targetPath, workspaceRoots) && !this.isSessionAllowed(toolName, 'outside-workspace-read')) {
+          return { decision: 'ask', reason: `Read outside workspace: ${targetPath}`, riskLevel: 'high', matchedRule: 'outside-workspace-read' };
+        }
       }
     }
 
@@ -738,6 +756,9 @@ export class PolicyEngine {
           riskLevel: 'medium',
           matchedRule: 'web-tools-disabled',
         };
+      }
+      if (mode !== 'plan' && !this.isSessionAllowed(toolName, 'network')) {
+        return { decision: 'ask', reason: `Approve network access for ${toolName}`, riskLevel: 'medium', matchedRule: 'network' };
       }
       return {
         decision: 'allow',

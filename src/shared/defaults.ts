@@ -88,7 +88,7 @@ export const DEFAULT_SENSITIVE_FILE_PATTERNS: string[] = [
 ];
 
 export const DEFAULT_SECURITY_POLICY: SecurityPolicyConfig = {
-  approvalMode: 'accept-edits',
+  approvalMode: 'default',
   customDenyPatterns: [],
   customAskPatterns: [],
   sensitiveFilePatterns: [...DEFAULT_SENSITIVE_FILE_PATTERNS],

@@ -202,6 +202,11 @@ export class VeloCodeViewProvider implements vscode.WebviewViewProvider, vscode.
     }
   }
 
+  private resetSessionPermissions(): void {
+    this.policyEngine.clearSessionApprovals();
+    this.postEvent({ kind: 'event:policyUpdated', payload: this.policyEngine.getConfig() });
+  }
+
   private readLocale(): Locale {
     const raw = vscode.workspace.getConfiguration('velocode').get<string>('locale', 'en');
     return raw === 'zh-CN' ? 'zh-CN' : 'en';
@@ -476,6 +481,22 @@ export class VeloCodeViewProvider implements vscode.WebviewViewProvider, vscode.
 
       case 'policy:update': {
         const p = params as Partial<SecurityPolicyConfig>;
+        if (p.approvalMode === 'bypassPermissions') {
+          const session = this.sessionManager.getActiveSession();
+          const zh = this.readLocale() === 'zh-CN';
+          const confirm = zh ? '仅在本会话启用' : 'Enable for this session';
+          const answer = await vscode.window.showWarningMessage(
+            zh ? '跳过常规权限确认？命令和文件修改可能直接执行。请仅在隔离环境中使用。'
+              : 'Skip routine permission checks? Commands and edits may run without approval. Use only in an isolated environment.',
+            { modal: true }, confirm,
+          );
+          if (answer !== confirm || !session || this.sessionManager.getActiveSession()?.id !== session.id) {
+            return this.policyEngine.getConfig() as RpcMethodMap[M]['result'];
+          }
+          const policy = this.policyEngine.enableSessionBypass();
+          this.postEvent({ kind: 'event:policyUpdated', payload: policy });
+          return policy as RpcMethodMap[M]['result'];
+        }
         const updated = this.policyEngine.updateConfig(p);
         const cfg = vscode.workspace.getConfiguration('velocode');
         if (p.approvalMode !== undefined) {
@@ -563,7 +584,7 @@ export class VeloCodeViewProvider implements vscode.WebviewViewProvider, vscode.
       }
 
       case 'session:new': {
-        this.policyEngine.clearSessionApprovals();
+        this.resetSessionPermissions();
         this.agentRunner.clearQueue();
         const activeSession = await this.sessionManager.createSession();
         await this.restoreSessionModel(activeSession);
@@ -592,7 +613,7 @@ export class VeloCodeViewProvider implements vscode.WebviewViewProvider, vscode.
 
       case 'session:select': {
         const p = params as RpcMethodMap['session:select']['params'];
-        this.policyEngine.clearSessionApprovals();
+        this.resetSessionPermissions();
         this.agentRunner.clearQueue();
         const activeSession = await this.sessionManager.selectSession(p.id, p.workspaceKey);
         await this.restoreSessionModel(activeSession);
@@ -601,7 +622,7 @@ export class VeloCodeViewProvider implements vscode.WebviewViewProvider, vscode.
 
       case 'session:fork': {
         const p = params as RpcMethodMap['session:fork']['params'];
-        this.policyEngine.clearSessionApprovals();
+        this.resetSessionPermissions();
         this.agentRunner.clearQueue();
         const res = await this.sessionManager.forkSession(p?.id, p?.upToMessageId, p?.workspaceKey);
         await this.restoreSessionModel(res.activeSession);
@@ -628,14 +649,18 @@ export class VeloCodeViewProvider implements vscode.WebviewViewProvider, vscode.
 
       case 'session:delete': {
         const p = params as RpcMethodMap['session:delete']['params'];
+        const previousId = this.sessionManager.getActiveSession()?.id;
         const res = await this.sessionManager.deleteSession(p.id, p.workspaceKey);
+        if (previousId !== res.activeSession?.id) this.resetSessionPermissions();
         await this.restoreSessionModel(res.activeSession);
         return res as RpcMethodMap[M]['result'];
       }
 
       case 'session:deleteBatch': {
         const p = params as RpcMethodMap['session:deleteBatch']['params'];
+        const previousId = this.sessionManager.getActiveSession()?.id;
         const res = await this.sessionManager.deleteSessions(p.items ?? []);
+        if (previousId !== res.activeSession?.id) this.resetSessionPermissions();
         await this.restoreSessionModel(res.activeSession);
         return res as RpcMethodMap[M]['result'];
       }

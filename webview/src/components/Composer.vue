@@ -15,12 +15,16 @@ import {
   Play,
   Hand,
   ShieldAlert,
+  ShieldCheck,
+  ShieldOff,
+  Ban,
   Plus,
   ScrollText,
   SquareSlash,
   Square,
   X,
 } from 'lucide-vue-next';
+import { normalizeApprovalMode } from '@shared/approvalModes';
 import type {
   ApprovalMode,
   AttachedContext,
@@ -65,7 +69,10 @@ type Menu = 'attach' | 'commands' | 'slash' | 'files' | 'model' | 'reasoning' | 
 const menu = ref<Menu | null>(null);
 const composerRef = ref<HTMLElement | null>(null);
 const filterRef = ref<HTMLInputElement | null>(null);
-const modeIcons = { plan: ScrollText, default: Hand, 'accept-edits': Code2, strict: ShieldAlert };
+const modeIcons = {
+  default: Hand, acceptEdits: Code2, plan: ScrollText, auto: ShieldCheck,
+  dontAsk: Ban, bypassPermissions: ShieldOff, strict: ShieldAlert,
+};
 
 function toggleMenu(name: Menu): void {
   menu.value = menu.value === name ? null : name;
@@ -76,23 +83,22 @@ function toggleMenu(name: Menu): void {
   }
 }
 
-const canonicalMode = computed<CanonicalApprovalMode>(() => {
-  if (props.approvalMode === 'plan') return 'plan';
-  if (props.approvalMode === 'default') return 'default';
-  if (props.approvalMode === 'strict' || props.approvalMode === 'strict-confirm') return 'strict';
-  return 'accept-edits';
+const canonicalMode = computed(() => normalizeApprovalMode(props.approvalMode));
+const modeOptions = computed(() => {
+  const options: Array<{ value: CanonicalApprovalMode; label: string; desc: string }> = [
+    { value: 'default', label: t('composer.modeDefaultLabel'), desc: t('composer.modeDefaultDesc') },
+    { value: 'acceptEdits', label: t('composer.modeAcceptEditsLabel'), desc: t('composer.modeAcceptEditsDesc') },
+    { value: 'plan', label: t('composer.modePlanLabel'), desc: t('composer.modePlanDesc') },
+    { value: 'auto', label: t('composer.modeAutoLabel'), desc: t('composer.modeAutoDesc') },
+    { value: 'dontAsk', label: t('composer.modeDontAskLabel'), desc: t('composer.modeDontAskDesc') },
+    { value: 'bypassPermissions', label: t('composer.modeBypassLabel'), desc: t('composer.modeBypassDesc') },
+  ];
+  if (canonicalMode.value === 'strict') {
+    options.push({ value: 'strict', label: t('composer.modeStrictLabel'), desc: t('composer.modeStrictDesc') });
+  }
+  return options;
 });
-
-const modeOptions = computed<Array<{ value: CanonicalApprovalMode; label: string; desc: string }>>(() => [
-  { value: 'plan', label: t('composer.modePlanLabel'), desc: t('composer.modePlanDesc') },
-  { value: 'default', label: t('composer.modeDefaultLabel'), desc: t('composer.modeDefaultDesc') },
-  { value: 'accept-edits', label: t('composer.modeAcceptEditsLabel'), desc: t('composer.modeAcceptEditsDesc') },
-  { value: 'strict', label: t('composer.modeStrictLabel'), desc: t('composer.modeStrictDesc') },
-]);
-
-const activeModeMeta = computed(
-  () => modeOptions.value.find((o) => o.value === canonicalMode.value) ?? modeOptions.value[2],
-);
+const activeModeMeta = computed(() => modeOptions.value.find(o => o.value === canonicalMode.value) ?? modeOptions.value[0]);
 
 function selectApprovalMode(mode: CanonicalApprovalMode): void {
   menu.value = null;
@@ -582,7 +588,7 @@ function onKeydown(e: KeyboardEvent): void {
           type="button"
           class="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10.5px] font-medium cursor-pointer shrink-0 transition-opacity hover:opacity-90"
           :style="{ backgroundColor: 'var(--vc-brand)', color: '#ffffff' }"
-          @click="selectApprovalMode('accept-edits')"
+          @click="selectApprovalMode('acceptEdits')"
         >
           <Play class="w-3 h-3" />
           <span>{{ t('composer.planApproveCta') }}</span>
@@ -707,7 +713,7 @@ function onKeydown(e: KeyboardEvent): void {
           <X class="size-3 shrink-0" />
         </button>
         <div class="ml-auto flex items-center gap-1 shrink-0 pl-1">
-          <button type="button" class="control mode-trigger vc-hover" :aria-expanded="menu === 'mode'"
+          <button type="button" class="control mode-trigger vc-hover" :class="{ elevated: canonicalMode === 'bypassPermissions' }" :aria-expanded="menu === 'mode'"
             :title="`${activeModeMeta.label}: ${activeModeMeta.desc}`" @click="toggleMenu('mode')">
             <component :is="modeIcons[canonicalMode]" class="size-4" />
             <span>{{ activeModeMeta.label }}</span>
@@ -717,7 +723,7 @@ function onKeydown(e: KeyboardEvent): void {
               <span>{{ t('composer.modeMenuTitle') }}</span>
               <span class="menu-description"><kbd>Shift</kbd> <kbd>Tab</kbd> {{ t('composer.switchMode') }}</span>
             </div>
-            <button v-for="opt in modeOptions" :key="opt.value" type="button" class="mode-item vc-hover"
+            <button v-for="opt in modeOptions" :key="opt.value" type="button" class="mode-item vc-hover" :class="{ elevated: opt.value === 'bypassPermissions' }"
               :aria-pressed="canonicalMode === opt.value" @click="selectApprovalMode(opt.value)">
               <component :is="modeIcons[opt.value]" class="size-4 mt-0.5" />
               <span class="min-w-0">
@@ -850,6 +856,7 @@ kbd { padding: 0 4px; border: 1px solid var(--vc-border); border-radius: 4px; fo
 }
 .control[aria-expanded='true'], .command-item.highlighted { background: var(--vc-bg-hover); }
 .mode-trigger { padding-inline: 6px; }
+.elevated { color: var(--vc-warn); }
 .effort { color: var(--vc-fg-muted); padding-right: 5px; }
 .effort svg { display: none; }
 .context-chip {
