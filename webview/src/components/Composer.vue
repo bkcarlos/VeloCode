@@ -713,6 +713,23 @@ function onKeydown(e: KeyboardEvent): void {
             </div>
           </div>
         </div>
+        <button v-if="processes.length" type="button" data-testid="background-bar"
+          class="control tasks-trigger shrink-0 whitespace-nowrap vc-hover"
+          :title="taskSummary" :aria-label="taskSummary" :aria-expanded="menu === 'tasks'"
+          :style="{ color: runningTasks ? 'var(--vc-success)' : 'var(--vc-fg-muted)' }"
+          @click="toggleMenu('tasks')">
+          <span v-if="runningTasks" class="size-1.5 rounded-full bg-current vc-dot-running" />
+          <ListChecks v-else class="size-3.5" />
+          <span class="tasks-label">{{ runningTasks ? t(runningTasks === 1 ? 'bg.oneTask' : 'bg.manyTasks', { count: runningTasks }) : t('bg.tasks') }}</span>
+          <span v-if="runningTasks" class="tasks-count">{{ runningTasks }}</span>
+          <span v-if="failedTasks" class="inline-flex items-center gap-0.5" :style="{ color: 'var(--vc-danger)' }">
+            <AlertTriangle class="size-3" />{{ failedTasks }}
+          </span>
+          <ChevronUp class="tasks-chevron size-3" :class="{ 'rotate-180': menu === 'tasks' }" />
+        </button>
+        <BackgroundProcessPanel v-if="menu === 'tasks' && processes.length" class="composer-popup w-full select-text"
+          :processes="processes" :summary="taskSummary"
+          @send-logs="menu = null; emit('sendLogs', $event)" @error="emit('error', $event)" />
         <button v-if="ideContext.activeFile && includeActiveFile" type="button" class="context-chip active-file"
           :title="`${ideContext.activeFile.relativePath} · ${t('composer.toggleActiveFileTitle')}`" @click="includeActiveFile = false">
           <FileText class="size-3 shrink-0" />
@@ -761,25 +778,6 @@ function onKeydown(e: KeyboardEvent): void {
             <ArrowUp class="w-4 h-4 stroke-[2.25]" />
           </button>
         </div>
-      </div>
-      <div v-if="processes.length" class="flex items-center gap-2 px-3 pb-1.5 text-[10px] select-none"
-        :style="{ color: 'var(--vc-fg-faint)' }">
-        <button v-if="processes.length" type="button" data-testid="background-bar"
-          class="inline-flex items-center gap-1 shrink-0 rounded vc-hover cursor-pointer text-[11px]"
-          :title="taskSummary" :aria-label="taskSummary" :aria-expanded="menu === 'tasks'"
-          :style="{ color: runningTasks ? 'var(--vc-success)' : 'var(--vc-fg-muted)' }"
-          @click="toggleMenu('tasks')">
-          <span v-if="runningTasks" class="size-1.5 rounded-full bg-current vc-dot-running" />
-          <ListChecks v-else class="size-3.5" />
-          {{ runningTasks ? t(runningTasks === 1 ? 'bg.oneTask' : 'bg.manyTasks', { count: runningTasks }) : t('bg.tasks') }}
-          <span v-if="failedTasks" class="inline-flex items-center gap-0.5" :style="{ color: 'var(--vc-danger)' }">
-            <AlertTriangle class="size-3" />{{ failedTasks }}
-          </span>
-          <ChevronUp class="size-3" :class="{ 'rotate-180': menu === 'tasks' }" />
-        </button>
-        <BackgroundProcessPanel v-if="menu === 'tasks' && processes.length" class="composer-popup w-full select-text"
-          :processes="processes" :summary="taskSummary"
-          @send-logs="menu = null; emit('sendLogs', $event)" @error="emit('error', $event)" />
       </div>
     </div>
   </div>
@@ -853,6 +851,8 @@ kbd { padding: 0 4px; border: 1px solid var(--vc-border); border-radius: 4px; fo
 .elevated { color: var(--vc-warn); }
 .effort { color: var(--vc-fg-muted); padding-right: 5px; }
 .effort svg { display: none; }
+.tasks-trigger { padding-inline: 4px; gap: 4px; font-size: 11px; }
+.tasks-count { display: none; }
 .context-chip {
   display: inline-flex;
   align-items: center;
@@ -870,6 +870,10 @@ kbd { padding: 0 4px; border: 1px solid var(--vc-border); border-radius: 4px; fo
 .send-button:disabled { background: var(--vc-brand-soft); color: var(--vc-brand); cursor: default; }
 .send-button:hover:enabled { background: var(--vc-brand-hover); }
 .vc-composer-shell { container-type: inline-size; anchor-scope: --effort; }
+@container (max-width: 460px) {
+  .tasks-label, .tasks-chevron { display: none; }
+  .tasks-count { display: inline; }
+}
 @container (max-width: 395px) {
   .mode-trigger span { display: none; }
   .active-file { max-width: 26%; }
