@@ -15,6 +15,7 @@ vi.mock('vscode', () => ({
 import type { ExtensionEventMessage } from '../shared/protocol.js';
 import type { ChatMessage, ExecutionBudgetConfig, ModelProfile, SessionDetail } from '../shared/types.js';
 import { AgentRunner } from '../extension/agent/AgentRunner.js';
+import { recentReviewContext, reviewAction } from '../extension/agent/AutoApproval.js';
 import { PolicyEngine } from '../extension/agent/PolicyEngine.js';
 
 function makeStreamResult(msg: AssistantMessage) {
@@ -133,9 +134,10 @@ function createHarness(
     debug: () => {},
   };
 
+  const policy = new PolicyEngine({ approvalMode });
   const runner = new AgentRunner(
     profileManager as never,
-    new PolicyEngine({ approvalMode }),
+    policy,
     snapshotManager as never,
     sessionManager as never,
     ideContextService as never,
@@ -150,7 +152,7 @@ function createHarness(
     },
   );
 
-  return { runner, events, session, persistSession: sessionManager.persistSession };
+  return { runner, events, session, policy, persistSession: sessionManager.persistSession };
 }
 
 describe('REQ-01 AgentRunner end-to-end execution guarantees', () => {
@@ -173,19 +175,45 @@ describe('REQ-01 AgentRunner end-to-end execution guarantees', () => {
     return dir;
   }
 
+  it('bounds review history and excludes system messages, attachments and thinking', () => {
+    const base = { id: 'old', createdAt: 1, role: 'user' as const, content: 'old' };
+    const recent = recentReviewContext([
+      base, { ...base, role: 'system' }, { ...base, content: '' },
+      { ...base, content: 'a'.repeat(2000), attachedImages: [] },
+      { ...base, role: 'assistant', content: 'proposal', thinking: 'private' },
+    ]);
+    expect(recent).toEqual([
+      { role: 'user', content: 'a'.repeat(600) + ' […] ' + 'a'.repeat(600), truncated: true },
+      { role: 'assistant', content: 'proposal', truncated: false },
+    ]);
+  });
+
+  it('asks on timeout even when the provider ignores abort, but denies user cancellation', async () => {
+    const stalled = () => new Promise<string>(() => {});
+    expect(await reviewAction(stalled, undefined, 10)).toEqual({ decision: 'ask', reason: 'AI review timed out' });
+    const controller = new AbortController();
+    const pending = reviewAction(stalled, controller.signal);
+    controller.abort();
+    expect(await pending).toMatchObject({ decision: 'deny' });
+  });
+
   it.each([
-    ['ALLOW', 'stop', true],
-    ['DENY', 'stop', false],
-    ['ALLOW maybe', 'stop', false],
-    ['ALLOW', 'length', false],
-    ['ALLOW', 'error', false],
-  ] as const)('auto approval: %s (%s)', async (text, stopReason, allowed) => {
+    ['ALLOW', 'stop', true, ''],
+    ['DENY', 'stop', false, ''],
+    ['{"decision":"ALLOW","reason":"within scope"}', 'stop', true, ''],
+    ['{"decision":"DENY","reason":"outside scope"}', 'stop', false, ''],
+    ['{"decision":"ASK","reason":"unclear target"}', 'stop', true, 'unclear target'],
+    ['ALLOW maybe', 'stop', false, 'Invalid AI review response'],
+    ['{"decision":"ALLOW"}', 'stop', false, 'Invalid AI review response'],
+    ['ALLOW', 'length', false, 'AI review request failed'],
+    ['ALLOW', 'error', true, 'AI review request failed'],
+  ] as const)('auto approval: %s (%s)', async (text, stopReason, allowed, promptReason) => {
     const cwd = await makeWorkspace();
     const file = path.join(cwd, 'approved.txt');
-    const review = vi.fn(async (model: Model<Api>) =>
+    const review = vi.fn(async (model: Model<Api>, _context: Context) =>
       makeAssistantMessage(model, [{ type: 'text', text }], stopReason));
     let first = true;
-    const { runner, events } = createHarness(
+    const { runner, events, session } = createHarness(
       cwd,
       { mode: 'unlimited', maxTurns: 0, maxTokenBudget: 0, loopBreakerThreshold: 4 },
       model => {
@@ -197,11 +225,68 @@ describe('REQ-01 AgentRunner end-to-end execution guarantees', () => {
       },
       review, undefined, 'auto',
     );
-    await runner.sendMessage('Write hello to approved.txt');
+    session.messages.push(
+      { id: 'u', role: 'user', content: 'Where should the greeting go?', createdAt: 1 },
+      { id: 'a', role: 'assistant', content: 'Write hello to approved.txt', createdAt: 2 },
+    );
+    await runner.sendMessage('ok 继续');
+    const request = () => events.find(e => e.kind === 'event:approvalRequest');
+    if (promptReason) {
+      const approval = await vi.waitFor(() => {
+        const event = request();
+        if (event?.kind !== 'event:approvalRequest') throw new Error('Waiting for manual review');
+        return event.payload.approval;
+      });
+      expect(approval.reason).toContain(promptReason);
+      await expect(fs.access(file)).rejects.toMatchObject({ code: 'ENOENT' });
+      expect(runner.respondApproval(approval.requestId, allowed ? 'allow' : 'deny').accepted).toBe(true);
+    }
     await waitForDone(events);
+    if (!promptReason) expect(request()).toBeUndefined();
+    if (text.includes('outside scope')) expect(JSON.stringify(events)).toContain('AI denied: outside scope');
     expect(review).toHaveBeenCalledTimes(1);
+    const context = review.mock.calls[0][1];
+    expect(context.messages).toHaveLength(1);
+    expect(context.messages[0].content).toEqual([{ type: 'text', text: expect.stringContaining('"userRequest":"ok 继续"') }]);
+    expect(JSON.stringify(context.messages)).toContain('Write hello to approved.txt');
     if (allowed) expect(await fs.readFile(file, 'utf8')).toBe('hello');
     else await expect(fs.access(file)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it.each(['before', 'during', 'manual'])('honors Plan mode switched %s approval', async stage => {
+    const cwd = await makeWorkspace();
+    const file = path.join(cwd, 'blocked.txt');
+    let first = true;
+    const review = vi.fn(async (model: Model<Api>): Promise<AssistantMessage> => {
+      if (stage === 'during') policy.updateConfig({ approvalMode: 'plan' });
+      const text = stage === 'manual' ? '{"decision":"ASK","reason":"confirm"}' : 'ALLOW';
+      return makeAssistantMessage(model, [{ type: 'text', text }], 'stop');
+    });
+    const { runner, events, policy } = createHarness(
+      cwd,
+      { mode: 'unlimited', maxTurns: 0, maxTokenBudget: 0, loopBreakerThreshold: 4 },
+      model => {
+        if (!first) return makeStreamResult(makeAssistantMessage(model, [{ type: 'text', text: 'Done' }], 'stop'));
+        first = false;
+        return makeStreamResult(makeAssistantMessage(model, [{
+          type: 'toolCall', id: 'blocked', name: 'Write', arguments: { file_path: file, content: 'test' },
+        }], 'toolUse'));
+      }, review, undefined, 'auto',
+    );
+    if (stage === 'before') policy.updateConfig({ approvalMode: 'plan' });
+    await runner.sendMessage('Write blocked.txt');
+    if (stage === 'manual') {
+      const id = await vi.waitFor(() => {
+        const event = events.find(e => e.kind === 'event:approvalRequest');
+        if (event?.kind !== 'event:approvalRequest') throw new Error('Waiting for manual review');
+        return event.payload.approval.requestId;
+      });
+      policy.updateConfig({ approvalMode: 'plan' });
+      runner.respondApproval(id, 'allow');
+    }
+    await waitForDone(events);
+    expect(review).toHaveBeenCalledTimes(stage === 'before' ? 0 : 1);
+    await expect(fs.access(file)).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
   it.each([false, true])('generates a first-turn topic with the fast model (manual rename: %s)', async (rename) => {

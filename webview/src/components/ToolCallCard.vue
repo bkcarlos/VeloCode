@@ -377,6 +377,14 @@ function onDecision(decision: ApprovalDecision): void {
       </div>
     </div>
 
+    <div
+      v-if="!expanded && tool.status === 'denied' && tool.resultPreview"
+      class="ml-3 mt-1 text-[11px] break-words"
+      :style="{ color: 'var(--vc-danger)' }"
+    >
+      {{ tool.resultPreview }}
+    </div>
+
     <!-- Claude Code Style Inline Permission Confirmation Card -->
     <div
       v-if="tool.status === 'awaiting-approval' && tool.approval"

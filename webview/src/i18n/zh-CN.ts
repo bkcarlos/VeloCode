@@ -214,7 +214,7 @@ export const zhCN: Record<MessageKey, string> = {
   'composer.modeDefaultLabel': '手动审批',
   'composer.modeAcceptEditsLabel': '自动采纳编辑',
   'composer.modeAutoLabel': '自动',
-  'composer.modeAutoDesc': '由当前模型审批需要确认的操作，未明确批准则拒绝',
+  'composer.modeAutoDesc': '由当前模型审批；无法判断、超时或请求失败时，由你确认',
   'composer.modeDontAskLabel': '不询问',
   'composer.modeDontAskDesc': '手动审批模式下需要确认的操作一律拒绝',
   'composer.modeBypassLabel': '跳过权限确认',

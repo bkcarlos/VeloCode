@@ -212,7 +212,7 @@ export const en = {
   'composer.modeDefaultLabel': 'Manual',
   'composer.modeAcceptEditsLabel': 'Accept Edits',
   'composer.modeAutoLabel': 'Auto',
-  'composer.modeAutoDesc': 'The current model reviews actions requiring approval. Deny unless explicitly approved.',
+  'composer.modeAutoDesc': 'The current model reviews actions. If unsure or unavailable, it asks you to confirm.',
   'composer.modeDontAskLabel': 'Don’t Ask',
   'composer.modeDontAskDesc': 'Block actions that would prompt in Manual mode',
   'composer.modeBypassLabel': 'Bypass Permissions',
