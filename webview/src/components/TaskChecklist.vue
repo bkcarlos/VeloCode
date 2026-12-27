@@ -15,9 +15,11 @@ const { t } = useI18n();
 
 const props = defineProps<{
   plan: TaskPlanState;
+  step?: number;
   isStreaming?: boolean;
 }>();
 
+const task = computed(() => props.step === undefined ? undefined : props.plan.items[props.step]);
 const manualExpanded = ref<boolean | null>(null);
 
 const totalCount = computed(() => props.plan.items.length);
@@ -35,32 +37,43 @@ const isExpanded = computed(() => {
   if (manualExpanded.value !== null) {
     return manualExpanded.value;
   }
-  return Boolean(props.isStreaming || !allDone.value);
+  return !task.value && Boolean(props.isStreaming || !allDone.value);
 });
 </script>
 
 <template>
   <div
     v-if="plan.items.length > 0"
-    class="rounded-lg border overflow-hidden text-xs"
+    class="overflow-hidden text-xs"
+    :class="task ? 'border-b' : 'rounded-lg border'"
     :style="{
       borderColor: allDone ? 'var(--vc-border-subtle)' : 'var(--vc-border)',
-      backgroundColor: 'var(--vc-bg-elevated)',
+      backgroundColor: task ? 'transparent' : 'var(--vc-bg-elevated)',
     }"
   >
     <button
       type="button"
       class="w-full flex items-center gap-2 px-2.5 py-1.5 text-left vc-hover cursor-pointer select-none"
+      :aria-expanded="isExpanded"
+      :title="plan.title || t('plan.defaultTitle')"
       @click="manualExpanded = !isExpanded"
     >
+      <Check v-if="task?.status === 'completed'" class="w-4 h-4 shrink-0 text-(--vc-success)" />
+      <Loader2 v-else-if="task?.status === 'in_progress' && isStreaming" class="w-4 h-4 shrink-0 animate-spin text-(--vc-brand)" />
+      <Circle v-else-if="task" class="w-3.5 h-3.5 shrink-0 text-(--vc-brand)" />
       <ListTodo
+        v-else
         class="w-3.5 h-3.5 shrink-0"
         :style="{ color: allDone ? 'var(--vc-success)' : 'var(--vc-brand)' }"
       />
-      <span class="font-medium truncate flex-1 min-w-0 text-[12px]" :style="{ color: 'var(--vc-fg)' }">
+      <span v-if="task" class="flex-1 min-w-0 break-words font-semibold">
+        {{ task.status === 'in_progress' && task.activeForm ? task.activeForm : task.content }}
+      </span>
+      <span v-else class="font-medium truncate flex-1 min-w-0 text-[12px]" :style="{ color: 'var(--vc-fg)' }">
         {{ plan.title || t('plan.defaultTitle') }}
       </span>
       <span
+        v-if="!task"
         class="font-mono text-[10.5px] px-1.5 py-0.2 rounded shrink-0"
         :style="{
           backgroundColor: allDone ? 'var(--vc-success-soft)' : 'var(--vc-bg-subtle)',
@@ -76,7 +89,7 @@ const isExpanded = computed(() => {
     </button>
 
     <!-- Subtle Progress Bar -->
-    <div class="h-[2px] w-full" :style="{ backgroundColor: 'var(--vc-border-subtle)' }">
+    <div v-if="!task" class="h-[2px] w-full" :style="{ backgroundColor: 'var(--vc-border-subtle)' }">
       <div
         class="h-full transition-all duration-300"
         :style="{

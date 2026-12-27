@@ -74,6 +74,7 @@ import MessageQueuePanel from './components/MessageQueuePanel.vue';
 import SettingsDrawer from './components/SettingsDrawer.vue';
 import SubAgentsPanel from './components/SubAgentsPanel.vue';
 import TaskChecklist from './components/TaskChecklist.vue';
+import { taskBoundaries } from './utils/taskTimeline';
 import ThinkingBlock from './components/ThinkingBlock.vue';
 import ToolCallCard from './components/ToolCallCard.vue';
 import ToolGroupRow from './components/ToolGroupRow.vue';
@@ -385,6 +386,7 @@ function showError(msg: string): void {
 
 // Chronological block builder with Claude Code-style exploration tool grouping
 type RenderBlock =
+  | { kind: 'task'; key: string; step?: number }
   | {
       kind: 'thinking';
       key: string;
@@ -529,12 +531,22 @@ function buildRenderBlocks(msg: ChatMessage): RenderBlock[] {
     return out;
   };
 
+  const starts = msg.plan?.items.length ? taskBoundaries(rawSegments, toolById, msg.plan) : undefined;
+  if (starts?.size === 0) blocks.push({ kind: 'task', key: `${msg.id}:plan` });
+
   rawSegments.forEach((seg, idx) => {
+    const step = starts?.get(idx);
+    if (step !== undefined) {
+      flushGroup();
+      hasPrecedingTextIntent = false;
+      precedingThinkingText = undefined;
+      blocks.push({ kind: 'task', key: `${msg.id}:task:${idx}`, step });
+    }
     if (seg.type === 'tool') {
       const tool = toolById.get(seg.toolUseId);
       if (!tool) return;
-      // TodoWrite / UpdatePlan render cleanly via dedicated TaskChecklist component (unless they errored)
-      if (PLAN_TOOL_NAMES.has(tool.toolName) && msg.plan && tool.status !== 'error') {
+      if (PLAN_TOOL_NAMES.has(tool.toolName) && msg.plan && !tool.isError &&
+          (tool.status === 'completed' || tool.status === 'running')) {
         return;
       }
       // Remember tool renders as an inline memory notice with Edit / Undo (REQ-13)
@@ -1564,17 +1576,16 @@ async function handleSlashCommand(cmd: string, arg?: string): Promise<void> {
 
         <!-- Assistant Turn (Interleaved Chronological Timeline) -->
         <HistoryTurn v-else class="group/assistant space-y-2.5" :virtual="longConversation && !msg.isStreaming">
-          <!-- Dynamic Task Checklist (TodoWrite / UpdatePlan) -->
-          <TaskChecklist
-            v-if="msg.plan && msg.plan.items.length > 0"
-            :plan="msg.plan"
-            :is-streaming="msg.isStreaming"
-          />
-
           <template v-for="block in buildRenderBlocks(msg)" :key="block.key">
+            <TaskChecklist
+              v-if="block.kind === 'task' && msg.plan"
+              :plan="msg.plan"
+              :step="block.step"
+              :is-streaming="msg.isStreaming"
+            />
             <!-- Streaming & Auto-Collapsing Thinking Chain -->
             <ThinkingBlock
-              v-if="block.kind === 'thinking'"
+              v-else-if="block.kind === 'thinking'"
               :text="block.text"
               :duration-label="block.durationLabel"
               :summary-hint="block.summaryHint"
