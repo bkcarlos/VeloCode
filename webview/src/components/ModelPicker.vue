@@ -146,7 +146,7 @@ function toggleOpen(): void {
     <!-- Upward Multi-Model Switcher Popover -->
     <div
       v-if="open"
-      class="absolute inset-x-0 bottom-full mb-2 z-30 max-h-[55vh] rounded-lg border shadow-xl overflow-y-auto flex flex-col"
+      class="absolute left-0 w-[360px] max-w-full bottom-full mb-2 z-30 max-h-[55vh] rounded-lg border shadow-xl overflow-y-auto flex flex-col"
       :style="{ backgroundColor: 'var(--vc-bg-elevated)', borderColor: 'var(--vc-border)' }"
       @click.stop
     >
@@ -159,7 +159,7 @@ function toggleOpen(): void {
         <input
           v-model="searchQuery"
           type="text"
-          class="flex-1 bg-transparent text-xs outline-none"
+          class="min-w-0 flex-1 bg-transparent text-xs outline-none"
           :placeholder="t('modelPicker.searchPlaceholder')"
         />
       </div>

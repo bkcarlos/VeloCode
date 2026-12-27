@@ -516,7 +516,7 @@ function onKeydown(e: KeyboardEvent): void {
       @dragleave="dragActive = false"
       @drop="onDrop"
     >
-      <div v-if="showSlashMenu" class="composer-popup flex flex-col">
+      <div v-if="showSlashMenu" class="composer-popup command-menu flex flex-col">
         <input ref="filterRef" v-model="slashQuery" type="text" class="command-filter"
           :placeholder="t('composer.filterCommands')" :aria-label="t('composer.filterCommands')"
           @input="activeSlashIdx = 0" @keydown="onKeydown" />
@@ -668,7 +668,7 @@ function onKeydown(e: KeyboardEvent): void {
             :aria-expanded="menu === 'reasoning'" @click="toggleMenu('reasoning')">
             <Brain class="size-3.5" /><span>{{ activeReasoningLabel }}</span>
           </button>
-          <div v-if="menu === 'reasoning'" class="composer-popup p-1">
+          <div v-if="menu === 'reasoning'" class="composer-popup reasoning-menu p-1">
             <div class="px-2 py-1 text-[10px] font-medium" :style="{ color: 'var(--vc-fg-muted)' }">
               {{ t('reasoning.menuTitle') }}
             </div>
@@ -712,7 +712,7 @@ function onKeydown(e: KeyboardEvent): void {
             <component :is="modeIcons[canonicalMode]" class="size-4" />
             <span>{{ activeModeMeta.label }}</span>
           </button>
-          <div v-if="menu === 'mode'" class="composer-popup p-1">
+          <div v-if="menu === 'mode'" class="composer-popup mode-menu p-1">
             <div class="menu-heading flex items-center justify-between gap-1">
               <span>{{ t('composer.modeMenuTitle') }}</span>
               <span class="menu-description"><kbd>Shift</kbd> <kbd>Tab</kbd> {{ t('composer.switchMode') }}</span>
@@ -788,7 +788,9 @@ function onKeydown(e: KeyboardEvent): void {
 <style scoped>
 .composer-popup {
   position: absolute;
-  inset: auto -1px calc(100% + 8px);
+  bottom: calc(100% + 8px);
+  left: 0;
+  max-width: 100%;
   z-index: 30;
   max-height: min(55vh, 420px);
   overflow-y: auto;
@@ -797,6 +799,15 @@ function onKeydown(e: KeyboardEvent): void {
   border: 1px solid var(--vc-border);
   border-radius: 9px;
   box-shadow: 0 4px 16px rgb(0 0 0 / 16%), 0 1px 3px rgb(0 0 0 / 10%);
+}
+.command-menu { width: 440px; }
+.attachment-menu { width: 240px; }
+.mode-menu { left: auto; right: 0; width: 340px; }
+.effort { anchor-name: --effort; }
+.reasoning-menu {
+  --menu-width: 220px;
+  width: var(--menu-width);
+  left: clamp(0px, anchor(--effort left, 0px), 100% - var(--menu-width));
 }
 .menu-heading { padding: 6px 9px; color: var(--vc-fg-muted); font-size: 12px; font-weight: 500; }
 .menu-description { color: var(--vc-fg-muted); font-size: 11px; font-weight: 400; }
@@ -857,7 +868,7 @@ kbd { padding: 0 4px; border: 1px solid var(--vc-border); border-radius: 4px; fo
 .send-button { background: var(--vc-brand); color: white; cursor: pointer; width: 27px; height: 27px; }
 .send-button:disabled { background: var(--vc-brand-soft); color: var(--vc-brand); cursor: default; }
 .send-button:hover:enabled { background: var(--vc-brand-hover); }
-.vc-composer-shell { container-type: inline-size; }
+.vc-composer-shell { container-type: inline-size; anchor-scope: --effort; }
 @container (max-width: 480px) {
   .running [data-testid='composer-steer'] span, .running .mode-trigger span { display: none; }
 }
