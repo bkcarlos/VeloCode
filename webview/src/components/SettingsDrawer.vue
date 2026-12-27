@@ -833,6 +833,15 @@ onUnmounted(() => {
                     : t('settings.modelPlaceholderAnthropic'))
               "
             />
+          </label>
+          <label class="block space-y-1">
+            <span class="opacity-75">{{ t('settings.fastModelId') }}</span>
+            <input
+              v-model.trim="form.smallFastModelId"
+              list="velocode-fetched-models"
+              class="w-full px-2 py-1.5 rounded border font-mono text-[11px] outline-none"
+              :style="{ backgroundColor: 'var(--vc-bg-input)', borderColor: 'var(--vc-border)' }"
+            />
             <datalist id="velocode-fetched-models">
               <option
                 v-for="m in editingProfile?.protocol === form.protocol ? editingProfile.availableModels ?? [] : []"

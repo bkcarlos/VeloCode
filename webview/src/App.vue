@@ -925,9 +925,12 @@ onMounted(async () => {
       case 'event:thinkingPrefsUpdated':
         thinkingPreferences.value = evt.payload;
         break;
-      case 'event:sessionsUpdated':
+      case 'event:sessionsUpdated': {
         sessions.value = evt.payload.sessions;
+        const current = sessions.value.find(s => s.id === activeSession.value.id);
+        if (current) activeSession.value.title = current.title;
         break;
+      }
       case 'event:profilesUpdated':
         profiles.value = evt.payload.profiles;
         activeProfileId.value = evt.payload.activeProfileId;

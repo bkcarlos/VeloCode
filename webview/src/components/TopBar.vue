@@ -5,12 +5,11 @@ import {
   ArchiveRestore,
   Check,
   CheckSquare,
-  ChevronDown,
   Download,
   FileCode2,
   FileJson,
-  FolderOpen,
   GitBranch,
+  History,
   Loader2,
   MessageSquare,
   Pencil,
@@ -49,7 +48,6 @@ const emit = defineEmits<{
 
 const showSessions = ref(false);
 const searchQuery = ref('');
-const scope = ref<'workspace' | 'all'>('workspace');
 const showArchived = ref(false);
 const selectMode = ref(false);
 const selectedKeys = ref<Set<string>>(new Set());
@@ -68,14 +66,8 @@ function itemKey(s: Pick<SessionSummary, 'id' | 'workspaceKey'>): string {
   return `${s.workspaceKey}:${s.id}`;
 }
 
-const displayTitle = computed(() =>
-  !props.activeSessionTitle || props.activeSessionTitle === 'New Chat'
-    ? t('topbar.newChat')
-    : props.activeSessionTitle,
-);
-
 const effectiveSessions = computed<SessionSummary[]>(() => {
-  if (scope.value === 'workspace' && !showArchived.value) {
+  if (!showArchived.value) {
     return props.sessions;
   }
   return scopedSessions.value;
@@ -121,11 +113,11 @@ const groupedSessions = computed<SessionGroup[]>(() => {
 async function refreshScopedList(): Promise<void> {
   try {
     const res = await rpc('session:list', {
-      scope: scope.value,
+      scope: 'workspace',
       includeArchived: showArchived.value,
     });
     scopedSessions.value = res.sessions;
-    if (scope.value === 'workspace' && !showArchived.value) {
+    if (!showArchived.value) {
       emit('sessionsRefreshed', res.sessions);
     }
   } catch {
@@ -145,7 +137,7 @@ async function runFullTextSearch(q: string): Promise<void> {
   try {
     const res = await rpc('session:search', {
       query: trimmed,
-      scope: scope.value,
+      scope: 'workspace',
       includeArchived: showArchived.value,
       limit: 30,
     });
@@ -169,7 +161,7 @@ watch(searchQuery, (q) => {
   searchTimer = setTimeout(() => void runFullTextSearch(q), 120);
 });
 
-watch([scope, showArchived], () => {
+watch(showArchived, () => {
   if (!showSessions.value) return;
   void refreshScopedList();
   if (searchQuery.value.trim()) {
@@ -353,24 +345,24 @@ onUnmounted(() => {
 <template>
   <header
     ref="headerRef"
-    class="relative flex items-center justify-between gap-2 px-2.5 h-9 border-b shrink-0 select-none"
+    class="relative flex items-center justify-end px-2.5 h-9 border-b shrink-0 select-none"
     :style="{ borderColor: 'var(--vc-border-subtle)', backgroundColor: 'var(--vc-bg)' }"
   >
-    <!-- Left: Conversation Switcher -->
-    <button
-      type="button"
-      class="flex items-center gap-1.5 px-2 py-1 rounded-md vc-hover cursor-pointer text-xs min-w-0 max-w-[75%]"
-      :title="t('topbar.switchSessionTitle')"
-      @click.stop="toggleSessions"
-    >
-      <span class="truncate font-medium" :style="{ color: 'var(--vc-fg)' }">
-        {{ displayTitle }}
-      </span>
-      <ChevronDown class="w-3.5 h-3.5 opacity-55 shrink-0" />
-    </button>
-
-    <!-- Right: Minimal Action Icons -->
+    <span
+      v-if="activeSessionTitle && activeSessionTitle !== 'New Chat'"
+      class="mr-auto min-w-0 truncate pr-2 text-xs font-medium"
+      :title="activeSessionTitle"
+    >{{ activeSessionTitle }}</span>
     <div class="flex items-center gap-0.5 shrink-0">
+      <button
+        type="button"
+        class="p-1.5 rounded-md vc-hover cursor-pointer"
+        :title="t('topbar.switchSessionTitle')"
+        :aria-expanded="showSessions"
+        @click.stop="toggleSessions"
+      >
+        <History class="w-4 h-4" />
+      </button>
       <button
         type="button"
         class="p-1.5 rounded-md vc-hover cursor-pointer disabled:opacity-40"
@@ -393,7 +385,7 @@ onUnmounted(() => {
     <!-- Past Conversations Popover (REQ-14) -->
     <div
       v-if="showSessions"
-      class="absolute left-2 top-10 z-30 w-[340px] max-w-[calc(100vw-16px)] rounded-lg border shadow-2xl overflow-hidden flex flex-col"
+      class="absolute right-2 top-10 z-30 w-[340px] max-w-[calc(100vw-16px)] rounded-lg border shadow-2xl overflow-hidden flex flex-col"
       :style="{ backgroundColor: 'var(--vc-bg-elevated)', borderColor: 'var(--vc-border)' }"
       @click.stop
     >
@@ -480,43 +472,9 @@ onUnmounted(() => {
         >
           <X class="w-3 h-3" />
         </button>
-      </div>
-
-      <!-- Scope & Archived Filters -->
-      <div
-        class="px-2 py-1 border-b flex items-center justify-between gap-1 text-[10.5px]"
-        :style="{ borderColor: 'var(--vc-border-subtle)', backgroundColor: 'var(--vc-bg)' }"
-      >
-        <div class="inline-flex items-center rounded p-0.5 gap-0.5" :style="{ backgroundColor: 'var(--vc-bg-elevated)' }">
-          <button
-            type="button"
-            class="px-1.5 py-0.5 rounded cursor-pointer transition-colors"
-            :style="
-              scope === 'workspace'
-                ? { backgroundColor: 'var(--vc-bg-selected)', color: 'var(--vc-fg)' }
-                : { color: 'var(--vc-fg-muted)' }
-            "
-            @click="scope = 'workspace'"
-          >
-            {{ t('topbar.scopeWorkspace') }}
-          </button>
-          <button
-            type="button"
-            class="px-1.5 py-0.5 rounded cursor-pointer transition-colors"
-            :style="
-              scope === 'all'
-                ? { backgroundColor: 'var(--vc-bg-selected)', color: 'var(--vc-fg)' }
-                : { color: 'var(--vc-fg-muted)' }
-            "
-            @click="scope = 'all'"
-          >
-            {{ t('topbar.scopeAll') }}
-          </button>
-        </div>
-
         <button
           type="button"
-          class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded cursor-pointer vc-hover"
+          class="inline-flex shrink-0 items-center gap-1 text-[10.5px] px-1.5 py-0.5 rounded cursor-pointer vc-hover"
           :style="
             showArchived
               ? { backgroundColor: 'var(--vc-bg-selected)', color: 'var(--vc-fg)' }
@@ -575,10 +533,6 @@ onUnmounted(() => {
             </div>
 
             <div class="flex flex-wrap items-center gap-1.5 pl-5 text-[10px]" :style="{ color: 'var(--vc-fg-faint)' }">
-              <span v-if="scope === 'all' && hit.session.workspaceName" class="inline-flex items-center gap-0.5">
-                <FolderOpen class="w-2.5 h-2.5" />
-                {{ hit.session.workspaceName }}
-              </span>
               <span v-if="hit.session.gitBranch" class="inline-flex items-center gap-0.5 font-mono">
                 <GitBranch class="w-2.5 h-2.5" />
                 {{ hit.session.gitBranch }}
@@ -674,10 +628,6 @@ onUnmounted(() => {
                   <span v-if="s.changedFilesCount && s.changedFilesCount > 0" class="inline-flex items-center gap-0.5">
                     <FileCode2 class="w-2.5 h-2.5 shrink-0" />
                     {{ t('topbar.filesChangedCount', { count: s.changedFilesCount }) }}
-                  </span>
-                  <span v-if="scope === 'all' && s.workspaceName" class="inline-flex items-center gap-0.5 truncate max-w-[90px]">
-                    <FolderOpen class="w-2.5 h-2.5 shrink-0" />
-                    <span class="truncate">{{ s.workspaceName }}</span>
                   </span>
                 </div>
               </div>

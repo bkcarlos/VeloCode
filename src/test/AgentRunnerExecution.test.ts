@@ -97,6 +97,7 @@ function createHarness(
 
   const sessionManager = {
     getActiveSession: () => session,
+    persistSession: vi.fn(async (_session: SessionDetail) => {}),
     listSessions: async () => [session],
     appendMessage: async (msg: ChatMessage) => {
       session.messages.push(msg);
@@ -148,7 +149,7 @@ function createHarness(
     },
   );
 
-  return { runner, events, session };
+  return { runner, events, session, persistSession: sessionManager.persistSession };
 }
 
 describe('REQ-01 AgentRunner end-to-end execution guarantees', () => {
@@ -170,6 +171,27 @@ describe('REQ-01 AgentRunner end-to-end execution guarantees', () => {
     );
     return dir;
   }
+
+  it.each([false, true])('generates a first-turn topic with the fast model (manual rename: %s)', async (rename) => {
+    const complete = vi.fn(async (model: Model<Api>) => {
+      if (rename) session.title = '手动标题';
+      return makeAssistantMessage(model, [{ type: 'text', text: '“工具栏布局”' }], 'stop');
+    });
+    const { runner, events, session, persistSession } = createHarness(
+      await makeWorkspace(),
+      { mode: 'unlimited', maxTurns: 0, maxTokenBudget: 0, loopBreakerThreshold: 4 },
+      model => makeStreamResult(makeAssistantMessage(model, [{ type: 'text', text: 'OK' }], 'stop')),
+      complete,
+      { smallFastModelId: 'claude-haiku-4-5' },
+    );
+    session.title = 'New Chat';
+    await runner.sendMessage('帮我调整工具栏布局');
+    await waitForDone(events);
+    expect(complete).toHaveBeenCalledTimes(1);
+    expect(complete.mock.calls[0][0].id).toBe('claude-haiku-4-5');
+    expect(session.title).toBe(rename ? '手动标题' : '工具栏布局');
+    expect(persistSession).toHaveBeenCalledTimes(rename ? 0 : 1);
+  });
 
   it('AC1: executes more than 50 consecutive tool calls (55 steps) in default Unlimited mode without truncation', async () => {
     const cwd = await makeWorkspace();

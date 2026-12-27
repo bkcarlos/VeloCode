@@ -453,6 +453,7 @@ export const zhCN: Record<MessageKey, string> = {
   'settings.chatGPTModel': '订阅可用模型',
   'settings.fieldBaseUrl': 'Base URL',
   'settings.baseUrlPlaceholderOpenAi': 'https://api.openai.com/v1 或兼容网关地址',
+  'settings.fastModelId': '轻量模型 ID（对话主题与上下文压缩，可选）',
   'settings.fieldModelId': '默认 Model ID（留空保存时自动从接口拉取）',
   'settings.modelPlaceholderOpenAi': '留空自动获取，或输入如 gpt-4o / deepseek-chat',
   'settings.modelPlaceholderGemini': '留空自动获取，或输入如 gemini-2.5-pro',

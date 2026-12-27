@@ -451,6 +451,7 @@ export const en = {
   'settings.chatGPTModel': 'Available ChatGPT models',
   'settings.fieldBaseUrl': 'Base URL',
   'settings.baseUrlPlaceholderOpenAi': 'https://api.openai.com/v1 or compatible gateway',
+  'settings.fastModelId': 'Fast model ID (chat titles and compaction, optional)',
   'settings.fieldModelId': 'Default Model ID (leave blank to auto-fetch on save)',
   'settings.modelPlaceholderOpenAi': 'Auto-fetch if blank, e.g. gpt-4o / deepseek-chat',
   'settings.modelPlaceholderGemini': 'Auto-fetch if blank, e.g. gemini-2.5-pro',
