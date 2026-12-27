@@ -93,20 +93,14 @@
         "velocode.approvalMode": {
           "type": "string",
           "enum": [
-            "default", "acceptEdits", "plan", "auto", "dontAsk",
-            "manual", "accept-edits", "strict", "silent-safe", "strict-confirm"
+            "default", "acceptEdits", "plan", "auto", "dontAsk"
           ],
           "enumDescriptions": [
             "Manual: ask before edits and non-read-only commands.",
             "Accept workspace edits and simple mkdir/touch commands.",
             "Plan: inspect without modifying files.",
             "Auto (local rules): allow routine edits and deny actions requiring approval.",
-            "Don't ask: deny actions that require manual approval.",
-            "Alias for default.",
-            "Legacy alias for acceptEdits.",
-            "Legacy strict mode: confirm file edits and shell commands.",
-            "Legacy alias for acceptEdits.",
-            "Legacy alias for strict."
+            "Don't ask: deny actions that require manual approval."
           ],
           "default": "default",
           "description": "Tool permission mode. Bypass permissions is available only through explicit session confirmation."

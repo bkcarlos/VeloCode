@@ -14,8 +14,6 @@ export function parseApprovalMode(value: string): CanonicalApprovalMode | undefi
     case 'auto': return 'auto';
     case 'dontask': return 'dontAsk';
     case 'bypasspermissions': return 'bypassPermissions';
-    case 'strict':
-    case 'strict-confirm': return 'strict';
   }
 }
 

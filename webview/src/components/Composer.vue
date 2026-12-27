@@ -14,7 +14,6 @@ import {
   Navigation,
   Play,
   Hand,
-  ShieldAlert,
   ShieldCheck,
   ShieldOff,
   Ban,
@@ -24,7 +23,8 @@ import {
   Square,
   X,
 } from 'lucide-vue-next';
-import { normalizeApprovalMode } from '@shared/approvalModes';
+import { useApprovalModes } from '../useApprovalModes';
+import { modeCycle, normalizeApprovalMode } from '@shared/approvalModes';
 import type {
   ApprovalMode,
   AttachedContext,
@@ -71,7 +71,7 @@ const composerRef = ref<HTMLElement | null>(null);
 const filterRef = ref<HTMLInputElement | null>(null);
 const modeIcons = {
   default: Hand, acceptEdits: Code2, plan: ScrollText, auto: ShieldCheck,
-  dontAsk: Ban, bypassPermissions: ShieldOff, strict: ShieldAlert,
+  dontAsk: Ban, bypassPermissions: ShieldOff,
 };
 
 function toggleMenu(name: Menu): void {
@@ -84,21 +84,9 @@ function toggleMenu(name: Menu): void {
 }
 
 const canonicalMode = computed(() => normalizeApprovalMode(props.approvalMode));
-const modeOptions = computed(() => {
-  const options: Array<{ value: CanonicalApprovalMode; label: string; desc: string }> = [
-    { value: 'default', label: t('composer.modeDefaultLabel'), desc: t('composer.modeDefaultDesc') },
-    { value: 'acceptEdits', label: t('composer.modeAcceptEditsLabel'), desc: t('composer.modeAcceptEditsDesc') },
-    { value: 'plan', label: t('composer.modePlanLabel'), desc: t('composer.modePlanDesc') },
-    { value: 'auto', label: t('composer.modeAutoLabel'), desc: t('composer.modeAutoDesc') },
-    { value: 'dontAsk', label: t('composer.modeDontAskLabel'), desc: t('composer.modeDontAskDesc') },
-    { value: 'bypassPermissions', label: t('composer.modeBypassLabel'), desc: t('composer.modeBypassDesc') },
-  ];
-  if (canonicalMode.value === 'strict') {
-    options.push({ value: 'strict', label: t('composer.modeStrictLabel'), desc: t('composer.modeStrictDesc') });
-  }
-  return options;
-});
-const activeModeMeta = computed(() => modeOptions.value.find(o => o.value === canonicalMode.value) ?? modeOptions.value[0]);
+const allModes = useApprovalModes();
+const modeOptions = computed(() => allModes.value.filter(o => modeCycle.includes(o.value)));
+const activeModeMeta = computed(() => allModes.value.find(o => o.value === canonicalMode.value) ?? allModes.value[0]);
 
 function selectApprovalMode(mode: CanonicalApprovalMode): void {
   menu.value = null;
@@ -723,7 +711,7 @@ function onKeydown(e: KeyboardEvent): void {
               <span>{{ t('composer.modeMenuTitle') }}</span>
               <span class="menu-description"><kbd>Shift</kbd> <kbd>Tab</kbd> {{ t('composer.switchMode') }}</span>
             </div>
-            <button v-for="opt in modeOptions" :key="opt.value" type="button" class="mode-item vc-hover" :class="{ elevated: opt.value === 'bypassPermissions' }"
+            <button v-for="opt in modeOptions" :key="opt.value" type="button" class="mode-item vc-hover"
               :aria-pressed="canonicalMode === opt.value" @click="selectApprovalMode(opt.value)">
               <component :is="modeIcons[opt.value]" class="size-4 mt-0.5" />
               <span class="min-w-0">

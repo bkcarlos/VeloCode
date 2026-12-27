@@ -86,7 +86,7 @@ async function waitUntil(pred: () => boolean, timeoutMs = 10_000): Promise<void>
 function createHarness(
   cwd: string,
   streamFn: (model: Model<Api>, ctx: Context) => ReturnType<typeof makeStream> | Promise<ReturnType<typeof makeStream>>,
-  approvalMode: 'silent-safe' | 'strict-confirm' = 'silent-safe',
+  approvalMode: 'silent-safe' | 'default' = 'silent-safe',
 ) {
   const events: ExtensionEventMessage[] = [];
   const session: SessionDetail = {
@@ -371,7 +371,7 @@ describe('REQ-03 Queue & Steering end-to-end', () => {
         }
         return makeStream(assistant(model, [{ type: 'text', text: 'done' }], 'stop'));
       },
-      'strict-confirm',
+      'default',
     );
 
     await runner.submitMessage('edit a.txt');

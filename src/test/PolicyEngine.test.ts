@@ -100,8 +100,8 @@ describe('PolicyEngine', () => {
     expect(stillDenied.decision).toBe('deny');
   });
 
-  it('prompts for routine mutations in strict-confirm mode', () => {
-    const engine = new PolicyEngine({ approvalMode: 'strict-confirm' });
+  it('prompts for routine mutations in default mode', () => {
+    const engine = new PolicyEngine({ approvalMode: 'default' });
 
     expect(
       engine.evaluate('Edit', { file_path: '/workspace/my-project/src/app.ts' }, workspaceRoots)
@@ -112,7 +112,7 @@ describe('PolicyEngine', () => {
       engine.evaluate('Bash', { command: 'pnpm test' }, workspaceRoots).decision,
     ).toBe('ask');
 
-    // Read of normal code stays silent even in strict-confirm
+    // Read of normal code stays silent even in default
     expect(
       engine.evaluate('Read', { file_path: '/workspace/my-project/src/app.ts' }, workspaceRoots)
         .decision,

@@ -611,43 +611,26 @@ export class PolicyEngine {
         }
       }
 
-      if (mode !== 'strict') {
-        if (isReadOnlyShellCommand(command)) {
-          return {
-            decision: 'allow',
-            reason: 'Read-only inspection command allowed',
-            riskLevel: 'low',
-          };
-        }
-        const ruleKey = suggestedPrefix ? `default-bash:${suggestedPrefix}` : 'default-bash';
-        if (this.isSessionAllowed(toolName, ruleKey)) {
-          return {
-            decision: 'allow',
-            reason: `Allowed for current session (${ruleKey})`,
-            riskLevel: 'medium',
-          };
-        }
-        return {
-          decision: 'ask',
-          reason: 'Approve shell command execution',
-          riskLevel: 'medium',
-          matchedRule: ruleKey,
-          suggestedPrefix,
-        };
-      }
-
-      if (this.isSessionAllowed(toolName, 'strict-bash')) {
+      if (isReadOnlyShellCommand(command)) {
         return {
           decision: 'allow',
-          reason: 'Allowed for current session (strict-bash)',
+          reason: 'Read-only inspection command allowed',
+          riskLevel: 'low',
+        };
+      }
+      const ruleKey = suggestedPrefix ? `default-bash:${suggestedPrefix}` : 'default-bash';
+      if (this.isSessionAllowed(toolName, ruleKey)) {
+        return {
+          decision: 'allow',
+          reason: `Allowed for current session (${ruleKey})`,
           riskLevel: 'medium',
         };
       }
       return {
         decision: 'ask',
-        reason: 'Strict confirmation mode: approve shell command execution',
+        reason: 'Approve shell command execution',
         riskLevel: 'medium',
-        matchedRule: 'strict-bash',
+        matchedRule: ruleKey,
         suggestedPrefix,
       };
     }
@@ -700,18 +683,6 @@ export class PolicyEngine {
           return {
             decision: 'ask',
             reason: `Default mode: approve ${toolName} file modification`,
-            riskLevel: 'medium',
-            matchedRule: ruleKey,
-          };
-        }
-      }
-
-      if (mode === 'strict') {
-        const ruleKey = 'strict-file-edit';
-        if (!this.isSessionAllowed(toolName, ruleKey)) {
-          return {
-            decision: 'ask',
-            reason: `Strict confirmation mode: approve ${toolName} file modification`,
             riskLevel: 'medium',
             matchedRule: ruleKey,
           };

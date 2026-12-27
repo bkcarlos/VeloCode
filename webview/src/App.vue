@@ -74,7 +74,7 @@ import MessageQueuePanel from './components/MessageQueuePanel.vue';
 import SettingsDrawer from './components/SettingsDrawer.vue';
 import SubAgentsPanel from './components/SubAgentsPanel.vue';
 import TaskChecklist from './components/TaskChecklist.vue';
-import { nextApprovalMode, parseApprovalMode } from '@shared/approvalModes';
+import { modeCycle, nextApprovalMode, parseApprovalMode } from '@shared/approvalModes';
 import { groupTimelineDiffs } from './utils/diffTimeline';
 import { taskBoundaries } from './utils/taskTimeline';
 import ThinkingBlock from './components/ThinkingBlock.vue';
@@ -1270,7 +1270,8 @@ async function handleSlashCommand(cmd: string, arg?: string): Promise<void> {
       if (!arg?.trim()) await handleToggleApprovalMode();
       else {
         const target = parseApprovalMode(arg);
-        if (target) await handleChangeApprovalMode(target);
+        if (target && modeCycle.includes(target)) await handleChangeApprovalMode(target);
+        else if (target) openSettingsTab('security');
       }
       break;
     }

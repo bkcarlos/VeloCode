@@ -123,7 +123,7 @@ describe('REQ-02 ThinkingIntent helpers', () => {
     expect(mixedIntentEn).toContain('1 command');
   });
 
-  it('TodoWrite and UpdatePlan tools publish normalized TaskPlanState and pass strict-confirm policy silently', async () => {
+  it('TodoWrite and UpdatePlan tools publish normalized TaskPlanState and pass default policy silently', async () => {
     const published: TaskPlanState[] = [];
     const tools = createCodingTools(process.cwd(), Type, {
       onPlanUpdate: (plan) => published.push(plan),
@@ -133,7 +133,7 @@ describe('REQ-02 ThinkingIntent helpers', () => {
     expect(byName.has('TodoWrite')).toBe(true);
     expect(byName.has('UpdatePlan')).toBe(true);
 
-    const policy = new PolicyEngine({ approvalMode: 'strict-confirm' });
+    const policy = new PolicyEngine({ approvalMode: 'default' });
     expect(policy.evaluate('TodoWrite', { todos: [] }, [process.cwd()]).decision).toBe('allow');
     expect(policy.evaluate('UpdatePlan', { steps: [] }, [process.cwd()]).decision).toBe('allow');
 

@@ -11,7 +11,7 @@ import {
   isReadOnlyShellCommand,
   PolicyEngine,
 } from '../extension/agent/PolicyEngine.js';
-import { nextApprovalMode, parseApprovalMode } from '../shared/approvalModes.js';
+import { nextApprovalMode, normalizeApprovalMode, parseApprovalMode } from '../shared/approvalModes.js';
 import { runToolHooks } from '../extension/agent/ToolHookRunner.js';
 
 const tmpDirs: string[] = [];
@@ -93,6 +93,11 @@ describe('REQ-16 Permission Modes (Plan Mode), Persistent Allowlist, Hooks & San
     expect(acceptEngine.evaluate('Bash', { command: 'touch a', cwd: '/tmp' }, workspaceRoots).decision).toBe('ask');
   });
 
+  it.each(['strict', 'strict-confirm'])('falls back to default for removed mode %s', mode => {
+    expect(parseApprovalMode(mode)).toBeUndefined();
+    expect(normalizeApprovalMode(mode)).toBe('default');
+  });
+
   it('cycles interactive modes without enabling bypass or dontAsk', () => {
     expect(new PolicyEngine().getCanonicalMode()).toBe('default');
     expect(['default', 'acceptEdits', 'plan', 'auto', 'bypassPermissions'].map(nextApprovalMode))
@@ -128,7 +133,7 @@ describe('REQ-16 Permission Modes (Plan Mode), Persistent Allowlist, Hooks & San
     expect(extractCommandPrefix('pnpm test src/a.test.ts')).toBe('pnpm test');
     expect(extractCommandPrefix('npm run build -- --watch')).toBe('npm run build');
 
-    const engine1 = new PolicyEngine({ approvalMode: 'strict' });
+    const engine1 = new PolicyEngine({ approvalMode: 'default' });
     expect(engine1.evaluate('Bash', { command: 'pnpm test src/a.test.ts' }, workspaceRoots).decision).toBe('ask');
 
     const savedConfig = engine1.allowCommandPrefixPermanently('pnpm test');
@@ -147,7 +152,7 @@ describe('REQ-16 Permission Modes (Plan Mode), Persistent Allowlist, Hooks & San
     expect(engine2.evaluate('Bash', { command: 'pnpm test' }, workspaceRoots).decision).toBe('deny');
 
     // Hard deny rules can never be bypassed by prefix allowlist
-    engine2.updateConfig({ approvalMode: 'strict', allowedCommandPrefixes: ['rm'] });
+    engine2.updateConfig({ approvalMode: 'default', allowedCommandPrefixes: ['rm'] });
     expect(engine2.evaluate('Bash', { command: 'rm -rf /' }, workspaceRoots).decision).toBe('deny');
   });
 

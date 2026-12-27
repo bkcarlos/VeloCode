@@ -32,6 +32,9 @@ import type {
 import { sameOrigin } from '@shared/sameOrigin';
 import { canUseProfile, isOAuth, oauthDefaults } from '@shared/oauth';
 import { rpc } from '../bridge/vscodeApi';
+import { useApprovalModes } from '../useApprovalModes';
+import { normalizeApprovalMode } from '@shared/approvalModes';
+import type { CanonicalApprovalMode } from '@shared/types';
 import { useI18n } from '../i18n';
 import MemoryPanel from './MemoryPanel.vue';
 import McpPanel from './McpPanel.vue';
@@ -318,6 +321,18 @@ const sandboxAllowNetwork = ref(true);
 const enableWebTools = ref(true);
 const savingPolicy = ref(false);
 const policySavedToast = ref(false);
+
+const approvalModes = useApprovalModes();
+const activeMode = computed(() => normalizeApprovalMode(props.securityPolicy.approvalMode));
+async function changeMode(approvalMode: CanonicalApprovalMode): Promise<void> {
+  if (savingPolicy.value || approvalMode === activeMode.value) return;
+  savingPolicy.value = true;
+  try {
+    emit('policyUpdated', await rpc('policy:update', { approvalMode }));
+  } finally {
+    savingPolicy.value = false;
+  }
+}
 
 function addHookRow(): void {
   hooksDraft.value.push({
@@ -1133,6 +1148,16 @@ onUnmounted(() => {
               {{ t('security.introDesc') }}
             </p>
           </div>
+
+          <fieldset class="rounded-md border p-2.5 space-y-1" :style="{ borderColor: 'var(--vc-border)' }" :disabled="savingPolicy">
+            <legend class="font-medium">{{ t('security.permissionMode') }}</legend>
+            <button v-for="mode in approvalModes" :key="mode.value" type="button"
+              class="vc-hover w-full flex gap-2 items-start text-left rounded p-1.5 cursor-pointer"
+              :aria-pressed="activeMode === mode.value" @click="changeMode(mode.value)">
+              <span aria-hidden="true" class="w-3">{{ activeMode === mode.value ? '✓' : '' }}</span>
+              <span>{{ mode.label }}<small class="block opacity-75">{{ mode.desc }}</small></span>
+            </button>
+          </fieldset>
 
           <label class="block space-y-1">
             <span class="font-medium">{{ t('security.denyPatternsLabel') }}</span>

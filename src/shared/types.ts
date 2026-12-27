@@ -52,10 +52,10 @@ export interface SaveProfileInput {
   timeoutMs?: number;
 }
 
-export type CanonicalApprovalMode = 'default' | 'acceptEdits' | 'plan' | 'auto' | 'dontAsk' | 'bypassPermissions' | 'strict';
+export type CanonicalApprovalMode = 'default' | 'acceptEdits' | 'plan' | 'auto' | 'dontAsk' | 'bypassPermissions';
 
-/** Persisted aliases remain readable, including VeloCode's legacy strict mode. */
-export type ApprovalMode = CanonicalApprovalMode | 'manual' | 'accept-edits' | 'silent-safe' | 'strict-confirm';
+/** Persisted aliases remain readable. */
+export type ApprovalMode = CanonicalApprovalMode | 'manual' | 'accept-edits' | 'silent-safe';
 
 export interface ToolHookConfig {
   id: string;
