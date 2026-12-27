@@ -21,10 +21,17 @@ import {
   Square,
   Trash2,
   X,
+  createLucideIcon,
 } from 'lucide-vue-next';
 import type { SessionSearchResult, SessionSearchSnippet, SessionSummary } from '@shared/types';
 import { rpc } from '../bridge/vscodeApi';
 import { useI18n } from '../i18n';
+
+const ClockPlus = createLucideIcon('ClockPlus', [
+  ['path', { d: 'M12 6v6l3 1.5', key: 'hands' }],
+  ['path', { d: 'M21.92 10.75a10 10 0 1 0-11.17 11.17', key: 'face' }],
+  ['path', { d: 'M16 19h6M19 16v6', key: 'plus' }],
+]);
 
 const { t } = useI18n();
 
@@ -370,7 +377,7 @@ onUnmounted(() => {
         :disabled="isRunning"
         @click="emit('newSession')"
       >
-        <Plus class="w-4 h-4" />
+        <ClockPlus class="w-4 h-4" />
       </button>
       <button
         type="button"
