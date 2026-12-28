@@ -15,7 +15,7 @@ vi.mock('vscode', () => ({
 import type { ExtensionEventMessage } from '../shared/protocol.js';
 import type { ChatMessage, ExecutionBudgetConfig, ModelProfile, SessionDetail } from '../shared/types.js';
 import { AgentRunner } from '../extension/agent/AgentRunner.js';
-import { recentReviewContext, reviewAction } from '../extension/agent/AutoApproval.js';
+import { recentReviewContext, reviewAction, REVIEW_PROMPT } from '../extension/agent/AutoApproval.js';
 import { PolicyEngine } from '../extension/agent/PolicyEngine.js';
 
 function makeStreamResult(msg: AssistantMessage) {
@@ -175,16 +175,27 @@ describe('REQ-01 AgentRunner end-to-end execution guarantees', () => {
     return dir;
   }
 
-  it('bounds review history and excludes system messages, attachments and thinking', () => {
+  it('clarifies that committing authorizes staging without authorizing unrelated actions', () => {
+    expect(REVIEW_PROMPT).toContain('ordinary local staging (git add)');
+    expect(REVIEW_PROMPT).toContain('do not require a separate confirmation merely because staging changes the Git index');
+    expect(REVIEW_PROMPT).toContain('does not authorize pushing');
+    expect(REVIEW_PROMPT).toContain('including chained commands and paths');
+  });
+
+  it('includes the last four non-empty user messages without truncating long text', () => {
     const base = { id: 'old', createdAt: 1, role: 'user' as const, content: 'old' };
     const recent = recentReviewContext([
-      base, { ...base, role: 'system' }, { ...base, content: '' },
+      base, { ...base, content: 'first' }, { ...base, role: 'system' },
+      { ...base, content: 'second' }, { ...base, role: 'assistant', content: 'proposal', thinking: 'private' },
+      { ...base, content: 'third' }, { ...base, content: '  ' },
       { ...base, content: 'a'.repeat(2000), attachedImages: [] },
-      { ...base, role: 'assistant', content: 'proposal', thinking: 'private' },
+      { ...base, role: 'assistant', content: 'latest response' },
     ]);
     expect(recent).toEqual([
-      { role: 'user', content: 'a'.repeat(600) + ' […] ' + 'a'.repeat(600), truncated: true },
-      { role: 'assistant', content: 'proposal', truncated: false },
+      { role: 'user', content: 'first' },
+      { role: 'user', content: 'second' },
+      { role: 'user', content: 'third' },
+      { role: 'user', content: 'a'.repeat(2000) },
     ]);
   });
 
@@ -248,7 +259,8 @@ describe('REQ-01 AgentRunner end-to-end execution guarantees', () => {
     const context = review.mock.calls[0][1];
     expect(context.messages).toHaveLength(1);
     expect(context.messages[0].content).toEqual([{ type: 'text', text: expect.stringContaining('"userRequest":"ok 继续"') }]);
-    expect(JSON.stringify(context.messages)).toContain('Write hello to approved.txt');
+    expect(JSON.stringify(context.messages)).toContain('Where should the greeting go?');
+    expect(JSON.stringify(context.messages)).not.toContain('Write hello to approved.txt');
     if (allowed) expect(await fs.readFile(file, 'utf8')).toBe('hello');
     else await expect(fs.access(file)).rejects.toMatchObject({ code: 'ENOENT' });
   });
