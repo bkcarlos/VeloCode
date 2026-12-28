@@ -361,6 +361,7 @@ onUnmounted(() => {
       :title="activeSessionTitle"
     >{{ activeSessionTitle }}</span>
     <div class="flex items-center gap-0.5 shrink-0">
+      <slot name="before-history" :historyOpen="showSessions" :closeHistory="closePopover" />
       <button
         type="button"
         class="p-1.5 rounded-md vc-hover cursor-pointer"

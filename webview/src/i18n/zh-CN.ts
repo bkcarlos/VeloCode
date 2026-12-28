@@ -379,7 +379,7 @@ export const zhCN: Record<MessageKey, string> = {
 
   // Memory (REQ-13)
   'memory.loadedSummary': '已加载：项目记忆与规则 {project} 条',
-  'memory.bannerTitle': '已自动加载到本会话的记忆（点击查看明细）',
+  'memory.indicatorHint': '双击顶部记忆图标查看详情。',
   'memory.sessionToggleHint': '取消勾选仅在当前会话中临时忽略该条记忆。',
   'memory.projectRules': '项目记忆与规则',
   'memory.manage': '管理记忆 (/memory)',

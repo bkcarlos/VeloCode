@@ -67,7 +67,7 @@ import Composer from './components/Composer.vue';
 import CodeRefChip from './components/CodeRefChip.vue';
 import DiffReviewCard from './components/DiffReviewCard.vue';
 import MarkdownView from './components/MarkdownView.vue';
-import MemoryBanner from './components/MemoryBanner.vue';
+import MemoryIndicator from './components/MemoryIndicator.vue';
 import MemoryNoticeRow from './components/MemoryNoticeRow.vue';
 import MessageQueuePanel from './components/MessageQueuePanel.vue';
 import SettingsDrawer from './components/SettingsDrawer.vue';
@@ -1297,7 +1297,18 @@ async function handleSlashCommand(cmd: string, arg?: string): Promise<void> {
         }
       "
       @open-settings="settingsOpen = true"
-    />
+    >
+      <template #before-history="{ historyOpen, closeHistory }">
+        <MemoryIndicator
+          :state="memoryState"
+          :excluded="activeSession.memoryExcluded ?? []"
+          :history-open="historyOpen"
+          @toggle-session="handleMemorySessionToggle"
+          @manage="closeHistory(); openSettingsTab('memory')"
+          @open-source="handleMemoryOpenSource"
+        />
+      </template>
+    </TopBar>
 
     <!-- Compacting Status Banner -->
     <div
@@ -1341,14 +1352,6 @@ async function handleSlashCommand(cmd: string, arg?: string): Promise<void> {
         :class="{ 'pr-6': promptNavItems.length > 2 }"
         @scroll="onScroll"
       >
-      <!-- Loaded Memory Indicator (REQ-13) -->
-      <MemoryBanner
-        :state="memoryState"
-        :excluded="activeSession.memoryExcluded ?? []"
-        @toggle-session="handleMemorySessionToggle"
-        @manage="openSettingsTab('memory')"
-        @open-source="handleMemoryOpenSource"
-      />
       <!-- Claude Code Minimal Welcome Canvas -->
       <div
         v-if="activeSession.messages.length === 0"

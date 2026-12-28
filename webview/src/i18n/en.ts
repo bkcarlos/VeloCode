@@ -377,7 +377,7 @@ export const en = {
 
   // Memory (REQ-13)
   'memory.loadedSummary': 'Loaded: {project} project memories and rules',
-  'memory.bannerTitle': 'Memory auto-loaded into this conversation (click for details)',
+  'memory.indicatorHint': 'Double-click the brain icon to manage memory.',
   'memory.sessionToggleHint': 'Uncheck to ignore an item in this conversation only.',
   'memory.projectRules': 'Project memory and rules',
   'memory.manage': 'Manage memory (/memory)',

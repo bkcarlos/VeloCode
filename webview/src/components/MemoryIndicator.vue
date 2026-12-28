@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
-import { Brain, ChevronDown, ChevronRight, ExternalLink, Settings2 } from 'lucide-vue-next';
+import { Brain, ExternalLink } from 'lucide-vue-next';
 import type { MemoryItem, MemoryState } from '@shared/types';
 import { useI18n } from '../i18n';
 
@@ -9,6 +9,7 @@ const { t } = useI18n();
 const props = defineProps<{
   state: MemoryState;
   excluded: string[];
+  historyOpen: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -18,6 +19,17 @@ const emit = defineEmits<{
 }>();
 
 const expanded = ref(false);
+
+function manage(): void {
+  expanded.value = false;
+  emit('manage');
+}
+
+function onFocusOut(event: FocusEvent): void {
+  if (!(event.currentTarget as HTMLElement).contains(event.relatedTarget as Node | null)) {
+    expanded.value = false;
+  }
+}
 
 const enabledItems = computed(() => props.state.items.filter((i) => i.enabled));
 const excludedSet = computed(() => new Set(props.excluded));
@@ -32,38 +44,40 @@ function itemLabel(item: MemoryItem): string {
 
 <template>
   <div
-    v-if="enabledItems.length > 0"
-    class="rounded-lg border text-[11.5px] overflow-hidden"
-    :style="{ borderColor: 'var(--vc-border-subtle)', backgroundColor: 'var(--vc-bg-subtle)' }"
-    data-testid="memory-banner"
+    class="flex items-center h-9"
+    @mouseenter="expanded = true"
+    @mouseleave="expanded = false"
+    @focusout="onFocusOut"
+    @keydown.esc="expanded = false"
   >
-    <div class="flex items-center justify-between gap-2 px-2.5 py-1.5">
-      <button
-        type="button"
-        class="flex items-center gap-1.5 min-w-0 flex-1 text-left cursor-pointer"
-        :title="t('memory.bannerTitle')"
-        @click="expanded = !expanded"
-      >
-        <component :is="expanded ? ChevronDown : ChevronRight" class="w-3 h-3 shrink-0 opacity-60" />
-        <Brain class="w-3.5 h-3.5 shrink-0" :style="{ color: 'var(--vc-brand)' }" />
-        <span class="truncate" :style="{ color: 'var(--vc-fg-muted)' }">
-          {{ t('memory.loadedSummary', { project: activeProject }) }}
-        </span>
-      </button>
-      <button
-        type="button"
-        class="p-1 rounded vc-hover cursor-pointer opacity-70 hover:opacity-100 shrink-0"
-        :title="t('memory.manage')"
-        @click="emit('manage')"
-      >
-        <Settings2 class="w-3 h-3" />
-      </button>
-    </div>
+    <button
+      type="button"
+      class="flex items-center gap-1 p-1.5 rounded-md vc-hover cursor-pointer text-[11px] tabular-nums"
+      :style="{ color: activeProject ? 'var(--vc-brand)' : 'var(--vc-fg-muted)' }"
+      :aria-label="`${t('memory.loadedSummary', { project: activeProject })}. ${t('memory.manage')}`"
+      :aria-expanded="expanded && !historyOpen"
+      data-testid="memory-indicator"
+      @focus="expanded = true"
+      @dblclick="manage"
+      @keydown.enter.prevent="manage"
+      @keydown.space.prevent="manage"
+    >
+      <Brain class="w-4 h-4" />
+      <span>{{ activeProject }}</span>
+    </button>
 
-    <div v-if="expanded" class="border-t px-2.5 py-1.5 space-y-2" :style="{ borderColor: 'var(--vc-border-subtle)' }">
-      <div class="text-[10.5px]" :style="{ color: 'var(--vc-fg-faint)' }">{{ t('memory.sessionToggleHint') }}</div>
-      <div class="space-y-1">
-        <div class="text-[10.5px] font-medium" :style="{ color: 'var(--vc-fg-muted)' }">{{ t('memory.projectRules') }}</div>
+    <div
+      v-if="expanded && !historyOpen"
+      class="absolute right-2 top-full z-30 w-[320px] max-w-[calc(100vw-16px)] max-h-[60vh] overflow-y-auto rounded-lg border shadow-2xl p-2.5 space-y-2 text-[11.5px]"
+      :style="{ backgroundColor: 'var(--vc-bg-elevated)', borderColor: 'var(--vc-border)' }"
+      data-testid="memory-details"
+    >
+      <div class="font-medium">{{ t('memory.loadedSummary', { project: activeProject }) }}</div>
+      <div class="text-[10.5px]" :style="{ color: 'var(--vc-fg-muted)' }">
+        {{ t('memory.indicatorHint') }}
+        <span v-if="enabledItems.length">{{ t('memory.sessionToggleHint') }}</span>
+      </div>
+      <div v-if="enabledItems.length" class="space-y-1">
         <label
           v-for="item in enabledItems"
           :key="item.id"
@@ -78,7 +92,7 @@ function itemLabel(item: MemoryItem): string {
             @change="emit('toggleSession', item.id, !($event.target as HTMLInputElement).checked)"
           />
           <span class="min-w-0 flex-1">
-            <span class="block truncate" :style="{ color: 'var(--vc-fg)' }" :title="item.content">{{ itemLabel(item) }}</span>
+            <span class="whitespace-pre-wrap break-words line-clamp-3" :style="{ color: 'var(--vc-fg)' }" :title="item.content">{{ itemLabel(item) }}</span>
             <span class="block text-[10px] font-mono truncate" :style="{ color: 'var(--vc-fg-faint)' }">
               {{ item.source }}{{ item.appliesTo ? ` · ${t('memory.appliesTo', { dir: item.appliesTo })}` : '' }}
             </span>
