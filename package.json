@@ -2,7 +2,7 @@
   "name": "velocode",
   "displayName": "VeloCode",
   "description": "AI coding assistant for VS Code. Switch models mid-chat, plan changes, run tests in the background, and review edits hunk by hunk.",
-  "version": "0.7.2",
+  "version": "0.8.0",
   "publisher": "velocode",
   "repository": {
     "type": "git",
@@ -93,7 +93,11 @@
         "velocode.approvalMode": {
           "type": "string",
           "enum": [
-            "default", "acceptEdits", "plan", "auto", "dontAsk"
+            "default",
+            "acceptEdits",
+            "plan",
+            "auto",
+            "dontAsk"
           ],
           "enumDescriptions": [
             "Manual: ask before edits and non-read-only commands.",
