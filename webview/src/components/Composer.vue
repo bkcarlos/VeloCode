@@ -4,7 +4,6 @@ import {
   AlertTriangle,
   ArrowUp,
   AtSign,
-  Brain,
   Check,
   ChevronUp,
   ListChecks,
@@ -71,7 +70,7 @@ const emit = defineEmits<{
   openSettings: [];
 }>();
 
-type Menu = 'tasks' | 'attach' | 'commands' | 'slash' | 'files' | 'model' | 'reasoning' | 'mode';
+type Menu = 'tasks' | 'attach' | 'commands' | 'slash' | 'files' | 'model' | 'mode';
 const menu = ref<Menu | null>(null);
 const runningTasks = computed(() => props.processes.filter(p => p.status === 'running').length);
 const failedTasks = computed(() => props.processes.filter(p => p.status === 'failed').length);
@@ -110,27 +109,9 @@ function selectApprovalMode(mode: CanonicalApprovalMode): void {
   }
 }
 
-const reasoningOptions = computed<Array<{ value: ReasoningEffort; label: string }>>(() => [
-  { value: 'off', label: t('reasoning.off') },
-  { value: 'low', label: t('reasoning.low') },
-  { value: 'medium', label: t('reasoning.medium') },
-  { value: 'high', label: t('reasoning.high') },
-]);
-
-const activeReasoningLabel = computed(() => {
-  const match = reasoningOptions.value.find((o) => o.value === props.reasoningEffort);
-  return match?.label ?? props.reasoningEffort;
-});
-
-function selectReasoningEffort(effort: ReasoningEffort): void {
-  menu.value = null;
-  if (effort !== props.reasoningEffort) {
-    emit('changeReasoningEffort', effort);
-  }
-}
-
 function dismissOutside(e: PointerEvent): void {
-  if (!composerRef.value?.contains(e.target as Node)) menu.value = null;
+  const container = menu.value === 'model' ? composerRef.value?.querySelector('.model-trigger') : composerRef.value;
+  if (!container?.contains(e.target as Node)) menu.value = null;
 }
 
 onMounted(() => document.addEventListener('pointerdown', dismissOutside, true));
@@ -670,49 +651,14 @@ function onKeydown(e: KeyboardEvent): void {
           :open="menu === 'model'"
           :profiles="profiles"
           :active-profile-id="activeProfileId"
+          :reasoning-effort="reasoningEffort"
+          :supports-reasoning="activeModelSupportsReasoning"
+          @change-reasoning-effort="emit('changeReasoningEffort', $event)"
           :disabled="isRunning"
           @update:open="menu = $event ? 'model' : null"
           @profiles-updated="(p, active) => emit('profilesUpdated', p, active)"
           @open-settings="menu = null; emit('openSettings')"
         />
-        <div class="shrink-0">
-          <button type="button" class="control effort vc-hover" :disabled="isRunning"
-            :title="activeModelSupportsReasoning ? t('reasoning.tooltip', { level: activeReasoningLabel }) : t('reasoning.unsupportedHint')"
-            :aria-expanded="menu === 'reasoning'" @click="toggleMenu('reasoning')">
-            <Brain class="size-3.5" /><span>{{ activeReasoningLabel }}</span>
-          </button>
-          <div v-if="menu === 'reasoning'" class="composer-popup reasoning-menu p-1">
-            <div class="px-2 py-1 text-[10px] font-medium" :style="{ color: 'var(--vc-fg-muted)' }">
-              {{ t('reasoning.menuTitle') }}
-            </div>
-            <button
-              v-for="opt in reasoningOptions"
-              :key="opt.value"
-              type="button"
-              class="w-full flex items-center justify-between px-2 py-1.5 rounded-md text-[11.5px] text-left cursor-pointer vc-hover"
-              :style="
-                reasoningEffort === opt.value
-                  ? { backgroundColor: 'var(--vc-bg-selected)', color: 'var(--vc-fg)' }
-                  : { color: 'var(--vc-fg-muted)' }
-              "
-              @click="selectReasoningEffort(opt.value)"
-            >
-              <span>{{ opt.label }}</span>
-              <Check
-                v-if="reasoningEffort === opt.value"
-                class="w-3 h-3"
-                :style="{ color: 'var(--vc-brand)' }"
-              />
-            </button>
-            <div
-              v-if="!activeModelSupportsReasoning"
-              class="px-2 py-1 text-[10px] leading-snug border-t mt-1"
-              :style="{ borderColor: 'var(--vc-border-subtle)', color: 'var(--vc-fg-faint)' }"
-            >
-              {{ t('reasoning.unsupportedHint') }}
-            </div>
-          </div>
-        </div>
         <button v-if="processes.length" type="button" data-testid="background-bar"
           class="control tasks-trigger shrink-0 whitespace-nowrap vc-hover"
           :title="taskSummary" :aria-label="taskSummary" :aria-expanded="menu === 'tasks'"
@@ -801,12 +747,6 @@ function onKeydown(e: KeyboardEvent): void {
 .command-menu { width: 440px; }
 .attachment-menu { width: 240px; }
 .mode-menu { left: auto; right: 0; width: 340px; }
-.effort { anchor-name: --effort; }
-.reasoning-menu {
-  --menu-width: 220px;
-  width: var(--menu-width);
-  left: clamp(0px, anchor(--effort left, 0px), 100% - var(--menu-width));
-}
 .menu-heading { padding: 6px 9px; color: var(--vc-fg-muted); font-size: 12px; font-weight: 500; }
 .menu-description { color: var(--vc-fg-muted); font-size: 11px; font-weight: 400; }
 kbd { padding: 0 4px; border: 1px solid var(--vc-border); border-radius: 4px; font: inherit; }
@@ -849,8 +789,6 @@ kbd { padding: 0 4px; border: 1px solid var(--vc-border); border-radius: 4px; fo
 .control[aria-expanded='true'], .command-item.highlighted { background: var(--vc-bg-hover); }
 .mode-trigger { padding-inline: 6px; }
 .elevated { color: var(--vc-warn); }
-.effort { color: var(--vc-fg-muted); padding-right: 5px; }
-.effort svg { display: none; }
 .tasks-trigger { padding-inline: 4px; gap: 4px; font-size: 11px; }
 .tasks-count { display: none; }
 .context-chip {
@@ -869,7 +807,7 @@ kbd { padding: 0 4px; border: 1px solid var(--vc-border); border-radius: 4px; fo
 .send-button { background: var(--vc-brand); color: white; cursor: pointer; width: 27px; height: 27px; }
 .send-button:disabled { background: var(--vc-brand-soft); color: var(--vc-brand); cursor: default; }
 .send-button:hover:enabled { background: var(--vc-brand-hover); }
-.vc-composer-shell { container-type: inline-size; anchor-scope: --effort; }
+.vc-composer-shell { container-type: inline-size; }
 @container (max-width: 460px) {
   .tasks-label, .tasks-chevron { display: none; }
   .tasks-count { display: inline; }
@@ -879,9 +817,6 @@ kbd { padding: 0 4px; border: 1px solid var(--vc-border); border-radius: 4px; fo
   .active-file { max-width: 26%; }
 }
 @container (max-width: 340px) {
-  .effort span { display: none; }
-  .effort svg { display: block; }
-  .effort { padding-right: 0; }
   .model-trigger { max-width: 32%; }
 }
 @container (max-width: 265px) {

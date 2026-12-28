@@ -87,8 +87,7 @@ export const en = {
   'reasoning.medium': 'Med',
   'reasoning.high': 'High',
   'reasoning.menuTitle': 'Reasoning Effort',
-  'reasoning.unsupportedHint': 'Current model does not expose native reasoning (auto-off)',
-  'reasoning.tooltip': 'Reasoning effort: {level} (click to change)',
+  'reasoning.unsupportedHint': 'Reasoning is off for this model. The selected effort applies when you switch to a supported model.',
   'thinkingPrefs.title': 'Thinking Chain & Intent Display',
   'thinkingPrefs.desc':
     'Control reasoning effort for capable models (Claude / o3 / Gemini / DeepSeek-R1) and how thinking traces appear in chat.',
@@ -256,7 +255,7 @@ export const en = {
   // ModelPicker
   'modelPicker.selectModel': 'Select model',
   'modelPicker.configureApi': 'Configure API',
-  'modelPicker.triggerTooltip': 'Profile: {profile}\nModel: {model}\nClick to switch model in chat',
+  'modelPicker.triggerTooltip': 'Profile: {profile}\nModel: {model}\nReasoning effort: {level}',
   'modelPicker.configureTooltip': 'Configure account and model',
   'modelPicker.searchPlaceholder': 'Search models or providers...',
   'modelPicker.refreshTooltip': 'Fetch model list from upstream API',

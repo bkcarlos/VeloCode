@@ -89,8 +89,7 @@ export const zhCN: Record<MessageKey, string> = {
   'reasoning.medium': '中',
   'reasoning.high': '高',
   'reasoning.menuTitle': '思考推理强度 (Reasoning Effort)',
-  'reasoning.unsupportedHint': '当前模型不支持原生思考链（已自动关闭）',
-  'reasoning.tooltip': '当前推理强度：{level}（点击切换）',
+  'reasoning.unsupportedHint': '当前模型未启用推理。此处可调整默认强度，切换到支持推理的模型后生效。',
   'thinkingPrefs.title': '思考链与前置意图展示',
   'thinkingPrefs.desc':
     '调节推理模型（Claude / o3 / Gemini / DeepSeek-R1 等）的思考深度，并自定义思考链在对话流中的默认展示方式。',
@@ -258,7 +257,7 @@ export const zhCN: Record<MessageKey, string> = {
   // ModelPicker
   'modelPicker.selectModel': '选择模型',
   'modelPicker.configureApi': '配置模型 API',
-  'modelPicker.triggerTooltip': '当前配置: {profile}\n当前模型: {model}\n点击在会话中切换模型',
+  'modelPicker.triggerTooltip': '当前配置: {profile}\n当前模型: {model}\n推理强度: {level}',
   'modelPicker.configureTooltip': '点击配置账号与模型',
   'modelPicker.searchPlaceholder': '搜索模型或配置源...',
   'modelPicker.refreshTooltip': '从上游接口重新拉取模型列表',
