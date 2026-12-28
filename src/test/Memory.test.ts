@@ -55,7 +55,6 @@ async function makeWorkspace() {
     getRoots: () => [root],
     userDir,
     projectStore: new MemStore(),
-    userStore: new MemStore(),
   });
   return { root, userDir, mgr };
 }
@@ -86,34 +85,39 @@ describe('REQ-13 MemoryManager', () => {
     let current: string | undefined = a;
     const create = (dir: string) => new MemoryManager({
       getRoots: () => current ? [current] : [], userDir: dir,
-      projectStore: new MemStore(), userStore: new MemStore(),
+      projectStore: new MemStore(),
     });
+    const legacy = path.join(userDir, 'preferences.md');
+    await fs.writeFile(legacy, '- Global preference\n');
     const mgr = create(userDir);
-    const first = await mgr.ensureFile('project');
+    const first = await mgr.ensureFile();
     expect(first).toMatch(/projects[/\\]demo-[a-f0-9]+[/\\]MEMORY.md$/);
     expect((await mgr.list())).toHaveLength(0);
-    const note = await mgr.add('project', 'Local rule');
-    await mgr.add('user', 'Global preference');
+    const note = await mgr.add('Local rule');
+    expect((await mgr.buildPromptBlock()).block).not.toContain('Global preference');
     await mgr.update(note.id, { enabled: false });
     current = b;
-    expect((await mgr.list()).map(i => i.content)).toEqual(['Global preference']);
-    expect(await mgr.ensureFile('project')).not.toBe(first);
-    const other = await mgr.add('project', 'Local rule');
+    expect(await mgr.list()).toEqual([]);
+    expect((await mgr.buildPromptBlock()).block).toBe('');
+    expect(await mgr.ensureFile()).not.toBe(first);
+    const other = await mgr.add('Local rule');
     expect(other.id).not.toBe(note.id);
     expect(other.enabled).toBe(true);
     await mgr.remove(note.id);
     expect((await mgr.list()).some(i => i.id === other.id)).toBe(true);
     current = a;
     const reopened = create(userDir);
-    expect(await reopened.ensureFile('project')).toBe(first);
+    expect(await reopened.ensureFile()).toBe(first);
     expect((await reopened.buildPromptBlock()).block).toContain('Local rule');
     const secondMachine = create(path.join(userDir, 'other-machine'));
-    expect(await secondMachine.ensureFile('project')).not.toBe(first);
+    expect(await secondMachine.ensureFile()).not.toBe(first);
     expect(await secondMachine.list()).toEqual([]);
     current = undefined;
-    expect(await mgr.ensureFile('project')).toBeUndefined();
-    await expect(mgr.add('project', 'No project')).rejects.toThrow('No workspace');
-    expect((await mgr.list()).map(i => i.content)).toEqual(['Global preference']);
+    expect(await mgr.ensureFile()).toBeUndefined();
+    await expect(mgr.add('No project')).rejects.toThrow('No workspace');
+    expect(await fs.readFile(legacy, 'utf8')).toBe('- Global preference\n');
+    expect(await mgr.list()).toEqual([]);
+    expect((await mgr.buildPromptBlock()).block).toBe('');
   });
 
   it('shares local entries across Git subdirectories and linked worktrees, but not separate clones', async () => {
@@ -125,10 +129,10 @@ describe('REQ-13 MemoryManager', () => {
     const clone = path.join(userDir, 'clone');
     git('worktree', 'add', '--detach', worktree);
     git('clone', root, clone);
-    const file = await mgr.ensureFile('project');
-    const rule = await mgr.add('project', 'Run tests');
+    const file = await mgr.ensureFile();
+    const rule = await mgr.add('Run tests');
     const managerFor = (dir: string) => new MemoryManager({
-      getRoots: () => [dir], userDir, projectStore: new MemStore(), userStore: new MemStore(),
+      getRoots: () => [dir], userDir, projectStore: new MemStore(),
     });
     expect(await managerFor(path.join(root, 'packages/api')).getProjectMemoryPath()).toBe(file);
     expect(await managerFor(worktree).getProjectMemoryPath()).toBe(file);
@@ -144,8 +148,8 @@ describe('REQ-13 MemoryManager', () => {
     const { root, mgr } = await makeWorkspace();
     const legacy = path.join(root, 'MEMORY.md');
     await fs.writeFile(legacy, '- Team note');
-    const file = await mgr.ensureFile('project');
-    await mgr.add('project', 'Private note');
+    const file = await mgr.ensureFile();
+    await mgr.add('Private note');
     const { block } = await mgr.buildPromptBlock();
     expect(block).not.toContain('Team note');
     expect(block).toContain('Private note');
@@ -155,8 +159,8 @@ describe('REQ-13 MemoryManager', () => {
 
   it('adds, edits, disables and removes entries; prompt block reflects state immediately', async () => {
     const { root, mgr } = await makeWorkspace();
-    const proj = await mgr.add('project', 'Run vitest before committing');
-    const user = await mgr.add('user', 'Reply in Chinese');
+    const proj = await mgr.add('Run vitest before committing');
+    const preference = await mgr.add('Reply in Chinese');
     expect(proj.kind).toBe('entry');
     await expect(fs.access(path.join(root, 'MEMORY.md'))).rejects.toMatchObject({ code: 'ENOENT' });
     const file = (await mgr.getState()).projectFile!;
@@ -165,16 +169,16 @@ describe('REQ-13 MemoryManager', () => {
     expect(await fs.readFile((await mgr.getProjectMemoryPath())!, 'utf8')).toContain('- Run vitest before committing');
 
     let { block, summary } = await mgr.buildPromptBlock();
-    expect(summary).toMatchObject({ projectCount: 4, userCount: 1 });
+    expect(summary).toMatchObject({ projectCount: 5 });
     expect(block).toContain('Run vitest before committing');
     expect(block).toContain('Reply in Chinese');
     expect(block).toContain('From packages/api/AGENTS.md (applies when working under packages/api/)');
 
     // Session-level exclusion
-    ({ block } = await mgr.buildPromptBlock([user.id]));
+    ({ block } = await mgr.buildPromptBlock([preference.id]));
     expect(block).not.toContain('Reply in Chinese');
 
-    // Global disable
+    // Project disable
     await mgr.update(proj.id, { enabled: false });
     ({ block } = await mgr.buildPromptBlock());
     expect(block).not.toContain('Run vitest before committing');
@@ -268,7 +272,7 @@ describe('REQ-13 AgentRunner memory integration', () => {
                 model,
                 [
                   { type: 'text', text: 'Saving that preference.' },
-                  { type: 'toolCall', id: 'r1', name: 'Remember', arguments: { content: 'Use 2-space indentation', scope: 'project' } },
+                  { type: 'toolCall', id: 'r1', name: 'Remember', arguments: { content: 'Use 2-space indentation' } },
                 ],
                 'toolUse',
               ),

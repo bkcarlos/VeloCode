@@ -114,8 +114,7 @@ API Key 和 OAuth 凭证通过 VS Code SecretStorage 保存。登录依赖浏览
 
 | 范围 | 来源与生效边界 |
 | --- | --- |
-| 项目记忆（默认） | `Remember` 默认写入扩展宿主本地的 `memory/projects/<项目名>-<路径摘要>/MEMORY.md`，不写入仓库。相同 Git 仓库的子目录和关联 worktree 共用；独立克隆不共用。非 Git 项目按文件夹区分，多根工作区取第一个文件夹。 |
-| 个人偏好 | 仅明确要求跨项目使用时写入本机 `preferences.md`，不承诺跨机器同步。 |
+| 项目记忆与偏好 | `Remember` 仅写入扩展宿主本地的 `memory/projects/<项目名>-<路径摘要>/MEMORY.md`，不写入仓库。相同 Git 仓库的子目录和关联 worktree 共用；独立克隆不共用。非 Git 项目按文件夹区分，多根工作区取第一个文件夹。 |
 | 团队规则 | 从 `AGENTS.md`、`CLAUDE.md`、`.velo/rules/*.md` 加载。旧仓库根目录 `MEMORY.md` 保留原样，不自动加载。 |
 
 实现：[MemoryManager](../src/extension/memory/MemoryManager.ts) · [项目识别](../src/extension/memory/projectPath.ts) · [MemoryPanel](../webview/src/components/MemoryPanel.vue)

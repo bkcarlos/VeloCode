@@ -57,7 +57,7 @@ API Key 和 OAuth 凭证保存在 VS Code `SecretStorage`。ChatGPT 订阅模式
 
 ## 项目记忆
 
-新建会话时，VeloCode 会加载本机当前项目的记忆。在设置的「记忆」页点击 `MEMORY.md` 可直接编辑，或在聊天中说「记住：测试用 pnpm test」。只有明确选择「所有项目」的偏好才会保存到本机的 `preferences.md`。
+新建会话时，VeloCode 会加载本机当前项目的记忆。在设置的「记忆」页点击 `MEMORY.md` 可直接编辑，或在聊天中说「记住：测试用 pnpm test」。所有规则和偏好都按项目隔离，不再加载旧版全局 `preferences.md`。
 
 - 每个项目在 VS Code 扩展的本地存储中有独立的 `memory/projects/<项目名>-<路径摘要>/MEMORY.md`，不随 Git 提交。使用远程开发时，文件保存在运行扩展的机器上。
 - 同一 Git 仓库的子目录和关联 worktree 共用记忆。不同克隆、不同机器各自独立。非 Git 项目按文件夹区分，多根工作区以第一个文件夹为准。

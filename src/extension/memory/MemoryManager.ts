@@ -2,19 +2,12 @@ import * as crypto from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { projectMemoryPath } from './projectPath.js';
-import type { MemoryItem, MemoryPromptSummary, MemoryScope, MemoryState } from '../../shared/types.js';
+import type { MemoryItem, MemoryPromptSummary, MemoryState } from '../../shared/types.js';
 
 /**
  * REQ-13: Transparent & controllable cross-session memory.
  *
- * Three layers:
- *  1. Machine-local project memory plus shared rules in `.velo/rules/*.md` and
- *     existing `CLAUDE.md` / `AGENTS.md` files (root and nested sub-directories, hierarchical scope).
- *  2. Global personal preferences: a human-readable `preferences.md` in VeloCode's global storage.
- *  3. Cross-session recall: provided by SessionManager search (exposed to the agent as a tool).
- *
- * Bullet entries in `MEMORY.md` / `preferences.md` are individual, editable items; other rule files
- * are loaded as whole-file items. Items can be disabled globally (persisted) or excluded per session.
+ * Loads editable bullets from local project memory and whole-file rules from the workspace.
  */
 
 export interface KeyValueStore {
@@ -24,14 +17,12 @@ export interface KeyValueStore {
 
 export interface MemoryManagerOptions {
   getRoots: () => string[];
-  /** Local storage for personal preferences and per-project memory on the extension host. */
+  /** Local storage for per-project memory on the extension host. */
   userDir: string;
   projectStore: KeyValueStore;
-  userStore: KeyValueStore;
 }
 
 const DISABLED_KEY = 'velocode.memory.disabled';
-const USER_MEMORY_FILE = 'preferences.md';
 const RULE_FILE_NAMES = new Set(['CLAUDE.md', 'AGENTS.md']);
 const MAX_SCAN_DEPTH = 4;
 const MAX_SCAN_DIRS = 2500;
@@ -55,8 +46,6 @@ const SKIP_DIRS = new Set([
 ]);
 
 const PROJECT_HEADER = '# Project Memory\n\nDurable project conventions saved by VeloCode. One rule per bullet; edit freely.\n\n';
-const USER_HEADER = '# Personal Preferences\n\nGlobal VeloCode preferences applied across all workspaces. One preference per bullet.\n\n';
-
 function shortHash(text: string): string {
   return crypto.createHash('sha1').update(text).digest('hex').slice(0, 10);
 }
@@ -139,30 +128,28 @@ export class MemoryManager {
     return this.project.file;
   }
 
-  async ensureFile(scope: MemoryScope): Promise<string | undefined> {
-    const file = scope === 'project' ? await this.getProjectMemoryPath() : this.getUserMemoryPath();
+  async ensureFile(): Promise<string | undefined> {
+    const file = await this.getProjectMemoryPath();
     if (!file) return;
     await fs.mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
     try {
-      await fs.writeFile(file, scope === 'project' ? PROJECT_HEADER : USER_HEADER, { flag: 'wx', mode: 0o600 });
+      await fs.writeFile(file, PROJECT_HEADER, { flag: 'wx', mode: 0o600 });
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
     }
     return file;
   }
 
-  getUserMemoryPath(): string {
-    return path.join(this.opts.userDir, USER_MEMORY_FILE);
+  get projectsDir(): string {
+    return path.join(this.opts.userDir, 'projects');
   }
 
-  private disabledSet(scope: MemoryScope): Set<string> {
-    const store = scope === 'project' ? this.opts.projectStore : this.opts.userStore;
-    return new Set(store.get<string[]>(DISABLED_KEY) ?? []);
+  private disabledSet(): Set<string> {
+    return new Set(this.opts.projectStore.get<string[]>(DISABLED_KEY) ?? []);
   }
 
-  private async saveDisabled(scope: MemoryScope, set: Set<string>): Promise<void> {
-    const store = scope === 'project' ? this.opts.projectStore : this.opts.userStore;
-    await store.update(DISABLED_KEY, Array.from(set));
+  private async saveDisabled(set: Set<string>): Promise<void> {
+    await this.opts.projectStore.update(DISABLED_KEY, Array.from(set));
   }
 
   invalidate(): void {
@@ -216,7 +203,7 @@ export class MemoryManager {
     return Array.from(new Set(found));
   }
 
-  private async entries(scope: MemoryScope, file: string, disabled: Set<string>): Promise<MemoryItem[]> {
+  private async entries(file: string, disabled: Set<string>): Promise<MemoryItem[]> {
     let content: string;
     try {
       content = await fs.readFile(file, 'utf8');
@@ -225,11 +212,11 @@ export class MemoryManager {
       throw error;
     }
     const source = path.basename(file);
-    const prefix = scope === 'project' ? `project:${path.basename(path.dirname(file))}/${source}` : `user:${source}`;
+    const prefix = `project:${path.basename(path.dirname(file))}/${source}`;
     return parseBullets(content).map((b) => {
       const id = `${prefix}#${shortHash(b.content)}`;
       return {
-        id, scope, kind: 'entry', source,
+        id, scope: 'project', kind: 'entry', source,
         title: b.content.split('\n')[0].slice(0, 120),
         content: b.content, enabled: !disabled.has(id), editable: true, line: b.startLine + 1,
       };
@@ -240,10 +227,10 @@ export class MemoryManager {
     const root = this.root;
     if (this.cache && this.cache.root === root && !force) return this.cache.items.map((i) => ({ ...i }));
     const items: MemoryItem[] = [];
-    const projectDisabled = this.disabledSet('project');
+    const projectDisabled = this.disabledSet();
     const filePath = await this.getProjectMemoryPath();
     if (root && filePath) {
-      items.push(...await this.entries('project', filePath, projectDisabled));
+      items.push(...await this.entries(filePath, projectDisabled));
       for (const file of await this.discoverProjectFiles(root)) {
         let content: string;
         try {
@@ -270,7 +257,6 @@ export class MemoryManager {
       }
     }
 
-    items.push(...await this.entries('user', this.getUserMemoryPath(), this.disabledSet('user')));
     if (this.root !== root) throw new Error('Workspace changed while loading project memory.');
     this.cache = { root, items };
     return items.map((i) => ({ ...i }));
@@ -281,7 +267,6 @@ export class MemoryManager {
       items: await this.list(),
       sessionExcluded,
       projectFile: await this.getProjectMemoryPath(),
-      userFile: this.getUserMemoryPath(),
     };
   }
 
@@ -296,23 +281,22 @@ export class MemoryManager {
     await fs.appendFile(file, `${sep}- ${normalized}\n`, 'utf8');
   }
 
-  async add(scope: MemoryScope, content: string): Promise<MemoryItem> {
+  async add(content: string): Promise<MemoryItem> {
     const text = content.trim();
     if (!text) throw new Error('Memory content is empty.');
-    const file = await this.ensureFile(scope);
+    const file = await this.ensureFile();
     if (!file) throw new Error('No workspace folder is open; project memory is unavailable.');
     const items = await this.list(true);
-    const duplicate = items.find((i) => i.scope === scope && i.kind === 'entry' && i.content === text);
+    const duplicate = items.find((i) => i.kind === 'entry' && i.content === text);
     if (duplicate) return duplicate;
     await this.appendBullet(file, text);
     const refreshed = await this.list(true);
-    const created = refreshed.find((i) => i.scope === scope && i.kind === 'entry' && i.content === text.split('\n').map((l) => l.trim()).join('\n'));
+    const created = refreshed.find((i) => i.kind === 'entry' && i.content === text.split('\n').map((l) => l.trim()).join('\n'));
     if (!created) throw new Error('Failed to save memory entry.');
     return created;
   }
 
   private async fileFor(item: MemoryItem): Promise<string | undefined> {
-    if (item.scope === 'user') return this.getUserMemoryPath();
     if (item.kind === 'entry') return this.getProjectMemoryPath();
     return this.root ? path.join(this.root, item.source) : undefined;
   }
@@ -351,18 +335,18 @@ export class MemoryManager {
       if (!item.editable) throw new Error('Rule files are edited in the editor (open source file).');
       if (!patch.content.trim()) throw new Error('Memory content is empty.');
       await this.rewriteBullet(item, patch.content);
-      const disabled = this.disabledSet(item.scope);
+      const disabled = this.disabledSet();
       const wasDisabled = disabled.delete(id);
       const normalized = patch.content.trim().split('\n').map((l) => l.trim()).join('\n');
       currentId = `${id.slice(0, id.lastIndexOf('#'))}#${shortHash(normalized)}`;
       if (wasDisabled) disabled.add(currentId);
-      await this.saveDisabled(item.scope, disabled);
+      await this.saveDisabled(disabled);
     }
     if (patch.enabled !== undefined) {
-      const disabled = this.disabledSet(item.scope);
+      const disabled = this.disabledSet();
       if (patch.enabled) disabled.delete(currentId);
       else disabled.add(currentId);
-      await this.saveDisabled(item.scope, disabled);
+      await this.saveDisabled(disabled);
     }
     const refreshed = await this.list(true);
     return refreshed.find((i) => i.id === currentId);
@@ -373,8 +357,8 @@ export class MemoryManager {
     if (!item) return;
     if (!item.editable) throw new Error('Rule files cannot be deleted from VeloCode; disable them instead.');
     await this.rewriteBullet(item, null);
-    const disabled = this.disabledSet(item.scope);
-    if (disabled.delete(id)) await this.saveDisabled(item.scope, disabled);
+    const disabled = this.disabledSet();
+    if (disabled.delete(id)) await this.saveDisabled(disabled);
     this.invalidate();
   }
 
@@ -384,18 +368,15 @@ export class MemoryManager {
   async buildPromptBlock(sessionExcluded: string[] = []): Promise<{ block: string; summary: MemoryPromptSummary }> {
     const excluded = new Set(sessionExcluded);
     const active = (await this.list()).filter((i) => i.enabled && !excluded.has(i.id));
-    const project = active.filter((i) => i.scope === 'project');
-    const user = active.filter((i) => i.scope === 'user');
     const summary: MemoryPromptSummary = {
-      projectCount: project.length,
-      userCount: user.length,
+      projectCount: active.length,
       loadedIds: active.map((i) => i.id),
     };
     if (active.length === 0) return { block: '', summary };
 
     const parts: string[] = [
       '# Persistent Memory (auto-loaded)',
-      'The following project rules and personal preferences were loaded from memory. Follow them unless the user explicitly overrides them in this conversation. Rules scoped to a sub-directory apply only when working on files under it.',
+      'The following project rules and preferences were loaded from memory. Follow them unless the user explicitly overrides them in this conversation. Rules scoped to a sub-directory apply only when working on files under it.',
     ];
     let budget = MAX_TOTAL_CHARS;
     const take = (text: string) => {
@@ -404,28 +385,22 @@ export class MemoryManager {
       return t;
     };
 
-    if (project.length > 0) {
-      parts.push('', '## Project rules');
-      const bySource = new Map<string, MemoryItem[]>();
-      for (const i of project) {
-        const arr = bySource.get(i.source) ?? [];
-        arr.push(i);
-        bySource.set(i.source, arr);
-      }
-      for (const [source, group] of bySource) {
-        if (budget <= 0) break;
-        const scopeNote = group[0].appliesTo ? ` (applies when working under ${group[0].appliesTo}/)` : '';
-        parts.push(`### From ${source}${scopeNote}`);
-        if (group[0].kind === 'rule-file') {
-          parts.push(take(truncate(group[0].content, MAX_FILE_CHARS)));
-        } else {
-          parts.push(take(group.map((g) => `- ${g.content}`).join('\n')));
-        }
-      }
+    parts.push('', '## Project rules');
+    const bySource = new Map<string, MemoryItem[]>();
+    for (const i of active) {
+      const arr = bySource.get(i.source) ?? [];
+      arr.push(i);
+      bySource.set(i.source, arr);
     }
-    if (user.length > 0 && budget > 0) {
-      parts.push('', '## Personal preferences');
-      parts.push(take(user.map((u) => `- ${u.content}`).join('\n')));
+    for (const [source, group] of bySource) {
+      if (budget <= 0) break;
+      const scopeNote = group[0].appliesTo ? ` (applies when working under ${group[0].appliesTo}/)` : '';
+      parts.push(`### From ${source}${scopeNote}`);
+      if (group[0].kind === 'rule-file') {
+        parts.push(take(truncate(group[0].content, MAX_FILE_CHARS)));
+      } else {
+        parts.push(take(group.map((g) => `- ${g.content}`).join('\n')));
+      }
     }
     return { block: parts.join('\n'), summary };
   }

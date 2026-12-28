@@ -15,11 +15,10 @@ export type TypeBoxFactory = typeof import('@mariozechner/pi-ai').Type;
 
 export interface CodingToolsHooks {
   onPlanUpdate?: (plan: TaskPlanState) => void;
-  /** REQ-13: persist a memory entry (project rule or personal preference) */
+  /** REQ-13: persist a project memory entry */
   onRemember?: (
     toolCallId: string,
     content: string,
-    scope: 'project' | 'user',
   ) => Promise<{ id: string; source: string }>;
   /** REQ-13: search summaries/snippets of past conversations in this workspace */
   onRecall?: (query: string, limit: number) => Promise<string>;
@@ -1072,26 +1071,20 @@ export function createCodingTools(
       name: 'Remember',
       label: 'Save Memory',
       description:
-        'Persist a durable rule or preference across future sessions. Use when the user explicitly asks you to remember something (e.g. "remember: ...", "记住：...") or when you discover a stable project convention worth keeping. Use scope="project" by default to save locally for this project on this machine. Use scope="user" only when the user asks for a preference across projects. Keep each entry to one concise, actionable sentence.',
+        'Persist a durable rule or preference across future sessions. Use when the user explicitly asks you to remember something (e.g. "remember: ...", "记住：...") or when you discover a stable project convention worth keeping. Memory is local to this project on this machine. Keep each entry to one concise, actionable sentence.',
       parameters: Type.Object({
         content: Type.String({ description: 'One concise, self-contained rule or preference.' }),
-        scope: Type.Optional(
-          Type.Union([Type.Literal('project'), Type.Literal('user')], {
-            description: 'project (default): local to this project. user: all projects on this machine.',
-          }),
-        ),
       }),
       async execute(toolCallId, rawParams) {
-        const params = rawParams as { content: string; scope?: 'project' | 'user' };
+        const params = rawParams as { content: string };
         const content = String(params.content ?? '').trim();
         if (!content) {
           throw new Error('content must not be empty.');
         }
-        const scope = params.scope === 'user' ? 'user' : 'project';
-        const saved = await onRemember(toolCallId, content, scope);
-        return textResult(`Saved ${scope} memory to ${saved.source}: ${content}`, {
+        const saved = await onRemember(toolCallId, content);
+        return textResult(`Saved project memory to ${saved.source}: ${content}`, {
           memoryId: saved.id,
-          scope,
+          scope: 'project',
         });
       },
     });

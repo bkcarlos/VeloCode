@@ -71,11 +71,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     getRoots: () => ideContextService.getWorkspaceRoots(),
     userDir: vscode.Uri.joinPath(context.globalStorageUri, 'memory').fsPath,
     projectStore: context.workspaceState,
-    userStore: context.globalState,
   });
   const initializeProjectMemory = async () => {
     try {
-      await memoryManager.ensureFile('project');
+      await memoryManager.ensureFile();
     } catch (error) {
       logger.warn(`Could not initialize project memory: ${String(error)}`);
     }

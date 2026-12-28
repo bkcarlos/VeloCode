@@ -219,7 +219,7 @@ function buildSystemPrompt(
   }
   if (toolNames?.includes('Remember')) {
     lines.push(
-      '- Memory: when the user says "remember ..." / "记住：..." (or states a lasting project convention/preference), call `Remember` (default to "project" on this machine, use "user" only for explicitly cross-project preferences). Do not save secrets or one-off task details.',
+      '- Memory: when the user says "remember ..." / "记住：..." (or states a lasting project convention/preference), call `Remember` for the current project only. Do not save secrets or one-off task details.',
     );
   }
   if (toolNames?.includes('RecallSessions')) {
@@ -1197,11 +1197,11 @@ export class AgentRunner {
           });
         },
         onRemember: memoryManager
-          ? async (toolCallId, content, scope) => {
-              if (scope === 'project' && this.ideContextService.getWorkspaceRoots()[0] !== workspaceRoots[0]) {
+          ? async (toolCallId, content) => {
+              if (this.ideContextService.getWorkspaceRoots()[0] !== workspaceRoots[0]) {
                 throw new Error('Workspace changed before project memory could be saved.');
               }
-              const item = await memoryManager.add(scope, content);
+              const item = await memoryManager.add(content);
               const notice: MemoryNotice = {
                 toolUseId: toolCallId,
                 itemId: item.id,

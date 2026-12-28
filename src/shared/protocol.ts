@@ -16,7 +16,6 @@ import type {
   McpServerConfigInput,
   McpState,
   MemoryNotice,
-  MemoryScope,
   MemoryState,
   MessageQueueState,
   MessageSegment,
@@ -228,14 +227,14 @@ export interface RpcMethodMap {
     result: { dataUrl?: string; width?: number; height?: number; bytes?: number; error?: string };
   };
   'memory:list': { params: undefined; result: MemoryState };
-  'memory:add': { params: { scope: MemoryScope; content: string }; result: MemoryState };
+  'memory:add': { params: { content: string }; result: MemoryState };
   'memory:update': {
     params: { id: string; content?: string; enabled?: boolean };
     result: MemoryState;
   };
   'memory:delete': { params: { id: string }; result: MemoryState };
   'memory:setSessionExcluded': { params: { id: string; excluded: boolean }; result: MemoryState };
-  'memory:openSource': { params: { id?: string; scope?: MemoryScope }; result: { opened: boolean } };
+  'memory:openSource': { params: { id?: string }; result: { opened: boolean } };
   /** Undo an inline "memory saved" notice (deletes the entry and marks the notice undone) */
   'memory:undoNotice': { params: { messageId: string; itemId: string }; result: MemoryState };
   /** Edit the content behind an inline "memory saved" notice */

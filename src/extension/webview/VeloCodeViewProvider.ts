@@ -117,8 +117,7 @@ export class VeloCodeViewProvider implements vscode.WebviewViewProvider, vscode.
         void this.agentRunner.emitMemoryState();
       }, 200);
     };
-    const localDir = path.dirname(this.memoryManager.getUserMemoryPath());
-    const localFiles = new vscode.RelativePattern(localDir, '{preferences.md,projects/*/MEMORY.md}');
+    const localFiles = new vscode.RelativePattern(this.memoryManager.projectsDir, '*/MEMORY.md');
     this.disposables.push({ dispose: () => { if (timer) clearTimeout(timer); } });
     for (const glob of [localFiles, '**/{CLAUDE.md,AGENTS.md}', '**/.velo/rules/*.md']) {
       const w = vscode.workspace.createFileSystemWatcher(glob);
@@ -765,7 +764,7 @@ export class VeloCodeViewProvider implements vscode.WebviewViewProvider, vscode.
 
       case 'memory:add': {
         const p = params as RpcMethodMap['memory:add']['params'];
-        await this.requireMemory().add(p.scope, p.content);
+        await this.requireMemory().add(p.content);
         return (await this.broadcastMemory()) as RpcMethodMap[M]['result'];
       }
 
@@ -797,7 +796,7 @@ export class VeloCodeViewProvider implements vscode.WebviewViewProvider, vscode.
         if (p.id) {
           target = await mm.resolveSourcePath(p.id);
         } else {
-          const file = await mm.ensureFile(p.scope ?? 'project');
+          const file = await mm.ensureFile();
           if (file) target = { path: file };
         }
         if (!target) return { opened: false } as RpcMethodMap[M]['result'];

@@ -605,11 +605,9 @@ export interface McpState {
 // REQ-13: Cross-session memory
 // ---------------------------------------------------------------------------
 
-export type MemoryScope = 'project' | 'user';
-
 export interface MemoryItem {
   id: string;
-  scope: MemoryScope;
+  scope: 'project';
   /** `entry`: single bullet (editable); `rule-file`: whole file such as CLAUDE.md / AGENTS.md */
   kind: 'entry' | 'rule-file';
   /** Display name for local memory files or workspace-relative path for shared rules */
@@ -627,19 +625,17 @@ export interface MemoryState {
   items: MemoryItem[];
   sessionExcluded: string[];
   projectFile?: string;
-  userFile?: string;
 }
 
 export interface MemoryPromptSummary {
   projectCount: number;
-  userCount: number;
   loadedIds: string[];
 }
 
 export interface MemoryNotice {
   toolUseId?: string;
   itemId: string;
-  scope: MemoryScope;
+  scope: 'project';
   content: string;
   undone?: boolean;
   createdAt: number;

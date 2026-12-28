@@ -56,13 +56,7 @@ function onKeydown(e: KeyboardEvent): void {
     <Brain class="w-3.5 h-3.5 shrink-0 mt-0.5" :style="{ color: 'var(--vc-brand)' }" />
     <div class="min-w-0 flex-1">
       <div class="text-[10.5px] font-medium" :style="{ color: 'var(--vc-brand)' }">
-        {{
-          notice.undone
-            ? t('memory.noticeUndone')
-            : notice.scope === 'user'
-              ? t('memory.noticeSavedUser')
-              : t('memory.noticeSavedProject')
-        }}
+        {{ notice.undone ? t('memory.noticeUndone') : t('memory.noticeSavedProject') }}
       </div>
       <textarea
         v-if="editing"

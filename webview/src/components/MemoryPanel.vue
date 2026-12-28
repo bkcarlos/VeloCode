@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref } from 'vue';
 import { ExternalLink, FileText, Pencil, Plus, Search, Trash2 } from 'lucide-vue-next';
-import type { MemoryItem, MemoryScope, MemoryState } from '@shared/types';
+import type { MemoryItem, MemoryState } from '@shared/types';
 import { rpc } from '../bridge/vscodeApi';
 import { useI18n } from '../i18n';
 
@@ -16,8 +16,6 @@ const emit = defineEmits<{
 }>();
 
 const query = ref('');
-const scopeFilter = ref<'all' | MemoryScope>('all');
-const newScope = ref<MemoryScope>('project');
 const newContent = ref('');
 const editingId = ref<string | null>(null);
 const editDraft = ref('');
@@ -28,16 +26,10 @@ const busy = ref(false);
 const filtered = computed(() => {
   const q = query.value.trim().toLowerCase();
   return props.state.items.filter((i) => {
-    if (scopeFilter.value !== 'all' && i.scope !== scopeFilter.value) return false;
     if (!q) return true;
     return i.content.toLowerCase().includes(q) || i.source.toLowerCase().includes(q) || i.title.toLowerCase().includes(q);
   });
 });
-
-const groups = computed(() => [
-  { key: 'project' as const, label: t('memory.projectRules'), items: filtered.value.filter((i) => i.scope === 'project') },
-  { key: 'user' as const, label: t('memory.personalPrefs'), items: filtered.value.filter((i) => i.scope === 'user') },
-]);
 
 async function run<T>(fn: () => Promise<T>): Promise<T | undefined> {
   busy.value = true;
@@ -54,8 +46,8 @@ async function run<T>(fn: () => Promise<T>): Promise<T | undefined> {
 
 async function addItem(): Promise<void> {
   const content = newContent.value.trim();
-  if (!content) return;
-  const state = await run(() => rpc('memory:add', { scope: newScope.value, content }));
+  if (!content || !props.state.projectFile) return;
+  const state = await run(() => rpc('memory:add', { content }));
   if (state) {
     newContent.value = '';
     emit('updated', state);
@@ -89,15 +81,15 @@ async function commitEdit(item: MemoryItem): Promise<void> {
   if (state) emit('updated', state);
 }
 
-async function openSource(item?: MemoryItem, scope?: MemoryScope): Promise<void> {
-  await run(() => rpc('memory:openSource', item ? { id: item.id } : { scope }));
+async function openSource(item?: MemoryItem): Promise<void> {
+  await run(() => rpc('memory:openSource', item ? { id: item.id } : {}));
 }
 </script>
 
 <template>
   <div class="space-y-3 text-xs" data-testid="memory-panel">
     <p class="text-[11px] leading-relaxed" :style="{ color: 'var(--vc-fg-muted)' }">
-      {{ t('memory.panelIntro') }}
+      {{ state.projectFile ? t('memory.panelIntro') : t('memory.noProject') }}
     </p>
 
     <div
@@ -112,17 +104,10 @@ async function openSource(item?: MemoryItem, scope?: MemoryScope): Promise<void>
     <div class="rounded-lg border p-2 space-y-1.5" :style="{ borderColor: 'var(--vc-border)' }">
       <div class="flex items-center gap-1.5">
         <span class="font-medium">{{ t('memory.addTitle') }}</span>
-        <select
-          v-model="newScope"
-          class="ml-auto rounded border px-1 py-0.5 text-[11px] outline-none"
-          :style="{ backgroundColor: 'var(--vc-bg-input)', borderColor: 'var(--vc-border)' }"
-        >
-          <option value="project">{{ t('memory.scopeProject') }}</option>
-          <option value="user">{{ t('memory.scopeUser') }}</option>
-        </select>
       </div>
       <textarea
         v-model="newContent"
+        :disabled="!state.projectFile"
         rows="2"
         class="w-full p-1.5 rounded border text-[11.5px] outline-none resize-none"
         :style="{ backgroundColor: 'var(--vc-bg-input)', borderColor: 'var(--vc-border)' }"
@@ -131,18 +116,15 @@ async function openSource(item?: MemoryItem, scope?: MemoryScope): Promise<void>
       />
       <div class="flex items-center justify-between">
         <div class="flex gap-2 text-[10.5px]">
-          <button v-if="state.projectFile" type="button" :title="state.projectFile" class="cursor-pointer hover:underline" :style="{ color: 'var(--vc-link)' }" @click="openSource(undefined, 'project')">
+          <button v-if="state.projectFile" type="button" :title="state.projectFile" class="cursor-pointer hover:underline" :style="{ color: 'var(--vc-link)' }" @click="openSource()">
             MEMORY.md
-          </button>
-          <button type="button" :title="state.userFile" class="cursor-pointer hover:underline" :style="{ color: 'var(--vc-link)' }" @click="openSource(undefined, 'user')">
-            preferences.md
           </button>
         </div>
         <button
           type="button"
           class="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium cursor-pointer disabled:opacity-40"
           :style="{ backgroundColor: 'var(--vc-brand)', color: '#ffffff' }"
-          :disabled="busy || !newContent.trim()"
+          :disabled="busy || !state.projectFile || !newContent.trim()"
           @click="addItem"
         >
           <Plus class="w-3 h-3" />
@@ -151,7 +133,7 @@ async function openSource(item?: MemoryItem, scope?: MemoryScope): Promise<void>
       </div>
     </div>
 
-    <!-- Search & filter -->
+    <!-- Search -->
     <div class="flex items-center gap-1.5">
       <div
         class="flex items-center gap-1 flex-1 rounded border px-1.5"
@@ -160,27 +142,17 @@ async function openSource(item?: MemoryItem, scope?: MemoryScope): Promise<void>
         <Search class="w-3 h-3 opacity-60" />
         <input v-model="query" class="flex-1 bg-transparent outline-none py-1 text-[11.5px]" :placeholder="t('memory.searchPlaceholder')" />
       </div>
-      <select
-        v-model="scopeFilter"
-        class="rounded border px-1 py-1 text-[11px] outline-none"
-        :style="{ backgroundColor: 'var(--vc-bg-input)', borderColor: 'var(--vc-border)' }"
-      >
-        <option value="all">{{ t('memory.filterAll') }}</option>
-        <option value="project">{{ t('memory.scopeProject') }}</option>
-        <option value="user">{{ t('memory.scopeUser') }}</option>
-      </select>
     </div>
 
-    <!-- Items grouped by category -->
-    <div v-for="group in groups" :key="group.key" class="space-y-1">
+    <div class="space-y-1">
       <div class="font-medium text-[11px]" :style="{ color: 'var(--vc-fg-muted)' }">
-        {{ group.label }} ({{ group.items.length }})
+        {{ t('memory.projectRules') }} ({{ filtered.length }})
       </div>
-      <div v-if="group.items.length === 0" class="text-[11px] px-1" :style="{ color: 'var(--vc-fg-faint)' }">
+      <div v-if="filtered.length === 0" class="text-[11px] px-1" :style="{ color: 'var(--vc-fg-faint)' }">
         {{ t('memory.empty') }}
       </div>
       <div
-        v-for="item in group.items"
+        v-for="item in filtered"
         :key="item.id"
         class="group rounded-md border px-2 py-1.5 flex items-start gap-2"
         :style="{ borderColor: 'var(--vc-border-subtle)', opacity: item.enabled ? 1 : 0.55 }"

@@ -22,20 +22,8 @@ const expanded = ref(false);
 const enabledItems = computed(() => props.state.items.filter((i) => i.enabled));
 const excludedSet = computed(() => new Set(props.excluded));
 const activeProject = computed(
-  () => enabledItems.value.filter((i) => i.scope === 'project' && !excludedSet.value.has(i.id)).length,
+  () => enabledItems.value.filter((i) => !excludedSet.value.has(i.id)).length,
 );
-const activeUser = computed(
-  () => enabledItems.value.filter((i) => i.scope === 'user' && !excludedSet.value.has(i.id)).length,
-);
-
-const groups = computed(() => {
-  const project = enabledItems.value.filter((i) => i.scope === 'project');
-  const user = enabledItems.value.filter((i) => i.scope === 'user');
-  return [
-    { key: 'project', label: t('memory.projectRules'), items: project },
-    { key: 'user', label: t('memory.personalPrefs'), items: user },
-  ].filter((g) => g.items.length > 0);
-});
 
 function itemLabel(item: MemoryItem): string {
   return item.kind === 'rule-file' ? item.title : item.content.split('\n')[0];
@@ -59,7 +47,7 @@ function itemLabel(item: MemoryItem): string {
         <component :is="expanded ? ChevronDown : ChevronRight" class="w-3 h-3 shrink-0 opacity-60" />
         <Brain class="w-3.5 h-3.5 shrink-0" :style="{ color: 'var(--vc-brand)' }" />
         <span class="truncate" :style="{ color: 'var(--vc-fg-muted)' }">
-          {{ t('memory.loadedSummary', { project: activeProject, user: activeUser }) }}
+          {{ t('memory.loadedSummary', { project: activeProject }) }}
         </span>
       </button>
       <button
@@ -74,10 +62,10 @@ function itemLabel(item: MemoryItem): string {
 
     <div v-if="expanded" class="border-t px-2.5 py-1.5 space-y-2" :style="{ borderColor: 'var(--vc-border-subtle)' }">
       <div class="text-[10.5px]" :style="{ color: 'var(--vc-fg-faint)' }">{{ t('memory.sessionToggleHint') }}</div>
-      <div v-for="group in groups" :key="group.key" class="space-y-1">
-        <div class="text-[10.5px] font-medium" :style="{ color: 'var(--vc-fg-muted)' }">{{ group.label }}</div>
+      <div class="space-y-1">
+        <div class="text-[10.5px] font-medium" :style="{ color: 'var(--vc-fg-muted)' }">{{ t('memory.projectRules') }}</div>
         <label
-          v-for="item in group.items"
+          v-for="item in enabledItems"
           :key="item.id"
           class="flex items-start gap-1.5 cursor-pointer group"
           :style="{ opacity: excludedSet.has(item.id) ? 0.55 : 1 }"
