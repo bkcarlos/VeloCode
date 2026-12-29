@@ -18,20 +18,20 @@ import {
 
 describe('URL normalization helpers', () => {
   it('normalizes Anthropic, OpenAI, and Google Gemini base URLs and endpoints consistently', () => {
-    expect(normalizeAnthropicBaseUrl('https://agy.wecan.wang')).toBe('https://agy.wecan.wang');
-    expect(normalizeAnthropicBaseUrl('https://agy.wecan.wang/v1/')).toBe('https://agy.wecan.wang');
-    expect(normalizeAnthropicBaseUrl('https://agy.wecan.wang/v1/messages')).toBe('https://agy.wecan.wang');
+    expect(normalizeAnthropicBaseUrl('https://api.example.org')).toBe('https://api.example.org');
+    expect(normalizeAnthropicBaseUrl('https://api.example.org/v1/')).toBe('https://api.example.org');
+    expect(normalizeAnthropicBaseUrl('https://api.example.org/v1/messages')).toBe('https://api.example.org');
     expect(normalizeAnthropicEndpoint('https://api.anthropic.com', '/v1/messages')).toBe(
       'https://api.anthropic.com/v1/messages',
     );
 
-    expect(normalizeOpenAiBaseUrl('https://agy.wecan.wang')).toBe('https://agy.wecan.wang/v1');
+    expect(normalizeOpenAiBaseUrl('https://api.example.org')).toBe('https://api.example.org/v1');
     expect(normalizeOpenAiBaseUrl('https://openrouter.ai/api/v1/')).toBe('https://openrouter.ai/api/v1');
-    expect(normalizeOpenAiBaseUrl('https://agy.wecan.wang/v1/chat/completions')).toBe(
-      'https://agy.wecan.wang/v1',
+    expect(normalizeOpenAiBaseUrl('https://api.example.org/v1/chat/completions')).toBe(
+      'https://api.example.org/v1',
     );
-    expect(normalizeOpenAiChatUrl('https://agy.wecan.wang')).toBe(
-      'https://agy.wecan.wang/v1/chat/completions',
+    expect(normalizeOpenAiChatUrl('https://api.example.org')).toBe(
+      'https://api.example.org/v1/chat/completions',
     );
     expect(normalizeOpenAiResponsesUrl('https://api.openai.com/v1')).toBe(
       'https://api.openai.com/v1/responses',

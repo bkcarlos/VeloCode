@@ -21,7 +21,7 @@ VeloCode 面向在 VS Code 中阅读、修改和验证代码的开发者。用�
 
 | 接入方式 | 用户操作与预期结果 | 限制 |
 | --- | --- | --- |
-| API Key | 选择 Anthropic Messages、OpenAI Chat Completions、OpenAI Responses 或 Google Gemini，配置服务地址、密钥和模型。可拉取列表或手填模型 ID。 | 兼容网关按所选协议接入；AGY 等网关要求的渠道前缀应保留。连接测试会发起实际推理，可能计费。 |
+| API Key | 选择 Anthropic Messages、OpenAI Chat Completions、OpenAI Responses 或 Google Gemini，配置服务地址、密钥和模型。可拉取列表或手填模型 ID。 | 兼容网关按所选协议接入；若网关要求渠道前缀，应在模型 ID 中保留该前缀。连接测试会发起实际推理，可能计费。 |
 | ChatGPT OAuth | 在浏览器中授权账号和工作区，确认已授予订阅使用权限后选择模型。可查看用量、退出或删除配置。 | 仅完成身份登录不等于已授权使用套餐。额度不足或请求失败时不自动切换到 API Key。 |
 | Gemini OAuth | 默认通过本机 Google Cloud CLI 登录并选择计费项目，也可使用桌面客户端 JSON。 | 项目需启用对应 API 并有可用配额；不使用 Gemini CLI 订阅额度。 |
 

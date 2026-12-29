@@ -32,13 +32,6 @@ VeloCode 是一款支持多模型的 AI 编程助手。你可以让一个模型�
 
 API Key 和 OAuth 凭证保存在 VS Code `SecretStorage`。ChatGPT 订阅模式使用 VS Code 扩展宿主的网络设置，其他渠道的模型请求使用 Direct-TLS 直连。
 
-### 接入 AGY 网关
-
-1. 在设置中新建配置，选择 **OpenAI Chat Completions** 或 **Anthropic Messages**。ChatGPT 渠道也支持 **OpenAI Responses**。扩展按所选协议发送完整模型 ID，由网关判断能否调用。
-2. 填写密钥所属实例的根地址。例如线上实例 `https://agy.wecan.wang` 或本机服务 `http://127.0.0.1:18080`。自建实例同样使用上述协议。在 API Key 栏输入网关密钥，扩展会将它存入 VS Code SecretStorage。
-3. Model ID 可以留空。保存后扩展用同一密钥请求 `GET /v1/models`。可在对话输入框选择模型，也可以手填完整 ID。综合密钥需保留 `chatgpt/` 或 `antigravity/` 前缀。找不到模型时，请检查渠道、白名单和账号状态，再刷新列表。
-4. 「测试连接」会发送一次简短的流式推理请求，消耗模型额度。遇到 429 时按 `Retry-After` 提示等待，`plan_limit_reached` 表示 ChatGPT 套餐额度已用尽。网关决定模型的可用性和计费渠道。
-
 ### 使用 OAuth 登录
 
 在设置中新建配置，选择登录协议，点击「登录并保存」。登录后可通过模型选择器切换模型。

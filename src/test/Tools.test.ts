@@ -97,11 +97,11 @@ describe('buildPiModel & compactAgentMessages', () => {
       id: 'p1',
       name: 'Gateway',
       protocol: 'openai-chat',
-      baseUrl: 'https://agy.wecan.wang',
+      baseUrl: 'https://api.example.org',
       modelId: 'gemini-4-neon',
     });
     expect(thirdPartyOpenAi.api).toBe('openai-completions');
-    expect(thirdPartyOpenAi.baseUrl).toBe('https://agy.wecan.wang/v1');
+    expect(thirdPartyOpenAi.baseUrl).toBe('https://api.example.org/v1');
     expect(thirdPartyOpenAi.compat).toMatchObject({
       supportsDeveloperRole: false,
       maxTokensField: 'max_tokens',
@@ -123,11 +123,11 @@ describe('buildPiModel & compactAgentMessages', () => {
       id: 'p3',
       name: 'Anthropic GW',
       protocol: 'anthropic',
-      baseUrl: 'https://agy.wecan.wang/v1',
+      baseUrl: 'https://api.example.org/v1',
       modelId: 'claude-sonnet-5-5',
     });
     expect(anthropic.api).toBe('anthropic-messages');
-    expect(anthropic.baseUrl).toBe('https://agy.wecan.wang');
+    expect(anthropic.baseUrl).toBe('https://api.example.org');
   });
 
   it('compacts oversized older toolResult messages while preserving recent turns', () => {

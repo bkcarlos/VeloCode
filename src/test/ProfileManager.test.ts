@@ -186,11 +186,11 @@ describe('Standard API profiles via Pi SDK', () => {
     });
     await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
     const baseUrl = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
-    return { requests, input: { name: 'Local AGY', baseUrl, apiKey: key, modelId: '' } };
+    return { requests, input: { name: 'Local Gateway', baseUrl, apiKey: key, modelId: '' } };
   }
 
   it('keeps request options independent of host, model prefix and owner', async () => {
-    const input = { name: 'Standard', baseUrl: 'https://agy.wecan.wang/v1', protocol: 'openai-chat' as const, apiKey: key, modelId: '' };
+    const input = { name: 'Standard', baseUrl: 'https://api.example.org/v1', protocol: 'openai-chat' as const, apiKey: key, modelId: '' };
     const mgr = manager();
     const { profiles: [profile] } = await mgr.saveProfile(input);
     expect(profile.modelId).toBe('');
