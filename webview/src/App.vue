@@ -1847,6 +1847,8 @@ async function handleSlashCommand(cmd: string, arg?: string): Promise<void> {
 
     <Composer
       ref="composerRef"
+      :session-id="activeSession.id"
+      :is-compacting="isCompacting"
       :processes="backgroundProcesses"
       @send-logs="handleSendBackgroundLogs"
       @error="showError"

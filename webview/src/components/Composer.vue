@@ -40,10 +40,13 @@ import { useI18n } from '../i18n';
 import { ACCEPTED_IMAGE_TYPES, attachmentSrc, fileToAttachment } from '../utils/images';
 import BackgroundProcessPanel from './BackgroundProcessPanel.vue';
 import ModelPicker from './ModelPicker.vue';
+import ContextRing from './ContextRing.vue';
 
 const { t } = useI18n();
 
 const props = defineProps<{
+  sessionId: string;
+  isCompacting: boolean;
   processes: BackgroundProcessInfo[];
   ideContext: IdeContextState;
   profiles: ModelProfilePublic[];
@@ -683,6 +686,8 @@ function onKeydown(e: KeyboardEvent): void {
           <X class="size-3 shrink-0" />
         </button>
         <div class="ml-auto flex items-center gap-1 shrink-0 pl-1">
+          <ContextRing :session-id="sessionId" :model-id="profiles.find(p => p.id === activeProfileId)?.modelId ?? ''"
+            :running="isRunning" :compacting="isCompacting" @compact="menu = null; emit('slashCommand', 'compact')" />
           <button type="button" class="control mode-trigger vc-hover" :class="{ elevated: canonicalMode === 'bypassPermissions' }" :aria-expanded="menu === 'mode'"
             :title="`${activeModeMeta.label}: ${activeModeMeta.desc}`" @click="toggleMenu('mode')">
             <component :is="modeIcons[canonicalMode]" class="size-4" />
@@ -819,7 +824,7 @@ kbd { padding: 0 4px; border: 1px solid var(--vc-border); border-radius: 4px; fo
 @container (max-width: 340px) {
   .model-trigger { max-width: 32%; }
 }
-@container (max-width: 265px) {
+@container (max-width: 295px) {
   .composer-controls { flex-wrap: wrap; }
 }
 </style>

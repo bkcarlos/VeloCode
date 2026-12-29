@@ -5,6 +5,7 @@ import type {
   BootstrapState,
   ChatMessage,
   CompactionNotice,
+  ContextUsage,
   DiffReviewAction,
   ExecutionBudgetConfig,
   FileChangeRecord,
@@ -66,6 +67,7 @@ export interface RpcMethodMap {
   'queue:pause': { params: undefined; result: MessageQueueState };
   'queue:clear': { params: undefined; result: MessageQueueState };
   'chat:abort': { params: undefined; result: { aborted: boolean } };
+  'chat:contextUsage': { params: { modelId: string }; result: ContextUsage };
   'chat:compact': {
     params: { focus?: string } | undefined;
     result: {

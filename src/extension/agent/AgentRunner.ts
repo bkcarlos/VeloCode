@@ -49,6 +49,9 @@ import {
   buildSummarizationPrompt,
   compactAgentMessages,
   ContextCompactor,
+  describeContext,
+  estimateTextTokens,
+  inferModelContextWindow,
   isContextOverflowError,
 } from './ContextCompactor.js';
 import { LoopBreaker } from './LoopBreaker.js';
@@ -329,6 +332,19 @@ export interface AgentRunnerTestHooks {
 export class AgentRunner {
   private running = false;
   private activeAgent: Agent | null = null;
+  private activeCompactor?: ContextCompactor;
+  private readonly contextOverhead = new WeakMap<object, number>();
+
+  getContextUsage(modelId: string) {
+    const session = this.sessionManager.getActiveSession();
+    const state = this.activeAgent?.state;
+    const history = state && this.activeCompactor
+      ? this.activeCompactor.getEffectiveMessages(state.messages)
+      : (session?.agentMessages ?? []) as AgentMessage[];
+    const messages = state?.streamingMessage ? [...history, state.streamingMessage] : history;
+    return describeContext(messages, state?.model.contextWindow ?? inferModelContextWindow(modelId),
+      session ? this.contextOverhead.get(session) : undefined);
+  }
   private abortedByUser = false;
   private readonly pendingApprovals = new Map<string, PendingApprovalEntry>();
   private readonly emitEvent: (event: ExtensionEventMessage) => void;
@@ -1646,6 +1662,12 @@ export class AgentRunner {
       });
 
       this.activeAgent = agent;
+      this.activeCompactor = compactor;
+      if (activeSession) {
+        const definitions = tools.map(({ name, description, parameters }) => ({ name, description, parameters }));
+        this.contextOverhead.set(activeSession,
+          estimateTextTokens(agent.state.systemPrompt) + estimateTextTokens(JSON.stringify(definitions)));
+      }
       // Flush steering messages submitted while the agent was still being constructed
       for (const pendingMsg of this.unsubmittedSteers.splice(0)) {
         agent.steer(pendingMsg);
@@ -2002,6 +2024,7 @@ export class AgentRunner {
       };
       this.recoverUnconsumedSteers();
       this.activeAgent = null;
+      this.activeCompactor = undefined;
       this.running = false;
       this.emitEvent({ kind: 'event:runningState', payload: { isRunning: false } });
       const sessions = await this.sessionManager.listSessions();

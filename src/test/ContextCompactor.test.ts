@@ -1,10 +1,12 @@
 import type { AgentMessage } from '@mariozechner/pi-agent-core';
 import type { AssistantMessage, ToolResultMessage, UserMessage } from '@mariozechner/pi-ai';
 import { describe, expect, it, vi } from 'vitest';
-import { appendCompactionNotice } from '../shared/compaction.js';
+import { appendCompactionNotice, COMPACTION_SUMMARY_TAG } from '../shared/compaction.js';
 import type { CompactionNotice } from '../shared/types.js';
 import {
   ContextCompactor,
+  describeContext,
+  estimateMessageTokens,
   estimateContextTokens,
   findSafeSplitIndex,
   inferModelContextWindow,
@@ -62,6 +64,19 @@ function makeToolResult(
 }
 
 describe('ContextCompactor utilities', () => {
+  it('counts only effective context, not usage from before compaction', () => {
+    const summary = makeUser(`${COMPACTION_SUMMARY_TAG}\nsummary`);
+    const user = makeUser('继续');
+    const assistant = makeAssistantWithTool('id', 'Read', {}, 100_000);
+    const result = makeToolResult('id', 'Read', 'file contents');
+    const messages = [summary, user, assistant, result];
+    const usage = describeContext(messages, 128_000, 500);
+    expect(usage.parts).toEqual({ system: 500, summary: estimateMessageTokens(summary),
+      user: estimateMessageTokens(user), assistant: estimateMessageTokens(assistant), tools: estimateMessageTokens(result) });
+    expect(usage.total).toBe(messages.reduce((sum, m) => sum + estimateMessageTokens(m), 500));
+    expect(describeContext([], 128_000).total).toBe(0);
+  });
+
   it('infers context windows accurately across model families and detects overflow errors', () => {
     expect(inferModelContextWindow('gemini-2.5-pro')).toBe(1_000_000);
     expect(inferModelContextWindow('claude-sonnet-4-5')).toBe(200_000);

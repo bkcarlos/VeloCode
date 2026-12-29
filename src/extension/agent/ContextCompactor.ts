@@ -1,7 +1,7 @@
 import { COMPACTION_SUMMARY_TAG } from '../../shared/compaction.js';
 import type { AgentMessage } from '@mariozechner/pi-agent-core';
 import type { Api, AssistantMessage, ToolResultMessage, UserMessage } from '@mariozechner/pi-ai';
-import type { CompactionNotice } from '../../shared/types.js';
+import type { CompactionNotice, ContextUsage } from '../../shared/types.js';
 
 export interface CompactorModelMeta {
   id: string;
@@ -193,6 +193,23 @@ export function estimateMessageTokens(msg: AgentMessage): number {
     }
   }
   return tokens;
+}
+
+// Retained assistant usage may describe the pre-compaction transcript. Count only
+// the effective messages so the breakdown and total stay consistent after pruning.
+export function describeContext(messages: AgentMessage[], window: number, overhead = 2_200): ContextUsage {
+  const parts = { system: messages.length ? overhead : 0, summary: 0, user: 0, assistant: 0, tools: 0 };
+  for (const message of messages) {
+    const tokens = estimateMessageTokens(message);
+    if (message?.role === 'assistant') parts.assistant += tokens;
+    else if (message?.role === 'toolResult') parts.tools += tokens;
+    else if (message?.role === 'user') {
+      const first = extractMessageContentBlocks(message)[0]?.text;
+      if (typeof first === 'string' && first.startsWith(COMPACTION_SUMMARY_TAG)) parts.summary += tokens;
+      else parts.user += tokens;
+    } else parts.system += tokens;
+  }
+  return { window, parts, total: Object.values(parts).reduce((sum, tokens) => sum + tokens, 0) };
 }
 
 function getAssistantReportedContextTokens(msg: AgentMessage): number {

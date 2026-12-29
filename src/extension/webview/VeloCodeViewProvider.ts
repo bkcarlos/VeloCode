@@ -364,6 +364,11 @@ export class VeloCodeViewProvider implements vscode.WebviewViewProvider, vscode.
         return { aborted } as RpcMethodMap[M]['result'];
       }
 
+      case 'chat:contextUsage': {
+        const { modelId } = params as RpcMethodMap['chat:contextUsage']['params'];
+        return this.agentRunner.getContextUsage(modelId) as RpcMethodMap[M]['result'];
+      }
+
       case 'chat:compact': {
         const p = params as RpcMethodMap['chat:compact']['params'];
         const res = await this.agentRunner.compactSession(p?.focus);

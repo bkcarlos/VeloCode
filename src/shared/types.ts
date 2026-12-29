@@ -453,6 +453,12 @@ export interface SessionSearchResult {
   snippets: SessionSearchSnippet[];
 }
 
+export interface ContextUsage {
+  window: number;
+  total: number;
+  parts: { system: number; summary: number; user: number; assistant: number; tools: number };
+}
+
 export interface SessionDetail extends SessionSummary {
   selectedModel?: SessionModel;
   messages: ChatMessage[];
