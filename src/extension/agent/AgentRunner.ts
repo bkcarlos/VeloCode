@@ -1433,7 +1433,15 @@ export class AgentRunner {
             mcp: this.mcpManager?.resolveToolPolicy(toolName),
           });
           let evaluation = evaluatePolicy();
-          if (evaluation.decision === 'ask' && this.policyEngine.getCanonicalMode() === 'auto') {
+          const mode = this.policyEngine.getCanonicalMode();
+          const approvalTag = `[approval] id=${toolUseId} tool=${toolName} mode=${mode}`;
+          if (evaluation.decision !== 'allow') {
+            // Rule suffixes can contain command arguments, paths or custom patterns.
+            const rule = evaluation.matchedRule?.split(':', 1)[0] ?? 'none';
+            this.logger.info(`${approvalTag} policy=${evaluation.decision} risk=${evaluation.riskLevel} rule=${rule}`);
+          }
+          if (evaluation.decision === 'ask' && mode === 'auto') {
+            const reviewStarted = Date.now();
             const reviewedRequest = userRequest;
             const review = await reviewAction(reviewSignal => this.completeText(
               ai, profile, apiKey, model, REVIEW_PROMPT,
@@ -1452,6 +1460,7 @@ export class AgentRunner {
               evaluation = { ...evaluation, ...review, reason: review.decision === 'ask'
                 ? `${evaluation.reason} — ${review.reason}` : review.reason };
             }
+            this.logger.info(`${approvalTag} ai=${review.decision} effective=${evaluation.decision} elapsedMs=${Date.now() - reviewStarted} reason=${review.reason}`);
           }
           this.logger.debug(`[beforeToolCall] ${toolName} -> ${evaluation.decision} (${evaluation.reason})`);
 
@@ -1493,7 +1502,9 @@ export class AgentRunner {
 
             const cancelled = signal?.aborted || this.abortedByUser;
             const blocked = evaluatePolicy();
-            if (decision === 'deny' || cancelled || blocked.decision === 'deny') {
+            const denied = decision === 'deny' || cancelled || blocked.decision === 'deny';
+            this.logger.info(`${approvalTag} manual=${cancelled ? 'cancelled' : decision} effective=${denied ? 'deny' : 'allow'}`);
+            if (denied) {
               const reason = cancelled ? 'Approval cancelled' : decision === 'deny' ? 'Denied by user' : blocked.reason;
               deniedToolIds.add(toolUseId);
               upsertTool({

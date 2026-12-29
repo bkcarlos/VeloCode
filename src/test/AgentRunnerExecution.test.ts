@@ -128,7 +128,7 @@ function createHarness(
   };
 
   const logger = {
-    info: () => {},
+    info: vi.fn<(message: string) => void>(),
     warn: () => {},
     error: () => {},
     debug: () => {},
@@ -152,7 +152,7 @@ function createHarness(
     },
   );
 
-  return { runner, events, session, policy, persistSession: sessionManager.persistSession };
+  return { runner, events, session, policy, logger, persistSession: sessionManager.persistSession };
 }
 
 describe('REQ-01 AgentRunner end-to-end execution guarantees', () => {
@@ -224,7 +224,7 @@ describe('REQ-01 AgentRunner end-to-end execution guarantees', () => {
     const review = vi.fn(async (model: Model<Api>, _context: Context) =>
       makeAssistantMessage(model, [{ type: 'text', text }], stopReason));
     let first = true;
-    const { runner, events, session } = createHarness(
+    const { runner, events, session, logger } = createHarness(
       cwd,
       { mode: 'unlimited', maxTurns: 0, maxTokenBudget: 0, loopBreakerThreshold: 4 },
       model => {
@@ -256,6 +256,17 @@ describe('REQ-01 AgentRunner end-to-end execution guarantees', () => {
     if (!promptReason) expect(request()).toBeUndefined();
     if (text.includes('outside scope')) expect(JSON.stringify(events)).toContain('AI denied: outside scope');
     expect(review).toHaveBeenCalledTimes(1);
+    const audit = logger.info.mock.calls.map(([line]) => line).filter(line => line.startsWith('[approval]')).join('\n');
+    expect(audit).toContain('id=write_1 tool=Write mode=auto policy=ask risk=medium rule=default-file-edit');
+    expect(audit).toContain(`ai=${promptReason ? 'ask' : allowed ? 'allow' : 'deny'}`);
+    if (promptReason) {
+      expect(audit).toContain(promptReason);
+      expect(audit).toContain(`manual=${allowed ? 'allow' : 'deny'}`);
+    } else {
+      expect(audit).not.toContain('manual=');
+    }
+    expect(audit).not.toContain(file);
+    expect(audit).not.toContain('hello');
     const context = review.mock.calls[0][1];
     expect(context.messages).toHaveLength(1);
     expect(context.messages[0].content).toEqual([{ type: 'text', text: expect.stringContaining('"userRequest":"ok 继续"') }]);
