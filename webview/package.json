@@ -9,6 +9,7 @@
     "typecheck": "vue-tsc --noEmit"
   },
   "dependencies": {
+    "@vscode/codicons": "0.0.46-24",
     "highlight.js": "^11.11.1",
     "lucide-vue-next": "^0.475.0",
     "markdown-it": "^14.1.0",
