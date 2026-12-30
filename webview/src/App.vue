@@ -103,6 +103,9 @@ const messageQueue = ref<MessageQueueState>({ items: [], pendingSteers: [], paus
 const memoryState = ref<MemoryState>({ items: [], sessionExcluded: [] });
 const mcpState = ref<McpState>({ servers: [], globalConfigPath: '' });
 const backgroundProcesses = ref<BackgroundProcessInfo[]>([]);
+const sessionProcesses = computed(() =>
+  backgroundProcesses.value.filter(p => p.sessionId === activeSession.value.id),
+);
 const subAgents = ref<SubAgentInfo[]>([]);
 // REQ-04: running foreground Bash tool calls that can be moved to the background
 const foregroundCommands = reactive(new Set<string>());
@@ -1856,7 +1859,7 @@ async function handleSlashCommand(cmd: string, arg?: string): Promise<void> {
       ref="composerRef"
       :session-id="activeSession.id"
       :is-compacting="isCompacting"
-      :processes="backgroundProcesses"
+      :processes="sessionProcesses"
       @send-logs="handleSendBackgroundLogs"
       @error="showError"
       :ide-context="ideContext"

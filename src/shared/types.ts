@@ -528,6 +528,7 @@ export interface SubAgentInfo {
 
 export interface BackgroundProcessInfo {
   id: string;
+  sessionId?: string;
   command: string;
   cwd: string;
   pid?: number;

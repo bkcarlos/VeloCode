@@ -211,10 +211,10 @@ export class BackgroundProcessManager {
     });
   }
 
-  start(command: string, cwd: string, origin: BackgroundProcessInfo['origin'] = 'agent', toolUseId?: string): BackgroundProcessInfo {
+  start(command: string, cwd: string, origin: BackgroundProcessInfo['origin'] = 'agent', toolUseId?: string, sessionId?: string): BackgroundProcessInfo {
     const id = `bg_${crypto.randomUUID().slice(0, 8)}`;
     const proc: ManagedProcess = {
-      info: { id, command, cwd, status: 'running', startedAt: Date.now(), ports: [], lastLines: [], origin, toolUseId },
+      info: { id, sessionId, command, cwd, status: 'running', startedAt: Date.now(), ports: [], lastLines: [], origin, toolUseId },
       lines: [],
       partial: '',
       readCursor: 0,
@@ -234,10 +234,10 @@ export class BackgroundProcessManager {
   }
 
   /** Adopts an already-running foreground child (user clicked "Move to background"). */
-  adopt(child: ChildProcess, command: string, cwd: string, existingOutput: string, toolUseId?: string): BackgroundProcessInfo {
+  adopt(child: ChildProcess, command: string, cwd: string, existingOutput: string, toolUseId?: string, sessionId?: string): BackgroundProcessInfo {
     const id = `bg_${crypto.randomUUID().slice(0, 8)}`;
     const proc: ManagedProcess = {
-      info: { id, command, cwd, status: 'running', startedAt: Date.now(), ports: [], lastLines: [], origin: 'user', toolUseId },
+      info: { id, sessionId, command, cwd, status: 'running', startedAt: Date.now(), ports: [], lastLines: [], origin: 'user', toolUseId },
       lines: [],
       partial: '',
       readCursor: 0,
@@ -300,7 +300,7 @@ export class BackgroundProcessManager {
       await Promise.race([closed, new Promise((r) => setTimeout(r, 4000))]);
     }
     this.procs.delete(id);
-    return this.start(proc.info.command, proc.info.cwd, proc.info.origin, proc.info.toolUseId);
+    return this.start(proc.info.command, proc.info.cwd, proc.info.origin, proc.info.toolUseId, proc.info.sessionId);
   }
 
   remove(id: string): boolean {

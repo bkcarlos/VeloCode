@@ -1240,6 +1240,7 @@ export class AgentRunner {
             }
           : undefined,
         background: this.backgroundManager ?? undefined,
+        sessionId: sessionForTools?.id,
         visionSupported: model.input.includes('image'),
         getSandboxConfig: () => this.policyEngine.getConfig().sandbox,
         enableWebTools: this.policyEngine.getConfig().enableWebTools !== false,

@@ -24,6 +24,7 @@ export interface CodingToolsHooks {
   onRecall?: (query: string, limit: number) => Promise<string>;
   /** REQ-04: background process manager (enables run_in_background + log/kill tools) */
   background?: BackgroundProcessManager;
+  sessionId?: string;
   /**
    * REQ-04: notified when a foreground Bash command starts (with a callback that moves it to the
    * background) and again with `null` when it finishes.
@@ -725,7 +726,7 @@ export function createCodingTools(
 
       const runInBackground = bg ? (params.run_in_background ?? isLikelyDaemonCommand(params.command)) : false;
       if (bg && runInBackground) {
-        const started = bg.start(params.command, workdir, 'agent', toolCallId);
+        const started = bg.start(params.command, workdir, 'agent', toolCallId, hooks?.sessionId);
         const info = (await bg.waitForStartup(started.id, 3000)) ?? started;
         const logs = bg.readLogs(started.id, { lines: 40 }).text;
         const status =
@@ -822,7 +823,7 @@ export function createCodingTools(
             signal?.removeEventListener('abort', onAbort);
             child.stdout?.off('data', appendChunk);
             child.stderr?.off('data', appendChunk);
-            const info = bg.adopt(child, params.command, workdir, output.trimEnd(), toolCallId);
+            const info = bg.adopt(child, params.command, workdir, output.trimEnd(), toolCallId, hooks?.sessionId);
             hooks.onForegroundCommand?.(toolCallId, null);
             resolve(
               textResult(
@@ -1124,7 +1125,7 @@ export function createCodingTools(
       async execute(_toolCallId, rawParams) {
         const params = rawParams as { id?: string; lines?: number; since_last_read?: boolean };
         if (!params.id) {
-          const list = bg.list();
+          const list = bg.list().filter(p => p.sessionId === hooks.sessionId);
           if (list.length === 0) return textResult('No background processes.', { count: 0 });
           const text = list
             .map(

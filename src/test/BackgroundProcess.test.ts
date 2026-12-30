@@ -111,7 +111,7 @@ describe('REQ-04 BackgroundProcessManager', () => {
 describe('REQ-04 Bash tool integration', () => {
   it('returns immediately for run_in_background and exposes ReadBackgroundLogs / KillBackgroundProcess', async () => {
     const m = mgr();
-    const tools = createCodingTools(os.tmpdir(), Type, { background: m });
+    const tools = createCodingTools(os.tmpdir(), Type, { background: m, sessionId: 'original' });
     const bash = tools.find((t) => t.name === 'Bash')!;
     const readLogs = tools.find((t) => t.name === 'ReadBackgroundLogs')!;
     const killTool = tools.find((t) => t.name === 'KillBackgroundProcess')!;
@@ -127,6 +127,9 @@ describe('REQ-04 Bash tool integration', () => {
     expect(text).toContain('4321');
     const id = (res.details as { backgroundId: string }).backgroundId;
 
+    const otherTools = createCodingTools(os.tmpdir(), Type, { background: m, sessionId: 'new' });
+    const otherList = await otherTools.find(t => t.name === 'ReadBackgroundLogs')!.execute('other', {});
+    expect((otherList.content[0] as { text: string }).text).not.toContain(id);
     const list = await readLogs.execute('call-2', {});
     expect((list.content[0] as { text: string }).text).toContain(id);
     const logs = await readLogs.execute('call-3', { id });
@@ -141,6 +144,7 @@ describe('REQ-04 Bash tool integration', () => {
     let mover: (() => string | undefined) | null = null;
     const tools = createCodingTools(os.tmpdir(), Type, {
       background: m,
+      sessionId: 'original',
       onForegroundCommand: (_id, move) => {
         if (move) mover = move;
       },
@@ -157,7 +161,8 @@ describe('REQ-04 Bash tool integration', () => {
     expect(id).toMatch(/^bg_/);
     const res = await pending;
     expect((res.content[0] as { text: string }).text).toContain('Moved to background');
-    expect(m.get(id!)?.status).toBe('running');
+    expect(m.get(id!)).toMatchObject({ status: 'running', sessionId: 'original' });
     await waitFor(() => m.readLogs(id!).text.includes('compiling'));
+    expect((await m.restart(id!))?.sessionId).toBe('original');
   });
 });
