@@ -20,7 +20,6 @@ const props = defineProps<{
   activeProfileId: string | null;
   disabled?: boolean;
   reasoningEffort: ReasoningEffort;
-  supportsReasoning: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -310,7 +309,6 @@ function toggleOpen(): void {
               @click="setEffort(level)"
             >{{ t(`reasoning.${level}`) }}</button>
           </div>
-          <p v-if="!supportsReasoning" class="text-[10px] opacity-70">{{ t('reasoning.unsupportedHint') }}</p>
         </fieldset>
         <button
           type="button"

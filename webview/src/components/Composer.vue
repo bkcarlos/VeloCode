@@ -24,6 +24,8 @@ import {
   X,
 } from 'lucide-vue-next';
 import { useApprovalModes } from '../useApprovalModes';
+import { insertFileMention, mentionQuery } from '@shared/fileMentions';
+import { cursorOffset, editorFiles, editorText, typingPrefix, writeEditor } from '../utils/mentionEditor';
 import { modeCycle, normalizeApprovalMode } from '@shared/approvalModes';
 import type {
   ApprovalMode,
@@ -53,7 +55,6 @@ const props = defineProps<{
   activeProfileId: string | null;
   approvalMode: ApprovalMode;
   reasoningEffort: ReasoningEffort;
-  activeModelSupportsReasoning: boolean;
   activeModelSupportsVision?: boolean;
   isRunning: boolean;
   hasActiveProfile: boolean;
@@ -138,11 +139,13 @@ const slashCommands = computed<SlashCommandItem[]>(() => [
 ]);
 
 const draft = ref('');
-const textareaRef = ref<HTMLTextAreaElement | null>(null);
+const placeholder = computed(() => !props.hasActiveProfile
+  ? t('composer.placeholderNoProfile')
+  : props.isRunning ? t('composer.placeholderRunning') : t('composer.placeholderReady'));
+const editorRef = ref<HTMLDivElement | null>(null);
 const includeActiveFile = ref(true);
 const includeSelection = ref(false);
 const includeDiagnostics = ref(false);
-const extraFiles = ref<string[]>([]);
 
 // REQ-10: image attachments (paste / drag & drop / file picker)
 const images = ref<ImageAttachment[]>([]);
@@ -233,36 +236,28 @@ watch(
 );
 
 function focusInput(): void {
-  textareaRef.value?.focus();
+  editorRef.value?.focus();
 }
 
 function focusAndAttachSelection(): void {
   includeSelection.value = Boolean(props.ideContext.selection);
-  textareaRef.value?.focus();
+  editorRef.value?.focus();
 }
 
 /** Back-fills the input (e.g. when a queued message is removed) without clobbering an existing draft. */
 function setDraft(text: string): void {
-  const current = draft.value.trim();
-  draft.value = current ? `${text}\n${draft.value}` : text;
-  void nextTick(() => {
-    autoResize();
-    const el = textareaRef.value;
-    if (el) {
-      el.focus();
-      el.setSelectionRange(el.value.length, el.value.length);
-    }
-  });
+  const el = editorRef.value;
+  if (!el) return;
+  draft.value = draft.value.trim() ? `${text}\n${draft.value}` : text;
+  writeEditor(el, draft.value, editorFiles(el));
+}
+
+function clearDraft(): void {
+  editorRef.value?.replaceChildren();
+  draft.value = '';
 }
 
 defineExpose({ focusAndAttachSelection, focusInput, setDraft });
-
-function autoResize(): void {
-  const el = textareaRef.value;
-  if (!el) return;
-  el.style.height = 'auto';
-  el.style.height = `${Math.min(el.scrollHeight, 180)}px`;
-}
 
 function splitFilePath(relPath: string): { name: string; dir: string } {
   const clean = relPath.replace(/\\/g, '/');
@@ -283,20 +278,22 @@ async function openAtSearch(query: string): Promise<void> {
 }
 
 function triggerAtPicker(): void {
-  if (!draft.value.endsWith('@')) {
-    const sep = draft.value.length > 0 && !/\s$/.test(draft.value) ? ' ' : '';
-    draft.value += `${sep}@`;
-  }
-  void openAtSearch('');
-  void nextTick(() => {
-    autoResize();
-    textareaRef.value?.focus();
-  });
+  const el = editorRef.value;
+  if (!el) return;
+  const cursor = cursorOffset(el);
+  const before = draft.value.slice(0, cursor);
+  const query = mentionQuery(before, cursor);
+  const marker = query !== undefined ? '' : /\S$/.test(before) ? ' @' : '@';
+  draft.value = before + marker + draft.value.slice(cursor);
+  void openAtSearch(query ?? '');
+  writeEditor(el, draft.value, editorFiles(el), cursor + marker.length);
 }
 
 function handleInput(): void {
-  autoResize();
-  const text = draft.value;
+  const el = editorRef.value;
+  if (!el) return;
+  const text = editorText(el);
+  draft.value = text;
 
   // Slash command detection at start of input
   const slashMatch = text.match(/^\/([a-zA-Z]*)$/);
@@ -308,38 +305,33 @@ function handleInput(): void {
   }
 
   // @ file mention detection
-  const atMatch = text.match(/(?:^|\s)@([^\s@]*)$/);
-  if (atMatch) {
-    void openAtSearch(atMatch[1]);
+  const prefix = typingPrefix(el);
+  const query = mentionQuery(prefix, prefix.length);
+  if (query !== undefined) {
+    void openAtSearch(query);
   } else {
     menu.value = null;
   }
 }
 
 function selectSlashCommand(item: SlashCommandItem): void {
-  if (menu.value === 'slash' && /^\/[a-zA-Z]*$/.test(draft.value)) draft.value = '';
+  if (menu.value === 'slash' && /^\/[a-zA-Z]*$/.test(draft.value)) clearDraft();
   menu.value = null;
   emit('slashCommand', item.cmd);
   void nextTick(() => {
-    autoResize();
-    textareaRef.value?.focus();
+    editorRef.value?.focus();
   });
 }
 
 function selectFileCandidate(file: string): void {
-  if (!extraFiles.value.includes(file)) {
-    extraFiles.value.push(file);
-  }
-  draft.value = draft.value.replace(/(?:^|\s)@([^\s@]*)$/, (m) => (m.startsWith(' ') ? ' ' : ''));
+  const el = editorRef.value;
+  if (!el) return;
+  const cursor = cursorOffset(el);
+  const result = insertFileMention(draft.value, cursor, file);
   menu.value = null;
-  void nextTick(() => {
-    autoResize();
-    textareaRef.value?.focus();
-  });
-}
-
-function removeExtraFile(file: string): void {
-  extraFiles.value = extraFiles.value.filter((f) => f !== file);
+  if (!result) return;
+  draft.value = result.text;
+  writeEditor(el, draft.value, [...editorFiles(el), file], result.cursor);
 }
 
 function submit(mode: 'send' | 'steer' = 'send'): void {
@@ -360,12 +352,11 @@ function submit(mode: 'send' | 'steer' = 'send'): void {
           (cmdName === 'language' && c.cmd === 'lang'),
       );
       if (matched) {
-        draft.value = '';
+        clearDraft();
         menu.value = null;
         emit('slashCommand', matched.cmd, cmdArg);
         void nextTick(() => {
-          autoResize();
-          textareaRef.value?.focus();
+          editorRef.value?.focus();
         });
         return;
       }
@@ -375,11 +366,12 @@ function submit(mode: 'send' | 'steer' = 'send'): void {
   if (!props.hasActiveProfile) {
     return;
   }
+  const extraFiles = editorRef.value ? editorFiles(editorRef.value) : [];
   const ctx: AttachedContext = {
     includeActiveFile: includeActiveFile.value && Boolean(props.ideContext.activeFile),
     includeSelection: includeSelection.value && Boolean(props.ideContext.selection),
     includeDiagnostics: includeDiagnostics.value && props.ideContext.diagnostics.length > 0,
-    extraFiles: extraFiles.value.length > 0 ? [...extraFiles.value] : undefined,
+    extraFiles: extraFiles.length ? extraFiles : undefined,
   };
   if (mode === 'steer') {
     emit('steer', text, ctx);
@@ -388,15 +380,13 @@ function submit(mode: 'send' | 'steer' = 'send'): void {
     images.value = [];
     imageError.value = null;
   }
-  draft.value = '';
-  extraFiles.value = [];
+  clearDraft();
   includeDiagnostics.value = false;
   menu.value = null;
-  void nextTick(autoResize);
 }
 
 function switchMode(e: KeyboardEvent): void {
-  if (e.target !== textareaRef.value && menu.value !== 'mode') return;
+  if (e.target !== editorRef.value && menu.value !== 'mode') return;
   e.preventDefault();
   emit('toggleApprovalMode');
 }
@@ -486,6 +476,7 @@ function onKeydown(e: KeyboardEvent): void {
             ? { backgroundColor: 'var(--vc-bg-selected)' }
             : {}
         "
+        @mousedown.prevent
         @click="selectFileCandidate(file)"
       >
         <span class="font-medium shrink-0" :style="{ color: 'var(--vc-fg)' }">
@@ -500,6 +491,13 @@ function onKeydown(e: KeyboardEvent): void {
         </span>
       </button>
     </div>
+
+    <button v-if="ideContext.activeFile && includeActiveFile" type="button" class="context-chip active-file mb-1.5"
+      :title="`${ideContext.activeFile.relativePath} · ${t('composer.toggleActiveFileTitle')}`" @click="includeActiveFile = false">
+      <FileText class="size-3 shrink-0" />
+      <span class="truncate">{{ splitFilePath(ideContext.activeFile.relativePath).name }}</span>
+      <X class="size-3 shrink-0" />
+    </button>
 
     <!-- Composer and its upward-opening menus -->
     <div
@@ -582,20 +580,17 @@ function onKeydown(e: KeyboardEvent): void {
         </button>
       </div>
 
-      <!-- Prompt Textarea -->
-      <div class="px-3 pt-3 pb-2">
-        <textarea
-          ref="textareaRef"
-          v-model="draft"
-          rows="1"
-          class="w-full bg-transparent resize-none outline-none text-[13px] leading-5 max-h-44 block"
-          :placeholder="
-            !hasActiveProfile
-              ? t('composer.placeholderNoProfile')
-              : isRunning
-                ? t('composer.placeholderRunning')
-                : t('composer.placeholderReady')
-          "
+      <div class="px-3 pt-3 pb-2 relative">
+        <span v-if="!draft" class="absolute left-3 right-3 pointer-events-none truncate text-[13px] leading-5"
+          :style="{ color: 'var(--vc-fg-muted)' }">{{ placeholder }}</span>
+        <div
+          ref="editorRef"
+          role="textbox"
+          aria-multiline="true"
+          :aria-label="placeholder"
+          contenteditable="plaintext-only"
+          data-no-path-links
+          class="w-full min-h-5 max-h-44 overflow-y-auto whitespace-pre-wrap [overflow-wrap:anywhere] outline-none text-[13px] leading-5"
           @pointerdown="menu = null"
           @input="handleInput"
           @keydown="onKeydown"
@@ -603,7 +598,7 @@ function onKeydown(e: KeyboardEvent): void {
         />
       </div>
 
-      <div v-if="extraFiles.length || (ideContext.selection && includeSelection) || (includeDiagnostics && ideContext.diagnostics.length)"
+      <div v-if="(ideContext.selection && includeSelection) || (includeDiagnostics && ideContext.diagnostics.length)"
         class="flex flex-wrap gap-1 px-2 pb-1 max-h-24 overflow-auto">
         <button v-if="ideContext.selection && includeSelection" class="context-chip" :title="ideContext.selection.relativePath" @click="includeSelection = false">
           <Code2 class="size-3 shrink-0" />
@@ -614,9 +609,6 @@ function onKeydown(e: KeyboardEvent): void {
           <AlertTriangle class="size-3" />
           {{ errorCount ? t('composer.errorsCount', { count: errorCount }) : t('composer.diagnosticsCount', { count: ideContext.diagnostics.length }) }}
           <X class="size-3" />
-        </button>
-        <button v-for="file in extraFiles" :key="file" class="context-chip" :title="file" @click="removeExtraFile(file)">
-          <FileText class="size-3 shrink-0" /><span class="truncate">{{ splitFilePath(file).name }}</span><X class="size-3 shrink-0" />
         </button>
       </div>
 
@@ -655,7 +647,6 @@ function onKeydown(e: KeyboardEvent): void {
           :profiles="profiles"
           :active-profile-id="activeProfileId"
           :reasoning-effort="reasoningEffort"
-          :supports-reasoning="activeModelSupportsReasoning"
           @change-reasoning-effort="emit('changeReasoningEffort', $event)"
           :disabled="isRunning"
           @update:open="menu = $event ? 'model' : null"
@@ -679,12 +670,6 @@ function onKeydown(e: KeyboardEvent): void {
         <BackgroundProcessPanel v-if="menu === 'tasks' && processes.length" class="composer-popup w-full select-text"
           :processes="processes" :summary="taskSummary"
           @send-logs="menu = null; emit('sendLogs', $event)" @error="emit('error', $event)" />
-        <button v-if="ideContext.activeFile && includeActiveFile" type="button" class="context-chip active-file"
-          :title="`${ideContext.activeFile.relativePath} · ${t('composer.toggleActiveFileTitle')}`" @click="includeActiveFile = false">
-          <FileText class="size-3 shrink-0" />
-          <span class="truncate">{{ splitFilePath(ideContext.activeFile.relativePath).name }}</span>
-          <X class="size-3 shrink-0" />
-        </button>
         <div class="ml-auto flex items-center gap-1 shrink-0 pl-1">
           <ContextRing :session-id="sessionId" :model-id="profiles.find(p => p.id === activeProfileId)?.modelId ?? ''"
             :running="isRunning" :compacting="isCompacting" @compact="menu = null; emit('slashCommand', 'compact')" />
@@ -808,7 +793,7 @@ kbd { padding: 0 4px; border: 1px solid var(--vc-border); border-radius: 4px; fo
   cursor: pointer;
 }
 .context-chip:hover { background: var(--vc-bg-hover); }
-.active-file { min-width: 58px; max-width: 30%; }
+.active-file { display: flex; max-width: 100%; }
 .send-button { background: var(--vc-brand); color: white; cursor: pointer; width: 27px; height: 27px; }
 .send-button:disabled { background: var(--vc-brand-soft); color: var(--vc-brand); cursor: default; }
 .send-button:hover:enabled { background: var(--vc-brand-hover); }
@@ -819,7 +804,6 @@ kbd { padding: 0 4px; border: 1px solid var(--vc-border); border-radius: 4px; fo
 }
 @container (max-width: 395px) {
   .mode-trigger span { display: none; }
-  .active-file { max-width: 26%; }
 }
 @container (max-width: 340px) {
   .model-trigger { max-width: 32%; }

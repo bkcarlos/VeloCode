@@ -89,7 +89,6 @@ export const zhCN: Record<MessageKey, string> = {
   'reasoning.medium': '中',
   'reasoning.high': '高',
   'reasoning.menuTitle': '思考推理强度 (Reasoning Effort)',
-  'reasoning.unsupportedHint': '当前模型未启用推理。此处可调整默认强度，切换到支持推理的模型后生效。',
   'thinkingPrefs.title': '思考链与前置意图展示',
   'thinkingPrefs.desc':
     '调节推理模型（Claude / o3 / Gemini / DeepSeek-R1 等）的思考深度，并自定义思考链在对话流中的默认展示方式。',

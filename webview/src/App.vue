@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { canUseProfile } from '@shared/oauth';
+import { hasFileMention, splitFileMentions } from '@shared/fileMentions';
 import { computed, nextTick, onMounted, onUnmounted, provide, reactive, ref, watch } from 'vue';
 import {
   AlertTriangle,
@@ -23,7 +24,6 @@ import {
   DEFAULT_THINKING_PREFERENCES,
 } from '@shared/defaults';
 import {
-  inferSupportsReasoning,
   PLAN_TOOL_NAMES,
   summarizeThinkingActionHint,
   synthesizePreToolIntent,
@@ -147,11 +147,6 @@ const composerRef = ref<InstanceType<typeof Composer> | null>(null);
 const hasActiveProfile = computed(() => {
   const p = profiles.value.find((item) => item.id === activeProfileId.value);
   return canUseProfile(p) && Boolean(p?.modelId);
-});
-
-const activeModelSupportsReasoning = computed(() => {
-  const p = profiles.value.find((item) => item.id === activeProfileId.value);
-  return p?.modelId ? inferSupportsReasoning(p.modelId) : true;
 });
 
 const activeModelSupportsVision = computed(() => {
@@ -1074,9 +1069,16 @@ function handleAskAboutDiff(prompt: string): void {
   composerRef.value?.setDraft(prompt);
 }
 
+function userMessageParts(msg: ChatMessage) {
+  const files = (msg.attachedContextLabel ?? []).filter(label => label.startsWith('@')).map(label => label.slice(1));
+  return splitFileMentions(msg.content, files);
+}
+
 /** Context labels not already represented by a semantic code-reference chip (REQ-08). */
 function visibleContextLabels(msg: ChatMessage): string[] {
-  const labels = msg.attachedContextLabel ?? [];
+  const labels = (msg.attachedContextLabel ?? []).filter(
+    label => !label.startsWith('@') || !hasFileMention(msg.content, label.slice(1)),
+  );
   if (!msg.attachedSnippets?.length) return labels;
   const covered = new Set(msg.attachedSnippets.map((s) => `${s.relativePath}:${s.startLine}-${s.endLine}`));
   return labels.filter((l) => !covered.has(l));
@@ -1474,7 +1476,12 @@ async function handleSlashCommand(cmd: string, arg?: string): Promise<void> {
                 {{ label }}
               </span>
             </div>
-            <div class="whitespace-pre-wrap break-words leading-relaxed">{{ msg.content }}</div>
+            <div class="whitespace-pre-wrap break-words leading-relaxed">
+              <template v-for="(part, i) in userMessageParts(msg)" :key="i">
+                <span v-if="part.file" class="vc-file-mention" :title="part.file" data-no-path-links>{{ part.text }}</span>
+                <template v-else>{{ part.text }}</template>
+              </template>
+            </div>
 
             <!-- Hover Copy Prompt Button -->
             <button
@@ -1857,7 +1864,6 @@ async function handleSlashCommand(cmd: string, arg?: string): Promise<void> {
       :active-profile-id="activeProfileId"
       :approval-mode="securityPolicy.approvalMode"
       :reasoning-effort="thinkingPreferences.reasoningEffort"
-      :active-model-supports-reasoning="activeModelSupportsReasoning"
       :active-model-supports-vision="activeModelSupportsVision"
       :is-running="isRunning"
       :has-active-profile="hasActiveProfile"

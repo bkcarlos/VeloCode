@@ -87,7 +87,6 @@ export const en = {
   'reasoning.medium': 'Med',
   'reasoning.high': 'High',
   'reasoning.menuTitle': 'Reasoning Effort',
-  'reasoning.unsupportedHint': 'Reasoning is off for this model. The selected effort applies when you switch to a supported model.',
   'thinkingPrefs.title': 'Thinking Chain & Intent Display',
   'thinkingPrefs.desc':
     'Control reasoning effort for capable models (Claude / o3 / Gemini / DeepSeek-R1) and how thinking traces appear in chat.',
