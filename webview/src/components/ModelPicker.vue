@@ -44,7 +44,6 @@ function setEffort(value: ReasoningEffort): void {
 }
 
 const searchQuery = ref('');
-const customModelInput = ref('');
 const refreshingProfileId = ref<string | null>(null);
 const fetchStatusMsg = ref<{ profileId: string; ok: boolean; text: string } | null>(null);
 
@@ -88,17 +87,9 @@ async function selectModel(profileId: string, modelId: string): Promise<void> {
     const res = await rpc('profile:selectModel', { profileId, modelId: clean });
     emit('profilesUpdated', res.profiles, res.activeProfileId);
     searchQuery.value = '';
-    customModelInput.value = '';
   } catch (err) {
     fetchStatusMsg.value = { profileId, ok: false, text: err instanceof Error ? err.message : String(err) };
   }
-}
-
-async function applyCustomModel(): Promise<void> {
-  if (!activeProfile.value || !customModelInput.value.trim()) {
-    return;
-  }
-  await selectModel(activeProfile.value.id, customModelInput.value.trim());
 }
 
 async function refreshModels(profileId: string): Promise<void> {
@@ -249,29 +240,11 @@ function toggleOpen(): void {
         </div>
       </div>
 
-      <!-- Custom Model Quick Override + Manage Profiles -->
+      <!-- Reasoning Effort + Manage Profiles -->
       <div
         class="shrink-0 border-t p-2 space-y-1.5"
         :style="{ borderColor: 'var(--vc-border-subtle)', backgroundColor: 'var(--vc-bg-subtle)' }"
       >
-        <form v-if="activeProfile && activeProfile.protocol !== 'oauth-chatgpt'" class="flex items-center gap-1" @submit.prevent="applyCustomModel">
-          <input
-            v-model="customModelInput"
-            type="text"
-            class="min-w-0 flex-1 px-2 py-1 rounded-md border text-[11px] font-mono outline-none"
-            :style="{ backgroundColor: 'var(--vc-bg-input)', borderColor: 'var(--vc-border)' }"
-            :placeholder="t('modelPicker.customModelPlaceholder')"
-          />
-          <button
-            type="submit"
-            class="px-2 py-1 rounded-md text-[11px] cursor-pointer disabled:opacity-40"
-            :style="{ backgroundColor: 'var(--vc-brand)', color: '#ffffff' }"
-            :disabled="!customModelInput.trim()"
-          >
-            {{ t('common.switch') }}
-          </button>
-        </form>
-
         <fieldset class="px-1 pt-1 space-y-1" :disabled="disabled">
           <div class="flex items-center gap-1.5 text-[11px] font-medium">
             <Brain class="size-3.5" />

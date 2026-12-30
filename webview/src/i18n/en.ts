@@ -5,7 +5,6 @@ export const en = {
   'common.close': 'Close',
   'common.new': 'New',
   'common.refresh': 'Refresh',
-  'common.switch': 'Switch',
   'common.enable': 'Use',
   'common.delete': 'Delete',
   'common.notSet': 'Not set',
@@ -269,7 +268,6 @@ export const en = {
   'modelPicker.refreshTooltip': 'Fetch model list from upstream API',
   'modelPicker.syncedModels': 'Synced {count} models',
   'modelPicker.noMatches': 'No matching models',
-  'modelPicker.customModelPlaceholder': 'Enter custom model ID and press Enter...',
   'modelPicker.manageProfiles': 'Manage profiles and accounts',
 
   // SettingsDrawer

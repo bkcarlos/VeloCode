@@ -7,7 +7,6 @@ export const zhCN: Record<MessageKey, string> = {
   'common.close': '关闭',
   'common.new': '新建',
   'common.refresh': '刷新',
-  'common.switch': '切换',
   'common.enable': '启用',
   'common.delete': '删除',
   'common.notSet': '未设置',
@@ -271,7 +270,6 @@ export const zhCN: Record<MessageKey, string> = {
   'modelPicker.refreshTooltip': '从上游接口重新拉取模型列表',
   'modelPicker.syncedModels': '已同步 {count} 个模型',
   'modelPicker.noMatches': '未匹配到模型',
-  'modelPicker.customModelPlaceholder': '手动输入模型 ID 回车切换...',
   'modelPicker.manageProfiles': '管理账号与 API 配置',
 
   // SettingsDrawer
