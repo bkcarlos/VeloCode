@@ -1,53 +1,6 @@
-import type { Locale, ReasoningEffort, ToolCallState } from './types.js';
+import type { Locale, ToolCallState } from './types.js';
 
 export const PLAN_TOOL_NAMES = new Set(['TodoWrite', 'UpdatePlan']);
-
-/**
- * Infers whether a model ID supports native reasoning/extended thinking.
- */
-export function inferSupportsReasoning(modelId: string): boolean {
-  const lower = modelId.toLowerCase();
-  return (
-    lower.includes('thinking') ||
-    lower.includes('reasoner') ||
-    lower.includes('deepseek-r1') ||
-    lower.includes('qwq') ||
-    lower.includes('qwen3') ||
-    /\bo[134](-|$)/.test(lower) ||
-    lower.includes('gpt-5') ||
-    lower.includes('claude-3-7') ||
-    lower.includes('claude-3.7') ||
-    lower.includes('claude-sonnet-4') ||
-    lower.includes('claude-opus-4') ||
-    lower.includes('claude-haiku-4') ||
-    lower.includes('claude-4') ||
-    lower.includes('claude-sonnet-5') ||
-    lower.includes('claude-opus-5') ||
-    lower.includes('claude-5') ||
-    lower.includes('gemini-2.5') ||
-    lower.includes('gemini-3') ||
-    lower.includes('gemini-4')
-  );
-}
-
-/**
- * Maps user ReasoningEffort preference to the concrete Pi Agent thinkingLevel
- * based on whether the target model supports native reasoning.
- */
-export function resolveThinkingLevel(
-  modelId: string,
-  effort: ReasoningEffort,
-  modelSupportsReasoning?: boolean,
-): ReasoningEffort {
-  if (effort === 'off') {
-    return 'off';
-  }
-  const supported = modelSupportsReasoning ?? inferSupportsReasoning(modelId);
-  if (!supported) {
-    return 'off';
-  }
-  return effort;
-}
 
 function basenameOf(raw: string): string {
   const clean = raw.replace(/\\/g, '/').trim();

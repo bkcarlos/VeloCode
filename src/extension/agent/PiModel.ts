@@ -2,7 +2,6 @@ import { planPayload } from './ChatGPTResponses.js';
 import type { Api, Model, SimpleStreamOptions } from '@mariozechner/pi-ai';
 import { inferSupportsVision } from '../../shared/images.js';
 import { isOAuth, oauthDefaults } from '../../shared/oauth.js';
-import { inferSupportsReasoning } from '../../shared/thinkingIntent.js';
 import type { ModelProfile } from '../../shared/types.js';
 import type { DirectFetchScopeOptions } from '../utils/httpClient.js';
 import { inferModelContextWindow } from './ContextCompactor.js';
@@ -47,12 +46,12 @@ function getHostname(rawUrl: string): string {
 /**
  * Maps a VeloCode ModelProfile into a Pi AI Model using the scoped SDK transport.
  */
-export function buildPiModel(profile: ModelProfile): Model<Api> {
+export function buildPiModel(profile: ModelProfile, reasoning = false): Model<Api> {
   const host = getHostname(profile.baseUrl);
   const common = {
     id: profile.modelId,
     name: profile.modelId,
-    reasoning: inferSupportsReasoning(profile.modelId),
+    reasoning,
     input: (inferSupportsVision(profile.modelId) ? ['text', 'image'] : ['text']) as ('text' | 'image')[],
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     contextWindow: inferModelContextWindow(profile.modelId),

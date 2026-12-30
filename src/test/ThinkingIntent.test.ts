@@ -22,8 +22,6 @@ vi.mock('vscode', () => ({
 
 import type { ExtensionEventMessage } from '../shared/protocol.js';
 import {
-  inferSupportsReasoning,
-  resolveThinkingLevel,
   summarizeThinkingActionHint,
   synthesizePreToolIntent,
 } from '../shared/thinkingIntent.js';
@@ -35,24 +33,19 @@ import type {
   ThinkingPreferences,
   ToolCallState,
 } from '../shared/types.js';
+import { buildPiModel } from '../extension/agent/PiModel.js';
 import { AgentRunner } from '../extension/agent/AgentRunner.js';
 import { PolicyEngine } from '../extension/agent/PolicyEngine.js';
 import { createCodingTools } from '../extension/agent/tools.js';
 
 describe('REQ-02 ThinkingIntent helpers', () => {
-  it('detects reasoning-capable models and maps ReasoningEffort safely', () => {
-    expect(inferSupportsReasoning('claude-sonnet-4-5')).toBe(true);
-    expect(inferSupportsReasoning('o3-mini')).toBe(true);
-    expect(inferSupportsReasoning('gemini-2.5-pro')).toBe(true);
-    expect(inferSupportsReasoning('deepseek-r1')).toBe(true);
-    expect(inferSupportsReasoning('gpt-5')).toBe(true);
-    expect(inferSupportsReasoning('gpt-4o-mini')).toBe(false);
-
-    expect(resolveThinkingLevel('claude-sonnet-4-5', 'medium')).toBe('medium');
-    expect(resolveThinkingLevel('claude-sonnet-4-5', 'high')).toBe('high');
-    expect(resolveThinkingLevel('claude-sonnet-4-5', 'off')).toBe('off');
-    // Non-reasoning model auto-maps down to off
-    expect(resolveThinkingLevel('gpt-4o-mini', 'high')).toBe('off');
+  it('respects the reasoning switch regardless of model name', () => {
+    const profile: ModelProfile = {
+      id: 'chatgpt', name: 'ChatGPT', protocol: 'oauth-chatgpt',
+      baseUrl: '', modelId: 'gpt-6.3-astra',
+    };
+    expect(buildPiModel(profile, true).reasoning).toBe(true);
+    expect(buildPiModel(profile, false).reasoning).toBe(false);
   });
 
   it('produces localized single-line thinking summary hints and pre-tool intent fallback statements', () => {
@@ -280,7 +273,7 @@ describe('REQ-02 AgentRunner end-to-end reasoning, pre-action intent, and dynami
       name: 'Claude',
       protocol: 'anthropic',
       baseUrl: 'https://api.anthropic.com',
-      modelId: 'claude-sonnet-4-5',
+      modelId: 'custom-model-alias',
     };
     const prefs: ThinkingPreferences = {
       reasoningEffort: 'high',

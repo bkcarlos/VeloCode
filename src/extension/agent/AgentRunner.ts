@@ -4,7 +4,6 @@ import type { Agent, AgentEvent, AgentMessage } from '@mariozechner/pi-agent-cor
 import type { Api, AssistantMessage, Model } from '@mariozechner/pi-ai';
 import { appendCompactionNotice, STEERING_PROMPT_PREFIX } from '../../shared/compaction.js';
 import { DEFAULT_EXECUTION_BUDGET, DEFAULT_THINKING_PREFERENCES } from '../../shared/defaults.js';
-import { resolveThinkingLevel } from '../../shared/thinkingIntent.js';
 import { inferSupportsVision, MAX_IMAGE_BYTES } from '../../shared/images.js';
 import type {
   ApprovalDecision,
@@ -1208,12 +1207,8 @@ export class AgentRunner {
 
     try {
       const { core, ai } = await loadPiModules();
-      const model = buildPiModel(profile);
-      const effectiveThinkingLevel = resolveThinkingLevel(
-        model.id,
-        thinkingPrefs.reasoningEffort,
-        model.reasoning,
-      );
+      const effectiveThinkingLevel = thinkingPrefs.reasoningEffort;
+      const model = buildPiModel(profile, effectiveThinkingLevel !== 'off');
       const memoryManager = this.memoryManager;
       const sessionForTools = this.sessionManager.getActiveSession();
       if (sessionForTools) this.liveTools = { sessionId: sessionForTools.id, tools: toolMap };
