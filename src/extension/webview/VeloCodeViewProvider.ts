@@ -1,3 +1,4 @@
+import { markdownImage } from '../ide/markdownImage.js';
 import { canUseProfile } from '../../shared/oauth.js';
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs/promises';
@@ -720,6 +721,10 @@ export class VeloCodeViewProvider implements vscode.WebviewViewProvider, vscode.
 
       case 'ide:readImage': {
         const p = params as RpcMethodMap['ide:readImage']['params'];
+        if (p.markdown) {
+          const image = await markdownImage(p.path, this.ideContextService.getWorkspaceRoots(), this.agentRunner.sessionTools());
+          return (image ?? { error: 'Image preview unavailable.' }) as RpcMethodMap[M]['result'];
+        }
         const resolved = await this.linkService.resolvePath(p.path);
         if (p.toolUseId) {
           const history = this.sessionManager.getActiveSession()?.agentMessages ?? [];

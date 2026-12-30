@@ -1,5 +1,7 @@
 <script setup lang="ts">
-import { computed, reactive, ref } from 'vue';
+import { computed, inject, onMounted, onUpdated, reactive, ref } from 'vue';
+import { installLocalImages } from '../utils/markdownImages';
+import type { LightboxImage } from '../utils/images';
 import MarkdownIt from 'markdown-it';
 import hljs from 'highlight.js/lib/common';
 import { BarChart3 } from 'lucide-vue-next';
@@ -14,6 +16,7 @@ const { locale, t } = useI18n();
 
 const props = defineProps<{
   content: string;
+  localImages?: boolean;
 }>();
 
 function escapeHtml(str: string): string {
@@ -45,6 +48,8 @@ const md = new MarkdownIt({
   },
 });
 
+installLocalImages(md);
+
 // Wrap tables in a scrollable container so wide tables never overflow the sidebar
 const defaultTableOpen = md.renderer.rules.table_open;
 const defaultTableClose = md.renderer.rules.table_close;
@@ -59,8 +64,37 @@ const containerRef = ref<HTMLElement | null>(null);
 
 function renderMarkdownChunk(raw: string): string {
   void locale.value;
-  return md.render(raw);
+  return md.render(raw, { localImages: props.localImages });
 }
+
+const openLightbox = inject<(images: LightboxImage[], index: number) => void>('vcOpenLightbox', () => {});
+const previews = new Map<string, Promise<string | undefined>>();
+
+// v-html replaces nodes during streaming. Share one request per path across those updates.
+function loadLocalImages(): void {
+  if (!props.localImages || !containerRef.value) return;
+  for (const img of containerRef.value.querySelectorAll<HTMLImageElement>('img[data-local-image]')) {
+    const path = img.dataset.localImage!;
+    if (img.dataset.requested) continue;
+    img.dataset.requested = 'true';
+    let request = previews.get(path);
+    if (!request) {
+      request = rpc('ide:readImage', { path, markdown: true }).then(res => res.dataUrl).catch(() => undefined);
+      previews.set(path, request);
+    }
+    void request.then(src => {
+      if (!img.isConnected) return;
+      if (!src) {
+        img.replaceWith(document.createTextNode(`${img.alt} (${path})`));
+        return;
+      }
+      img.src = src;
+      img.style.cursor = 'zoom-in';
+    });
+  }
+}
+onMounted(loadLocalImages);
+onUpdated(loadLocalImages);
 
 async function handleClick(event: MouseEvent): Promise<void> {
   const target = event.target as HTMLElement | null;
@@ -80,6 +114,10 @@ async function handleClick(event: MouseEvent): Promise<void> {
         split: event.metaKey || event.ctrlKey,
       }).catch(() => undefined);
     }
+    return;
+  }
+  if (target instanceof HTMLImageElement && target.dataset.localImage && target.src) {
+    openLightbox([{ src: target.src, name: target.alt, width: target.naturalWidth, height: target.naturalHeight }], 0);
     return;
   }
   if (!target || !target.classList.contains('vc-code-copy')) {

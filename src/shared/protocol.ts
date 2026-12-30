@@ -225,7 +225,7 @@ export interface RpcMethodMap {
     result: { exists: boolean; text?: string };
   };
   'ide:readImage': {
-    params: { path: string; toolUseId?: string; digest?: string };
+    params: { path: string; toolUseId?: string; digest?: string; markdown?: boolean };
     result: { dataUrl?: string; width?: number; height?: number; bytes?: number; error?: string };
   };
   'memory:list': { params: undefined; result: MemoryState };

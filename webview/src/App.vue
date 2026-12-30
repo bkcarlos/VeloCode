@@ -1587,7 +1587,7 @@ async function handleSlashCommand(cmd: string, arg?: string): Promise<void> {
 
             <!-- Interleaved Assistant Markdown Text -->
             <div v-else-if="block.kind === 'text'" class="px-1">
-              <MarkdownView :content="block.text" />
+              <MarkdownView :content="block.text" local-images />
             </div>
 
             <!-- Inline Memory Saved Notice with Edit / Undo (REQ-13) -->

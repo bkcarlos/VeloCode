@@ -214,6 +214,7 @@ function buildSystemPrompt(
     '- Prefer Edit for targeted modifications to existing files; use Write for new files.',
     '- Keep explanations concise, accurate, and formatted cleanly in Markdown.',
     '- Respond in the same language as the user.',
+    '- Display generated workspace images inline with ![description](<relative/path.png>) outside code fences. For Feishu login QR codes, run lark-cli auth qrcode directly with --output pointing to a unique PNG under /tmp, then embed the returned file_path in Markdown. Do not send login QR images to the model via Read.',
   ];
   if (!planMode) {
     lines.push(
@@ -331,6 +332,17 @@ export interface AgentRunnerTestHooks {
 
 export class AgentRunner {
   private running = false;
+  private liveTools?: { sessionId: string; tools: Map<string, ToolCallState> };
+
+  *sessionTools(): Iterable<ToolCallState> {
+    const session = this.sessionManager.getActiveSession();
+    if (!session) return;
+    if (this.liveTools?.sessionId === session.id) yield* this.liveTools.tools.values();
+    for (const message of session.messages) {
+      if (message.role === 'assistant' && message.toolCalls) yield* message.toolCalls;
+    }
+  }
+
   private activeAgent: Agent | null = null;
   private activeCompactor?: ContextCompactor;
   private readonly contextOverhead = new WeakMap<object, number>();
@@ -1204,6 +1216,7 @@ export class AgentRunner {
       );
       const memoryManager = this.memoryManager;
       const sessionForTools = this.sessionManager.getActiveSession();
+      if (sessionForTools) this.liveTools = { sessionId: sessionForTools.id, tools: toolMap };
       const builtinTools = createCodingTools(cwd, ai.Type, {
         onPlanUpdate: (plan) => {
           latestPlan = plan;
@@ -2022,6 +2035,7 @@ export class AgentRunner {
         error: turnError,
         pauseNotice,
       };
+      this.liveTools = undefined;
       this.recoverUnconsumedSteers();
       this.activeAgent = null;
       this.activeCompactor = undefined;
