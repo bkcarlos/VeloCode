@@ -144,7 +144,7 @@ const placeholder = computed(() => !props.hasActiveProfile
   : props.isRunning ? t('composer.placeholderRunning') : t('composer.placeholderReady'));
 const editorRef = ref<HTMLDivElement | null>(null);
 const includeActiveFile = ref(true);
-const includeSelection = ref(false);
+const includeSelection = ref(Boolean(props.ideContext.selection));
 const includeDiagnostics = ref(false);
 
 // REQ-10: image attachments (paste / drag & drop / file picker)
@@ -492,7 +492,16 @@ function onKeydown(e: KeyboardEvent): void {
       </button>
     </div>
 
-    <button v-if="ideContext.activeFile && includeActiveFile" type="button" class="context-chip active-file mb-1.5"
+    <button v-if="ideContext.selection && includeSelection" type="button" class="context-chip active-file mb-1.5"
+      :title="`${ideContext.selection.relativePath} · ${t('composer.toggleSelectionTitle')}`" @click="includeSelection = false">
+      <Code2 class="size-3 shrink-0" />
+      <span class="flex min-w-0">
+        <span class="truncate">{{ splitFilePath(ideContext.selection.relativePath).name }}</span>
+        <span class="shrink-0">:{{ ideContext.selection.startLine }}:{{ ideContext.selection.endLine }}</span>
+      </span>
+      <X class="size-3 shrink-0" />
+    </button>
+    <button v-else-if="ideContext.activeFile && includeActiveFile" type="button" class="context-chip active-file mb-1.5"
       :title="`${ideContext.activeFile.relativePath} · ${t('composer.toggleActiveFileTitle')}`" @click="includeActiveFile = false">
       <FileText class="size-3 shrink-0" />
       <span class="truncate">{{ splitFilePath(ideContext.activeFile.relativePath).name }}</span>
@@ -598,14 +607,8 @@ function onKeydown(e: KeyboardEvent): void {
         />
       </div>
 
-      <div v-if="(ideContext.selection && includeSelection) || (includeDiagnostics && ideContext.diagnostics.length)"
-        class="flex flex-wrap gap-1 px-2 pb-1 max-h-24 overflow-auto">
-        <button v-if="ideContext.selection && includeSelection" class="context-chip" :title="ideContext.selection.relativePath" @click="includeSelection = false">
-          <Code2 class="size-3 shrink-0" />
-          <span class="truncate">{{ ideContext.selection.symbolName }} L{{ ideContext.selection.startLine }}–{{ ideContext.selection.endLine }}</span>
-          <X class="size-3 shrink-0" />
-        </button>
-        <button v-if="includeDiagnostics && ideContext.diagnostics.length" class="context-chip" @click="includeDiagnostics = false">
+      <div v-if="includeDiagnostics && ideContext.diagnostics.length" class="flex px-2 pb-1">
+        <button class="context-chip" @click="includeDiagnostics = false">
           <AlertTriangle class="size-3" />
           {{ errorCount ? t('composer.errorsCount', { count: errorCount }) : t('composer.diagnosticsCount', { count: ideContext.diagnostics.length }) }}
           <X class="size-3" />
