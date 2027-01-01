@@ -55,7 +55,12 @@ function readPolicyFromSettings(): SecurityPolicyConfig {
 export async function activate(context: vscode.ExtensionContext): Promise<void> {
   const logger = new Logger('VeloCode');
   logger.info('Activating VeloCode extension...');
-  logger.debug('Network: using VS Code extension host fetch.');
+  if (logger.isDebugEnabled()) {
+    const http = vscode.workspace.getConfiguration('http');
+    logger.debug(`Network: VS Code host fetch; proxySupport=${http.get('proxySupport')}; ` +
+      `explicitProxy=${Boolean(http.get('proxy'))}; electronFetch=${http.get('electronFetch')}; ` +
+      `fetchAdditionalSupport=${http.get('fetchAdditionalSupport')}`);
+  }
 
   installScopedModelFetch();
 

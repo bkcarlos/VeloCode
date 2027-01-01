@@ -1,3 +1,4 @@
+import { channel } from 'node:diagnostics_channel';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -309,6 +310,49 @@ describe('OAuth profiles', () => {
     expect(stalled).toHaveBeenCalledTimes(1);
     expect(stalled.mock.calls[0][1].signal?.aborted).toBe(true);
     expect(directRequest).not.toHaveBeenCalled();
+  });
+
+  it('isolates debug timing by model request and removes observers even after timeout', async () => {
+    const create = channel('undici:request:create');
+    const sent = channel('undici:request:bodySent');
+    const headers = channel('undici:request:headers');
+    const channels = [create, sent, headers, channel('undici:request:error')];
+    const before = channels.map(ch => ch.hasSubscribers);
+    const slow = vi.fn();
+    const fast = vi.fn();
+    let calls = 0;
+    vi.stubGlobal('fetch', async () => {
+      const request = { method: 'GET', path: '/v1/models', headers: 'secret-token' };
+      create.publish({ request });
+      sent.publish({ request });
+      if (++calls === 1) return new Promise<Response>(() => {});
+      headers.publish({ request, response: { headers: 'sensitive' } });
+      return Response.json({ models: [] });
+    });
+    const pending = fetchChatGPTModels('plan-access', 30, slow);
+    await fetchChatGPTModels('plan-access', 500, fast);
+    await expect(pending).rejects.toThrow('timed out');
+    expect(slow).toHaveBeenCalledWith(expect.stringMatching(/undici: create=\d+ms bodySent=\d+ms; total=\d+ms$/));
+    expect(fast).toHaveBeenCalledWith(expect.stringMatching(/bodySent=\d+ms headers=\d+ms; total=\d+ms$/));
+    expect(JSON.stringify([slow.mock.calls, fast.mock.calls])).not.toMatch(/secret-token|plan-access|sensitive/);
+    expect(channels.map(ch => ch.hasSubscribers)).toEqual(before);
+  });
+
+  it('traces a stalled OpenAI proxy tunnel before GET and ignores other destinations', async () => {
+    const trace = vi.fn();
+    vi.stubGlobal('fetch', async () => {
+      const request = { method: 'CONNECT', path: 'api.openai.com:443', headers: 'private' };
+      const other = { method: 'CONNECT', path: 'unrelated.example:443' };
+      channel('undici:request:create').publish({ request: other });
+      channel('undici:request:create').publish({ request });
+      channel('undici:request:bodySent').publish({ request });
+      channel('undici:request:headers').publish({ request: other });
+      return new Promise<Response>(() => {});
+    });
+    await expect(fetchChatGPTModels('plan-access', 20, trace)).rejects.toThrow('timed out');
+    expect(trace).toHaveBeenCalledWith(expect.stringMatching(
+      /^\[ChatGPT Model Request\] undici: proxy\.create=\d+ms proxy\.bodySent=\d+ms; total=\d+ms$/,
+    ));
   });
 
   it('reports a network error code without exposing proxy details', async () => {

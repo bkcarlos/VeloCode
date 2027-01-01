@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { channel } from 'node:diagnostics_channel';
 import { oauthDefaults, type OAuthProtocol } from '../../shared/oauth.js';
 import { admissionError, checkedPlanResponse } from '../agent/ChatGPTResponses.js';
 
@@ -113,12 +114,47 @@ export function simpleHttpRequest(url: string, options: SimpleHttpRequestOptions
   return bufferedRequest(url, options, 'Request');
 }
 
-export async function fetchChatGPTModels(accessToken: string, timeoutMs: number): Promise<SimpleHttpResponse> {
+// Undici's channels are process-wide. Match creation to this async call, then use
+// request identity for later events (which can run in a pooled socket's context).
+// Electron fetch may emit no Undici events; absence is not evidence of a failed connection.
+const modelListTrace = new AsyncLocalStorage<symbol>();
+
+async function traceModelList(run: () => Promise<SimpleHttpResponse>, debug: (line: string) => void) {
+  const id = Symbol();
+  const start = Date.now();
+  const stages: string[] = [];
+  const requests = new WeakMap<object, 'proxy.' | ''>();
+  const subscriptions = ['create', 'bodySent', 'headers', 'error'].map(stage => {
+    const events = channel(`undici:request:${stage}`);
+    const listener = (message: unknown) => {
+      const req = (message as { request?: { method?: string; path?: string } } | null)?.request;
+      if (!req || typeof req !== 'object') return;
+      if (stage === 'create' && modelListTrace.getStore() === id) {
+        if (req.method === 'GET' && req.path === '/v1/models') requests.set(req, '');
+        // A proxy tunnel can be created before the target GET is dispatched.
+        if (req.method === 'CONNECT' && req.path === 'api.openai.com:443') requests.set(req, 'proxy.');
+      }
+      const prefix = requests.get(req);
+      if (prefix !== undefined) stages.push(`${prefix}${stage}=${Date.now() - start}ms`);
+    };
+    events.subscribe(listener);
+    return () => events.unsubscribe(listener);
+  });
+  try {
+    return await modelListTrace.run(id, run);
+  } finally {
+    for (const unsubscribe of subscriptions) unsubscribe();
+    debug(`[ChatGPT Model Request] undici: ${stages.join(' ') || 'no events'}; total=${Date.now() - start}ms`);
+  }
+}
+
+export function fetchChatGPTModels(accessToken: string, timeoutMs: number, debug?: (line: string) => void): Promise<SimpleHttpResponse> {
   const hint = ' Check VS Code proxy settings (http.proxy) for api.openai.com.';
-  return bufferedRequest(`${oauthDefaults['oauth-chatgpt'].baseUrl}/models`, {
+  const run = () => bufferedRequest(`${oauthDefaults['oauth-chatgpt'].baseUrl}/models`, {
     method: 'GET', timeoutMs, maxRedirects: 0,
     headers: { accept: 'application/json', authorization: `Bearer ${accessToken}` },
   }, 'ChatGPT model list', hint);
+  return debug ? traceModelList(run, debug) : run();
 }
 
 /** Apply provider-specific auth and response handling only to Pi SDK requests. */

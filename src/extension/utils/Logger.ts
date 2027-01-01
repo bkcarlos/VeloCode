@@ -27,7 +27,7 @@ export class Logger implements vscode.Disposable {
     this.channel = vscode.window.createOutputChannel(name);
   }
 
-  private isDebugEnabled(): boolean {
+  isDebugEnabled(): boolean {
     return vscode.workspace.getConfiguration('velocode').get<boolean>('enableDebugLogs', false);
   }
 

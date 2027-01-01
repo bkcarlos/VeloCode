@@ -16,6 +16,18 @@
         "**/extensionHostProcess.js"
       ],
       "preLaunchTask": "pnpm: build"
+    },
+    {
+      "name": "Run VeloCode Extension (Isolated)",
+      "type": "extensionHost",
+      "request": "launch",
+      "args": [
+        "--extensionDevelopmentPath=${workspaceFolder}",
+        "--disable-extensions"
+      ],
+      "outFiles": ["${workspaceFolder}/dist/**/*.js"],
+      "skipFiles": ["<node_internals>/**", "**/extensionHostProcess.js"],
+      "preLaunchTask": "pnpm: build"
     }
   ]
 }

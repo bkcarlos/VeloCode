@@ -20,6 +20,7 @@ import { ChatGPTStore } from './ChatGPTStore.js';
 import { refreshCredentials, signIn, type Credentials } from './OAuth.js';
 
 export interface ProfileLogger {
+  isDebugEnabled?(): boolean;
   debug?(msg: string): void;
   info(msg: string): void;
   warn(msg: string): void;
@@ -427,8 +428,10 @@ export class ProfileManager {
           ? { authorization: `Bearer ${resolved.apiKey}` }
           : { 'x-api-key': resolved.apiKey };
 
+      const trace = protocol === 'oauth-chatgpt' && this.logger?.isDebugEnabled?.()
+        ? this.logger.debug?.bind(this.logger) : undefined;
       let response = protocol === 'oauth-chatgpt'
-        ? await fetchChatGPTModels(resolved.apiKey, timeoutMs)
+        ? await fetchChatGPTModels(resolved.apiKey, timeoutMs, trace)
         : await requestWithHeaders(primaryAuth);
 
       // Fallback for third-party gateways that require the alternate auth header
