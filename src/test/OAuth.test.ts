@@ -279,6 +279,30 @@ describe('OAuth profiles', () => {
     expect(body.input).toBeInstanceOf(Array);
   });
 
+  it('logs only visible ChatGPT model IDs, field names and allowlisted numeric limits', async () => {
+    const { context } = setup();
+    const logger = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+    const manager = new ProfileManager(context, logger);
+    mockChatGPT();
+    const [profile] = (await manager.saveProfile(input)).profiles;
+    vi.stubGlobal('fetch', async () => Response.json({ models: [
+      { visibility: 'list', slug: 'gpt-6.3-astra', context_window: 123456, max_output_tokens: 8192,
+        max_context_window: 'private-string', extra: { email: 'test@example.org' }, account_id: 987654 },
+      { visibility: 'hide', slug: 'hidden-model' },
+      { visibility: 'list', slug: 'another-model' },
+    ] }));
+    const catalog = await manager.fetchModels(profile.id);
+    expect(catalog.models.map(m => m.id)).toEqual(['gpt-6.3-astra', 'another-model']);
+    const lines = logger.debug.mock.calls.map(([line]) => line);
+    expect(lines).toHaveLength(2);
+    expect(lines[0]).toContain('[ChatGPT Model Metadata]');
+    expect(lines[0]).toContain('"model":"gpt-6.3-astra"');
+    expect(lines[0]).toContain('"extra"');
+    expect(lines[0]).toContain('"limits":{"context_window":123456,"max_output_tokens":8192}');
+    expect(lines[1]).toContain('"limits":{}');
+    expect(lines.join(' ')).not.toMatch(/private-string|987654|test@example.org|plan-access|hidden-model/);
+  });
+
   it('times out while reading the model list and never falls back to a direct socket', async () => {
     vi.stubGlobal('fetch', async (_url: string, { signal }: RequestInit) => new Response(new ReadableStream({
       start(controller) {

@@ -20,6 +20,7 @@ import { ChatGPTStore } from './ChatGPTStore.js';
 import { refreshCredentials, signIn, type Credentials } from './OAuth.js';
 
 export interface ProfileLogger {
+  debug?(msg: string): void;
   info(msg: string): void;
   warn(msg: string): void;
   error(msg: string, err?: unknown): void;
@@ -103,11 +104,30 @@ export function parseModelsResponse(payload: unknown): ModelOption[] {
   return Array.from(seen.values()).sort((a, b) => a.id.localeCompare(b.id));
 }
 
-function parseChatGPTModels(payload: { models?: { visibility: string; slug: string; display_name?: string }[] }): ModelOption[] {
+const CHATGPT_LIMIT_FIELDS = [
+  'context_window', 'max_context_window', 'context_length', 'max_context_length',
+  'effective_context_window_percent', 'auto_compact_token_limit',
+  'max_input_tokens', 'max_output_tokens', 'max_tokens',
+];
+
+type ChatGPTModel = Record<string, unknown> & { visibility: string; slug: string; display_name?: string };
+
+function parseChatGPTModels(payload: { models?: ChatGPTModel[] }, logger?: ProfileLogger): ModelOption[] {
   if (!Array.isArray(payload?.models)) return [];
   const result = new Map<string, ModelOption>();
   for (const item of payload.models) {
     if (item?.visibility !== 'list' || typeof item.slug !== 'string' || !item.slug) continue;
+    if (logger?.debug) {
+      // Discover new field names without logging arbitrary response values or nested objects.
+      const fields = Object.keys(item).filter(key => /^[a-zA-Z_][a-zA-Z0-9_]{0,63}$/.test(key));
+      const limits: Record<string, number> = {};
+      for (const key of CHATGPT_LIMIT_FIELDS) {
+        const value = item[key];
+        if (typeof value === 'number' && Number.isFinite(value)) limits[key] = value;
+      }
+      const model = /^[a-zA-Z0-9._:-]{1,128}$/.test(item.slug) ? item.slug : '[redacted]';
+      logger.debug(`[ChatGPT Model Metadata] ${JSON.stringify({ model, fields, limits })}`);
+    }
     result.set(item.slug, { id: item.slug, label: item.display_name || item.slug });
   }
   return [...result.values()];
@@ -437,7 +457,7 @@ export class ProfileManager {
           !m?.supportedGenerationMethods || m.supportedGenerationMethods.includes('generateContent'),
         );
       }
-      const models = protocol === 'oauth-chatgpt' ? parseChatGPTModels(json) : parseModelsResponse(json);
+      const models = protocol === 'oauth-chatgpt' ? parseChatGPTModels(json, this.logger) : parseModelsResponse(json);
       if (protocol === 'oauth-chatgpt' && !models.length) {
         throw new Error('No visible models are available for this ChatGPT account.');
       }
