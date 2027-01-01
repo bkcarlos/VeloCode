@@ -481,7 +481,7 @@ export const en = {
   'security.sandboxEnable': 'Enable OS command sandbox',
   'security.sandboxAllowNetwork': 'Allow outbound network inside sandbox',
   'security.webToolsTitle': 'Built-in Web Tools (WebSearch & WebFetch)',
-  'security.webToolsDesc': 'Allow the agent to search the web and read public documentation pages via Direct-TLS.',
+  'security.webToolsDesc': 'Allow the agent to search the web and read public documentation using VS Code network settings.',
   'security.webToolsEnable': 'Enable WebSearch & WebFetch tools',
   'subagent.panelTitle': 'Sub-Agents ({running} running · {total} total)',
   'subagent.pendingMerge': '{count} ready to merge',

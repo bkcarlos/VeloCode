@@ -30,7 +30,7 @@ VeloCode 是一款支持多模型的 AI 编程助手。你可以让一个模型�
 
 使用 API Key 时，可选择 Anthropic Messages、OpenAI Chat Completions、OpenAI Responses 或 Google Gemini。支持自定义服务地址、拉取模型列表和手填模型 ID。也可以通过下方的 OAuth 方式登录。
 
-API Key 和 OAuth 凭证保存在 VS Code `SecretStorage`。ChatGPT 订阅模式使用 VS Code 扩展宿主的网络设置，其他渠道的模型请求使用 Direct-TLS 直连。
+API Key 和 OAuth 凭证保存在 VS Code `SecretStorage`。所有模型服务和内置网页工具都使用 VS Code 扩展宿主的网络设置，无需在 VeloCode 单独配置代理。
 
 ### 使用 OAuth 登录
 

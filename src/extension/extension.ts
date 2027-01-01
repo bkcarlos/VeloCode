@@ -25,7 +25,7 @@ import { SubAgentManager } from './agent/SubAgentManager.js';
 let backgroundManagerRef: BackgroundProcessManager | null = null;
 let subAgentManagerRef: SubAgentManager | null = null;
 import { SessionManager } from './session/SessionManager.js';
-import { installScopedDirectFetch, uninstallScopedDirectFetch } from './utils/httpClient.js';
+import { installScopedModelFetch, uninstallScopedModelFetch } from './utils/httpClient.js';
 import { Logger } from './utils/Logger.js';
 import { VeloCodeViewProvider, VIEW_ID } from './webview/VeloCodeViewProvider.js';
 
@@ -55,12 +55,9 @@ function readPolicyFromSettings(): SecurityPolicyConfig {
 export async function activate(context: vscode.ExtensionContext): Promise<void> {
   const logger = new Logger('VeloCode');
   logger.info('Activating VeloCode extension...');
-  const httpCfg = vscode.workspace.getConfiguration('http');
-  logger.info(
-    `Network env: http.proxy=${JSON.stringify(httpCfg.get<string>('proxy') || '')}, http.proxySupport=${JSON.stringify(httpCfg.get<string>('proxySupport') || '')}, HTTPS_PROXY=${JSON.stringify(process.env.HTTPS_PROXY || process.env.https_proxy || '')}`,
-  );
+  logger.debug('Network: using VS Code extension host fetch.');
 
-  installScopedDirectFetch();
+  installScopedModelFetch();
 
   const ideContextService = new IdeContextService();
   const profileManager = new ProfileManager(context, logger);
@@ -245,5 +242,5 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 export async function deactivate(): Promise<void> {
   backgroundManagerRef?.killAll();
   await subAgentManagerRef?.dispose();
-  uninstallScopedDirectFetch();
+  uninstallScopedModelFetch();
 }

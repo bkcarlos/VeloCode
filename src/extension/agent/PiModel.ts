@@ -3,7 +3,7 @@ import type { Api, Model, SimpleStreamOptions } from '@mariozechner/pi-ai';
 import { inferSupportsVision } from '../../shared/images.js';
 import { isOAuth, oauthDefaults } from '../../shared/oauth.js';
 import type { ModelProfile } from '../../shared/types.js';
-import type { DirectFetchScopeOptions } from '../utils/httpClient.js';
+import type { ModelFetchScope } from '../utils/httpClient.js';
 import { inferModelContextWindow } from './ContextCompactor.js';
 import {
   normalizeAnthropicBaseUrl,
@@ -26,7 +26,7 @@ export function modelStreamOptions(profile: ModelProfile): SimpleStreamOptions {
   }
 }
 
-export function modelFetchScope(profile: ModelProfile, accessToken?: string): DirectFetchScopeOptions {
+export function modelFetchScope(profile: ModelProfile, accessToken?: string): ModelFetchScope {
   return {
     planAccessToken: profile.protocol === 'oauth-chatgpt' ? accessToken : undefined,
     oauth: isOAuth(profile.protocol) ? profile.protocol : undefined,

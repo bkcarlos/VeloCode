@@ -11,7 +11,7 @@ import {
   normalizeGoogleGeminiEndpoint,
   normalizeModelsListUrl,
 } from '../utils/urlNormalize.js';
-import { fetchChatGPTModels, runWithDirectFetch, simpleHttpRequest } from '../utils/httpClient.js';
+import { fetchChatGPTModels, runWithModelFetch, simpleHttpRequest } from '../utils/httpClient.js';
 import { buildPiModel, modelFetchScope, modelStreamOptions } from '../agent/PiModel.js';
 import { isOAuth, oauthDefaults, type OAuthProtocol } from '../../shared/oauth.js';
 import { admissionError } from '../agent/ChatGPTResponses.js';
@@ -491,16 +491,11 @@ export class ProfileManager {
     } catch (error) {
       const msg = error instanceof SyntaxError ? 'Invalid models response.' :
         error instanceof Error ? error.message : String(error);
-      const proxySupport = vscode.workspace?.getConfiguration?.('http')?.get<string>('proxySupport');
-      const hint =
-        protocol !== 'oauth-chatgpt' && msg.includes('while connecting to ') && proxySupport === 'override'
-          ? ' (Detected VS Code http.proxySupport="override" blocking socket creation; set http.proxySupport to "off" in VS Code Settings and reload the window.)'
-          : '';
       this.logger?.error(`fetchModels error for ${url}`, msg);
       return {
         ok: false,
         models: this.getStoredProfiles().find(p => p.id === id)?.availableModels ?? [],
-        message: `${msg}${hint}`,
+        message: msg,
         profiles: await this.listPublicProfiles(),
         activeProfileId: this.getActiveProfileId(),
       };
@@ -582,7 +577,7 @@ export class ProfileManager {
       const started = Date.now();
       const { profile, apiKey } = resolved;
       const { completeSimple } = await import('@mariozechner/pi-ai');
-      const result = await runWithDirectFetch(modelFetchScope(profile, apiKey), () =>
+      const result = await runWithModelFetch(modelFetchScope(profile, apiKey), () =>
         completeSimple(buildPiModel(profile), {
           messages: [{ role: 'user', content: 'Reply with OK.', timestamp: started }],
         }, { apiKey, maxTokens: 64, ...modelStreamOptions(profile), signal: AbortSignal.timeout(profile.timeoutMs ?? 25_000) }),
@@ -653,13 +648,8 @@ export class ProfileManager {
     } catch (error) {
       const latencyMs = Date.now() - startedAt;
       const msg = error instanceof Error ? error.message : String(error);
-      const proxySupport = vscode.workspace?.getConfiguration?.('http')?.get<string>('proxySupport');
-      const hint =
-        msg.includes('while connecting to ') && proxySupport === 'override'
-          ? ' (Detected VS Code http.proxySupport="override" blocking socket creation; set http.proxySupport to "off" in VS Code Settings and reload the window.)'
-          : '';
       this.logger?.error(`Connection test error for ${url}`, error);
-      return { ok: false, latencyMs, message: `Connection failed: ${msg}${hint}` };
+      return { ok: false, latencyMs, message: `Connection failed: ${msg}` };
     }
   }
 }

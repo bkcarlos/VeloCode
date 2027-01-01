@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { completeSimple, Type, type Context } from '@mariozechner/pi-ai';
 import { buildPiModel, modelFetchScope, modelStreamOptions } from '../extension/agent/PiModel.js';
-import { runWithDirectFetch, uninstallScopedDirectFetch } from '../extension/utils/httpClient.js';
+import { runWithModelFetch, uninstallScopedModelFetch } from '../extension/utils/httpClient.js';
 
 vi.mock('vscode', () => ({ workspace: {} }));
 
@@ -161,7 +161,7 @@ describe('Standard API profiles via Pi SDK', () => {
   const manager = () => new ProfileManager(createMockContext() as never);
   let server: http.Server;
   afterEach(async () => {
-    uninstallScopedDirectFetch();
+    uninstallScopedModelFetch();
     if (server?.listening) await new Promise<void>(resolve => server.close(() => resolve()));
   });
 
@@ -247,7 +247,7 @@ describe('Standard API profiles via Pi SDK', () => {
       messages: [{ role: 'user', content: 'Hi', timestamp: 1 }],
       tools: [{ name: 'lookup', description: 'Lookup', parameters: Type.Object({}) }],
     };
-    const run = () => runWithDirectFetch(modelFetchScope(profile), () =>
+    const run = () => runWithModelFetch(modelFetchScope(profile), () =>
       completeSimple(buildPiModel(profile), context, { apiKey, ...modelStreamOptions(profile) }));
     const first = await run();
     expect(first.stopReason, first.errorMessage).toBe('toolUse');
@@ -308,7 +308,7 @@ describe('Standard API profiles via Pi SDK', () => {
       expect(requests[1].headers).toMatchObject({ 'x-api-key': key, 'anthropic-version': '2023-06-01' });
       expect(requests[1].headers.authorization).toBeUndefined();
       const { profile, apiKey } = (await mgr.resolveProfileById(id))!;
-      await runWithDirectFetch(modelFetchScope(profile), () =>
+      await runWithModelFetch(modelFetchScope(profile), () =>
         completeSimple(buildPiModel(profile), {
           systemPrompt: 'System', messages: [{ role: 'user', content: 'Hi', timestamp: 1 }],
         }, { apiKey, ...modelStreamOptions(profile) }));

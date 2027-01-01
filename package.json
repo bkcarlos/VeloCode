@@ -136,7 +136,7 @@
         "velocode.enableWebTools": {
           "type": "boolean",
           "default": true,
-          "description": "Enable built-in WebSearch and WebFetch tools (via Direct-TLS) for looking up documentation and web pages."
+          "description": "Enable built-in WebSearch and WebFetch tools for looking up documentation and web pages using VS Code network settings."
         },
         "velocode.customDenyPatterns": {
           "type": "array",

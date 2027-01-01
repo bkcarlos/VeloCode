@@ -40,7 +40,7 @@ import type { McpManager } from '../mcp/McpManager.js';
 import type { BackgroundProcessManager } from './BackgroundProcessManager.js';
 import { executePiSubAgent, type SubAgentManager } from './SubAgentManager.js';
 import type { SessionManager } from '../session/SessionManager.js';
-import { runWithDirectFetch } from '../utils/httpClient.js';
+import { runWithModelFetch } from '../utils/httpClient.js';
 import type { Logger } from '../utils/Logger.js';
 import { buildPiModel, modelFetchScope, modelStreamOptions } from './PiModel.js';
 import { isOAuth } from '../../shared/oauth.js';
@@ -910,7 +910,7 @@ export class AgentRunner {
           maxTokens,
           signal,
         })
-      : await runWithDirectFetch(
+      : await runWithModelFetch(
           {
             logger: this.logger,
             ...modelFetchScope(profile, requestKey),
@@ -1275,7 +1275,7 @@ export class AgentRunner {
                     streamFn: (m, c, o) =>
                       this.hooks?.streamFnOverride
                         ? this.hooks.streamFnOverride(m, c, o)
-                        : runWithDirectFetch(
+                        : runWithModelFetch(
                             {
                               logger: this.logger,
                               ...modelFetchScope(profile, o?.apiKey),
@@ -1399,7 +1399,7 @@ export class AgentRunner {
           if (this.hooks?.streamFnOverride) {
             return this.hooks.streamFnOverride(m, ctx, opts);
           }
-          return runWithDirectFetch(
+          return runWithModelFetch(
             {
               logger: this.logger,
               ...modelFetchScope(profile, opts?.apiKey),

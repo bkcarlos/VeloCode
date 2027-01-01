@@ -4,16 +4,13 @@ import { join } from 'node:path';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 import { admissionError, checkedPlanResponse, planPayload } from '../extension/agent/ChatGPTResponses.js';
 import { createHash } from 'node:crypto';
-import { EventEmitter } from 'node:events';
-import { Readable } from 'node:stream';
-import type { ClientRequestArgs } from 'node:http';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ProfileManager } from '../extension/auth/ProfileManager.js';
-import { directFetch, fetchChatGPTModels, runWithDirectFetch, uninstallScopedDirectFetch } from '../extension/utils/httpClient.js';
+import { modelFetch, fetchChatGPTModels, runWithModelFetch, uninstallScopedModelFetch } from '../extension/utils/httpClient.js';
 import { refreshCredentials, signIn } from '../extension/auth/OAuth.js';
 
-const { openBrowser, welcome, requests } = vi.hoisted(() => ({
-  openBrowser: vi.fn(), welcome: vi.fn(), requests: [] as ClientRequestArgs[],
+const { openBrowser, welcome, directRequest } = vi.hoisted(() => ({
+  openBrowser: vi.fn(), welcome: vi.fn(), directRequest: vi.fn(),
 }));
 
 vi.mock('vscode', () => ({
@@ -31,24 +28,10 @@ vi.mock('vscode', () => ({
   })) } },
 }));
 
-// Gemini still uses the direct socket transport.
+// A model request must not bypass host fetch, even after a timeout.
 vi.mock('node:http', async (importOriginal) => ({
   ...await importOriginal<typeof import('node:http')>(),
-  ClientRequest: class extends EventEmitter {
-    constructor(private opts: ClientRequestArgs, private respond: Function) {
-      super();
-      requests.push(opts);
-    }
-    write() {}
-    destroy() {}
-    end() {
-      const payload = this.opts.method === 'GET'
-        ? '{"models":[{"name":"models/gemini-test"}]}'
-        : 'data: {"candidates":[{"content":{"parts":[{"text":"OK"}],"role":"model"},"finishReason":"STOP"}]}\n\n';
-      const stream = Readable.from([Buffer.from(payload)]);
-      this.respond(Object.assign(stream, { statusCode: 200, headers: { 'content-type': 'text/event-stream' } }));
-    }
-  },
+  ClientRequest: directRequest,
 }));
 
 const dirs: string[] = [];
@@ -141,10 +124,9 @@ function mockChatGPT() {
 }
 
 afterEach(() => {
-  uninstallScopedDirectFetch();
+  uninstallScopedModelFetch();
   vi.unstubAllGlobals();
   vi.resetAllMocks();
-  requests.length = 0;
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
@@ -165,6 +147,12 @@ describe('OAuth profiles', () => {
       return true;
     });
     const exchange = vi.fn(async (url: string, options: RequestInit) => {
+      if (url.startsWith('https://generativelanguage.googleapis.com/')) {
+        if (options.method === 'GET') return Response.json({ models: [{ name: 'models/gemini-test' }] });
+        return new Response('data: {"candidates":[{"content":{"parts":[{"text":"OK"}]},"finishReason":"STOP"}]}\n\n', {
+          headers: { 'content-type': 'text/event-stream' },
+        });
+      }
       expect(url).toBe('https://oauth2.googleapis.com/token');
       const params = options.body as URLSearchParams;
       expect(params.get('code')).toBe('demo-code');
@@ -179,13 +167,16 @@ describe('OAuth profiles', () => {
     expect((await manager.fetchModels(id)).models[0].id).toBe('gemini-test');
     const test = await manager.testConnection(id);
     expect(test.ok, test.message).toBe(true);
-    expect(requests).toHaveLength(2);
-    for (const req of requests) {
-      expect(req.hostname).toBe('generativelanguage.googleapis.com');
-      expect(req.headers).toMatchObject({ authorization: 'Bearer google-access', 'x-goog-user-project': 'my-project' });
-      expect(req.headers).not.toHaveProperty('x-goog-api-key');
+    const apiCalls = exchange.mock.calls.slice(1);
+    expect(apiCalls).toHaveLength(2);
+    for (const [url, init] of apiCalls) {
+      expect(new URL(url).hostname).toBe('generativelanguage.googleapis.com');
+      expect(init.redirect).toBe('error');
+      expect(init.headers).toMatchObject({ authorization: 'Bearer google-access', 'x-goog-user-project': 'my-project' });
+      expect(init.headers).not.toHaveProperty('x-goog-api-key');
     }
-    expect(requests[1].path).toContain(':streamGenerateContent');
+    expect(apiCalls[1][0]).toContain(':streamGenerateContent');
+    expect(directRequest).not.toHaveBeenCalled();
     await manager.signOut(id);
     expect((await manager.testConnection(id)).ok).toBe(false);
   });
@@ -262,7 +253,7 @@ describe('OAuth profiles', () => {
     expect(catalog.profiles[0].modelId).toBe('z-model');
     const result = await manager.testConnection(profile.id);
     expect(result.ok, result.message).toBe(true);
-    expect(requests).toHaveLength(0);
+    expect(directRequest).not.toHaveBeenCalled();
     expect(flow.api.map(({ url, init }) => [url, init.method])).toEqual([
       ['https://api.openai.com/v1/models', 'GET'],
       ['https://api.openai.com/v1/responses', 'POST'],
@@ -303,14 +294,40 @@ describe('OAuth profiles', () => {
     expect(lines.join(' ')).not.toMatch(/private-string|987654|test@example.org|plan-access|hidden-model/);
   });
 
+  it('returns cached models on deadline even if host proxy resolution ignores abort', async () => {
+    const { manager } = setup();
+    mockChatGPT();
+    const [profile] = (await manager.saveProfile({ ...input, timeoutMs: 50 })).profiles;
+    const cached = await manager.fetchModels(profile.id);
+    expect(cached.ok).toBe(true);
+    const stalled = vi.fn((_url: string, _init: RequestInit) => new Promise<Response>(() => {}));
+    vi.stubGlobal('fetch', stalled);
+    const result = await manager.fetchModels(profile.id);
+    expect(result.ok).toBe(false);
+    expect(result.models).toEqual(cached.models);
+    expect(result.message).toMatch(/timed out.*waiting for response headers.*http.proxy/);
+    expect(stalled).toHaveBeenCalledTimes(1);
+    expect(stalled.mock.calls[0][1].signal?.aborted).toBe(true);
+    expect(directRequest).not.toHaveBeenCalled();
+  });
+
+  it('reports a network error code without exposing proxy details', async () => {
+    vi.stubGlobal('fetch', async () => {
+      throw new TypeError('fetch failed', { cause: { code: 'ECONNRESET', message: 'private proxy' } });
+    });
+    await expect(fetchChatGPTModels('plan-access', 500)).rejects.toThrow(
+      /^ChatGPT model list failed while waiting for response headers \(ECONNRESET\)\. Check VS Code proxy settings \(http.proxy\) for api.openai.com\.$/,
+    );
+  });
+
   it('times out while reading the model list and never falls back to a direct socket', async () => {
     vi.stubGlobal('fetch', async (_url: string, { signal }: RequestInit) => new Response(new ReadableStream({
       start(controller) {
         signal!.addEventListener('abort', () => controller.error(signal!.reason));
       },
     })));
-    await expect(fetchChatGPTModels('plan-access', 20)).rejects.toThrow(/timed out.*proxy settings/);
-    expect(requests).toHaveLength(0);
+    await expect(fetchChatGPTModels('plan-access', 20)).rejects.toThrow(/timed out.*reading response body.*proxy settings/);
+    expect(directRequest).not.toHaveBeenCalled();
   });
 
   it('keeps cancellation wired after ChatGPT response headers and strips SDK billing overrides', async () => {
@@ -322,7 +339,7 @@ describe('OAuth profiles', () => {
       expect(init.headers).not.toHaveProperty('openai-organization');
       return new Response('data: {"type":"response.completed"}\n\n');
     });
-    const response = await runWithDirectFetch({ oauth: 'oauth-chatgpt', planAccessToken: 'plan' },
+    const response = await runWithModelFetch({ oauth: 'oauth-chatgpt', planAccessToken: 'plan' },
       () => fetch('https://api.openai.com/v1/responses', {
         method: 'POST', signal: abort.signal, headers: {
           authorization: 'Bearer plan', 'OpenAI-Project': 'other', 'OpenAI-Organization': 'other',
@@ -367,7 +384,7 @@ describe('OAuth profiles', () => {
     const { profiles: [saved] } = await manager.saveProfile(input);
     expect(saved).toMatchObject({ signedIn: true, planEnabled: false });
     await expect(manager.resolveActiveProfile()).rejects.toThrow('Enable ChatGPT plan');
-    expect(requests).toHaveLength(0);
+    expect(directRequest).not.toHaveBeenCalled();
     flow.scope = planScope;
     await manager.saveProfile({ ...input, id: saved.id });
     expect(flow.authorizations[1].searchParams.get('prompt')).toBe('consent');
@@ -447,7 +464,7 @@ describe('OAuth profiles', () => {
     });
     expect((await manager.resolveActiveProfile())?.apiKey).toBe('');
     expect((await manager.fetchModels('old')).ok).toBe(false);
-    expect(requests).toHaveLength(0);
+    expect(directRequest).not.toHaveBeenCalled();
   });
 
   it('retains the original Google refresh token and quota project if no replacement is returned', async () => {
@@ -462,16 +479,16 @@ describe('OAuth profiles', () => {
   it('refuses any fallback billing credential or non-Responses route', async () => {
     const opts = { oauth: 'oauth-chatgpt' as const, planAccessToken: 'plan-only' };
     const post = { method: 'POST', headers: { authorization: 'Bearer different-credential' } };
-    await expect(directFetch('https://api.openai.com/v1/responses', post, opts)).rejects.toThrow('authorization');
-    await expect(directFetch('https://api.openai.com/v1/chat/completions', post, opts)).rejects.toThrow('route');
-    expect(requests).toHaveLength(0);
+    await expect(modelFetch('https://api.openai.com/v1/responses', post, opts)).rejects.toThrow('authorization');
+    await expect(modelFetch('https://api.openai.com/v1/chat/completions', post, opts)).rejects.toThrow('route');
+    expect(directRequest).not.toHaveBeenCalled();
     expect(admissionError('{"detail":"workspace unavailable"}', 403, 'request-id')).toContain('workspace unavailable · request-id');
     expect(admissionError('{"error":{"code":"subscription_sharing_usage_limit_exceeded"}}', 429))
       .toContain('https://chatgpt.com/settings/usage');
   });
 
   it('rejects unexpected destinations before opening a socket', async () => {
-    await expect(directFetch('https://gateway.invalid', {}, { oauth: 'oauth-gemini' })).rejects.toThrow('destination');
-    expect(requests).toHaveLength(0);
+    await expect(modelFetch('https://gateway.invalid', {}, { oauth: 'oauth-gemini' })).rejects.toThrow('destination');
+    expect(directRequest).not.toHaveBeenCalled();
   });
 });

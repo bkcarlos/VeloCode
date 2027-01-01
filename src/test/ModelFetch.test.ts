@@ -1,9 +1,10 @@
 import * as http from 'node:http';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-  directFetch,
-  runWithDirectFetch,
-  uninstallScopedDirectFetch,
+  modelFetch,
+  simpleHttpRequest,
+  runWithModelFetch,
+  uninstallScopedModelFetch,
 } from '../extension/utils/httpClient.js';
 import {
   normalizeAnthropicBaseUrl,
@@ -52,17 +53,51 @@ describe('URL normalization helpers', () => {
   });
 });
 
-describe('directFetch & AsyncLocalStorage-scoped fetch', () => {
+describe('modelFetch & AsyncLocalStorage-scoped fetch', () => {
   const cleanups: Array<() => Promise<void>> = [];
 
   afterEach(async () => {
-    uninstallScopedDirectFetch();
+    uninstallScopedModelFetch();
+    vi.unstubAllGlobals();
     while (cleanups.length > 0) {
       await cleanups.pop()!();
     }
   });
 
-  it('streams SSE directly and performs automatic x-api-key -> Bearer fallback on 401', async () => {
+  it('uses the same host fetch for buffered requests and scoped SDK calls without forwarding cross-origin credentials', async () => {
+    const host = vi.fn(async (url: string, _init: RequestInit) => {
+      if (url.endsWith('/models')) return Response.redirect('https://gateway.example/list', 307);
+      if (url.endsWith('/list')) return Response.json({ data: [] });
+      return Response.redirect('https://other.example/receive', 307);
+    });
+    vi.stubGlobal('fetch', host);
+    const headers = { 'x-api-key': 'test' };
+    const catalog = await simpleHttpRequest('https://gateway.example/models', { method: 'GET', headers });
+    expect(catalog.status).toBe(200);
+    const response = await runWithModelFetch({}, () => fetch('https://gateway.example/chat', {
+      method: 'POST', headers, body: '{}',
+    }));
+    expect(response.status).toBe(307);
+    expect(host.mock.calls.map(([url]) => url)).toEqual([
+      'https://gateway.example/models', 'https://gateway.example/list', 'https://gateway.example/chat',
+    ]);
+    for (const [, init] of host.mock.calls) {
+      expect(init.redirect).toBe('manual');
+      expect(init.headers).toMatchObject(headers);
+    }
+  });
+
+  it('stops waiting for host fetch on caller cancellation, without retrying', async () => {
+    const host = vi.fn(() => new Promise<Response>(() => {}));
+    vi.stubGlobal('fetch', host);
+    const controller = new AbortController();
+    const pending = runWithModelFetch({}, () => fetch('https://gateway.example/chat', { signal: controller.signal }));
+    controller.abort(new Error('cancelled by caller'));
+    await expect(pending).rejects.toThrow('cancelled by caller');
+    expect(host).toHaveBeenCalledTimes(1);
+  });
+
+  it('streams SSE via host fetch and performs automatic x-api-key -> Bearer fallback on 401', async () => {
     let seenAuth = '';
 
     const mockUpstream = http.createServer((req, res) => {
@@ -86,7 +121,7 @@ describe('directFetch & AsyncLocalStorage-scoped fetch', () => {
     cleanups.push(() => new Promise<void>((resolve) => mockUpstream.close(() => resolve())));
     const port = (mockUpstream.address() as { port: number }).port;
 
-    const res = await directFetch(
+    const res = await modelFetch(
       `http://127.0.0.1:${port}/v1/messages`,
       {
         method: 'POST',
@@ -103,8 +138,8 @@ describe('directFetch & AsyncLocalStorage-scoped fetch', () => {
     expect(await res.text()).toContain('message_start');
     expect(seenAuth).toBe('Bearer sk-real-secret');
 
-    // Also verify runWithDirectFetch routes globalThis.fetch inside its async scope
-    const scopedText = await runWithDirectFetch(
+    // Also verify runWithModelFetch routes globalThis.fetch inside its async scope
+    const scopedText = await runWithModelFetch(
       { allowAnthropicBearerFallback: true },
       async () => {
         const scopedRes = await globalThis.fetch(`http://127.0.0.1:${port}/v1/messages`, {
