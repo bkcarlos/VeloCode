@@ -38,6 +38,7 @@ API Key 和 OAuth 凭证保存在 VS Code `SecretStorage`。所有模型服务�
 
 - **ChatGPT OAuth** 使用 [OpenAI 面向本地应用的官方授权流程](https://developers.openai.com/siwc/token-sharing-open-source)。选择「使用 ChatGPT 继续」，在系统浏览器中选择 Plus 账号及对应工作区，授权 VeloCode 使用订阅额度。无需 API Key。升级前的 Codex 登录需要重新授权。
   - 成功授权后自动启用该配置，按账号返回的顺序列出可选模型。只有身份授权时，需再次点击登录授予订阅使用权限。其他账号或工作区请新建配置。
+  - 刷新模型列表后，上下文用量和自动压缩会采用当前模型的默认窗口（`context_window`），不会自动启用 `max_context_window` 所标示的扩展容量。旧版 ChatGPT 模型目录会在启动时后台更新。未返回默认窗口时，依次参考 Pi SDK 模型目录、名称规则和 200K 兜底值。
   - 对话、连接测试、上下文摘要和子任务都会使用该配置的额度。额度受套餐和应用限额约束。可在[管理用量](https://chatgpt.com/settings/usage)中查看用量、限额和额外点数授权。请求失败或额度耗尽不会自动改用 API Key。
   - 退出时会尝试撤销远程会话，清除本地令牌，保留账号注册信息供下次登录。删除配置会同时删除本地注册信息。
   - 如果下载签名公钥或交换令牌时出现 HTTP 403，请在运行 VS Code 扩展的机器上检查 [OpenAI 公钥地址](https://auth.openai.com/.well-known/jwks.json) 是否返回包含 `keys` 的 JSON。若返回拦截页面，请检查 VPN、代理和网络过滤设置，或联系网络管理员。浏览器能登录不代表扩展主机能访问该地址。若提示账号、工作区或地区限制，请按提示确认使用资格。

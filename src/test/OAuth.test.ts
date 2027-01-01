@@ -6,7 +6,8 @@ import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 import { admissionError, checkedPlanResponse, planPayload } from '../extension/agent/ChatGPTResponses.js';
 import { createHash } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { ProfileManager } from '../extension/auth/ProfileManager.js';
+import { needsModelCatalog, ProfileManager } from '../extension/auth/ProfileManager.js';
+import { buildPiModel } from '../extension/agent/PiModel.js';
 import { modelFetch, fetchChatGPTModels, runWithModelFetch, uninstallScopedModelFetch } from '../extension/utils/httpClient.js';
 import { refreshCredentials, signIn } from '../extension/auth/OAuth.js';
 
@@ -271,6 +272,36 @@ describe('OAuth profiles', () => {
     expect(body.input).toBeInstanceOf(Array);
   });
 
+  it('migrates ID-only ChatGPT catalogs and uses the standard window after reload and model changes', async () => {
+    const { context, manager } = setup();
+    mockChatGPT();
+    const [profile] = (await manager.saveProfile(input)).profiles;
+    expect(needsModelCatalog({ ...profile, availableModels: [{ id: 'gpt-6.3-astra' }] })).toBe(true);
+    vi.stubGlobal('fetch', async () => Response.json({ models: [
+      { visibility: 'list', slug: 'gpt-6.3-astra', context_window: 272000, max_context_window: 872000,
+        supports_experimental_context: true, auto_compact_token_limit: null },
+      { visibility: 'list', slug: 'gpt-6.2-sol', context_window: 500000, max_context_window: 872000,
+        supports_experimental_context: false, auto_compact_token_limit: 420000 },
+      { visibility: 'list', slug: 'unknown-model', context_window: -1, max_context_window: 872000 },
+    ] }));
+    const result = await manager.fetchModels(profile.id);
+    expect(result.ok).toBe(true);
+    const reloaded = new ProfileManager(context);
+    const active = reloaded.getActiveProfile()!;
+    expect(needsModelCatalog(active)).toBe(false);
+    expect(active.availableModels?.[0]).toMatchObject({ contextWindow: 272000, maxContextWindow: 872000,
+      supportsExperimentalContext: true });
+    expect(active.availableModels?.[0]).not.toHaveProperty('autoCompactTokenLimit');
+    expect(buildPiModel(active).contextWindow).toBe(272000);
+    await reloaded.selectModel(profile.id, 'gpt-6.2-sol');
+    expect(buildPiModel(reloaded.getActiveProfile()!).contextWindow).toBe(500000);
+    expect(reloaded.getActiveProfile()!.availableModels?.[1]).toMatchObject({
+      supportsExperimentalContext: false, autoCompactTokenLimit: 420000,
+    });
+    await reloaded.selectModel(profile.id, 'unknown-model');
+    expect(buildPiModel(reloaded.getActiveProfile()!).contextWindow).toBe(200000);
+  });
+
   it('logs only visible ChatGPT model IDs, field names and allowlisted numeric limits', async () => {
     const { context } = setup();
     const logger = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() };
@@ -279,7 +310,10 @@ describe('OAuth profiles', () => {
     const [profile] = (await manager.saveProfile(input)).profiles;
     vi.stubGlobal('fetch', async () => Response.json({ models: [
       { visibility: 'list', slug: 'gpt-6.3-astra', context_window: 123456, max_output_tokens: 8192,
-        max_context_window: 'private-string', extra: { email: 'test@example.org' }, account_id: 987654 },
+        max_context_window: 'private-string', extra: { email: 'test@example.org' }, account_id: 987654,
+        supports_experimental_context: false, auto_compact_token_limit: null,
+        truncation_policy: { mode: 'tokens', limit: 10000, private: 'private-string' },
+        supported_reasoning_levels: [{ effort: 'low', description: 'private-string' }, 'high', 'private-string'] },
       { visibility: 'hide', slug: 'hidden-model' },
       { visibility: 'list', slug: 'another-model' },
     ] }));
@@ -291,6 +325,10 @@ describe('OAuth profiles', () => {
     expect(lines[0]).toContain('"model":"gpt-6.3-astra"');
     expect(lines[0]).toContain('"extra"');
     expect(lines[0]).toContain('"limits":{"context_window":123456,"max_output_tokens":8192}');
+    expect(lines[0]).toContain('"supports_experimental_context":false');
+    expect(lines[0]).toContain('"auto_compact_token_limit":null');
+    expect(lines[0]).toContain('"supported_reasoning_levels":["low","high"]');
+    expect(lines[0]).toContain('"truncation_policy":{"mode":"tokens","limit":10000}');
     expect(lines[1]).toContain('"limits":{}');
     expect(lines.join(' ')).not.toMatch(/private-string|987654|test@example.org|plan-access|hidden-model/);
   });

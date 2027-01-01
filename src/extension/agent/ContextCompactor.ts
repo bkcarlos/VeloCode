@@ -18,6 +18,9 @@ export type SemanticSummarizeFn = (
 
 export interface ContextCompactorOptions {
   modelMeta: CompactorModelMeta;
+  /** Upstream L2 trigger, when supplied for the active model. */
+  autoCompactTokenLimit?: number;
+  outputReserveTokens?: number;
   /** Fraction of contextWindow that triggers L1 rule-based pruning (default 0.65) */
   l1ThresholdRatio?: number;
   /** Fraction of contextWindow that triggers L2 LLM semantic summary (default 0.80) */
@@ -789,17 +792,24 @@ export class ContextCompactor {
 
   constructor(options: ContextCompactorOptions) {
     this.modelMeta = options.modelMeta;
-    const cw = Math.max(4_000, options.modelMeta.contextWindow || 200_000);
+    const cw = options.modelMeta.contextWindow > 0 ? options.modelMeta.contextWindow : 200_000;
     const l1Ratio = options.l1ThresholdRatio ?? 0.65;
     const l2Ratio = options.l2ThresholdRatio ?? 0.80;
     const keepRatio = options.keepTailRatio ?? 0.22;
 
-    this.l1ThresholdTokens = Math.floor(cw * l1Ratio);
-    this.l2ThresholdTokens = Math.floor(cw * l2Ratio);
-    this.keepTailTokens = Math.floor(cw * keepRatio);
+    const limit = options.autoCompactTokenLimit;
+    const overhead = options.fixedOverheadTokens ?? 2_200;
+    // An upstream limit can refer to an extended window. Never let it consume
+    // the output reserve or apply a threshold outside the active standard window.
+    const reserve = Math.min(options.outputReserveTokens ?? 16_384, Math.floor(cw * 0.20));
+    const safeLimit = cw - reserve - Math.ceil(cw * 0.02);
+    this.l2ThresholdTokens = limit !== undefined && Number.isSafeInteger(limit) && limit > overhead && limit <= cw
+      ? Math.min(limit, safeLimit) : Math.floor(cw * l2Ratio);
+    this.l1ThresholdTokens = Math.min(Math.floor(cw * l1Ratio), this.l2ThresholdTokens);
+    this.keepTailTokens = Math.min(Math.floor(cw * keepRatio), Math.floor(this.l2ThresholdTokens / 2));
     this.l1PreserveRecentCount = options.l1PreserveRecentCount ?? 8;
     this.l2MinKeepMessages = options.l2MinKeepMessages ?? 4;
-    this.fixedOverheadTokens = options.fixedOverheadTokens ?? 2_200;
+    this.fixedOverheadTokens = overhead;
     this.summarizeFn = options.summarizeFn;
     this.onCompacted = options.onCompacted;
   }

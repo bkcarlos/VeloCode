@@ -153,6 +153,24 @@ describe('ContextCompactor utilities', () => {
 });
 
 describe('ContextCompactor tiered L1 -> L2 & manual /compact', () => {
+  it.each([
+    [undefined, 70000, false], // 80% default
+    [50000, 60000, true],     // provider limit below the usual 65% pruning threshold
+    [90000, 82000, false],    // provider may allow a longer conversation
+    [99999, 90000, true],     // reserve output space even for a high provider limit
+    [872000, 82000, true],    // extended-window limit is ignored
+  ] as const)('respects a safe upstream limit of %s at %s tokens', async (limit, tokens, compact) => {
+    const summarizeFn = vi.fn(async () => 'summary');
+    const compactor = new ContextCompactor({
+      modelMeta: { id: 'test', provider: 'anthropic', api: 'anthropic-messages', contextWindow: 100000 },
+      autoCompactTokenLimit: limit, outputReserveTokens: 12000, fixedOverheadTokens: 0, summarizeFn,
+    });
+    const messages: AgentMessage[] = Array.from({ length: 16 }, () => makeUser('message '.repeat(1000)));
+    messages.push(makeAssistantWithTool('end', 'Read', {}, tokens), makeToolResult('end', 'Read', 'done'));
+    await compactor.transformContext(messages);
+    expect(summarizeFn).toHaveBeenCalledTimes(compact ? 1 : 0);
+  });
+
   it('escalates from L1 to L2 semantic summary near window threshold and caches prefix across subsequent turns', async () => {
     const notices: CompactionNotice[] = [];
     const summarizeFn = vi.fn(async () => {

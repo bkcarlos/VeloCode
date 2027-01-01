@@ -94,7 +94,9 @@ function createHarness(
   };
 
   const profileManager = {
+    getActiveProfile: () => profile,
     resolveActiveProfile: async () => ({ profile, apiKey: 'test-key' }),
+    resolveProfileById: async (id: string) => id === profile.id ? { profile, apiKey: 'test-key' } : null,
   };
 
   const sessionManager = {
@@ -174,6 +176,23 @@ describe('REQ-01 AgentRunner end-to-end execution guarantees', () => {
     );
     return dir;
   }
+
+  it('uses the same catalog window for idle usage, live requests and completed sessions', async () => {
+    const modelId = 'gpt-6.3-astra';
+    const windows: number[] = [];
+    const { runner, events } = createHarness(await makeWorkspace(),
+      { mode: 'unlimited', maxTurns: 0, maxTokenBudget: 0, loopBreakerThreshold: 4 },
+      model => {
+        windows.push(model.contextWindow);
+        return makeStreamResult(makeAssistantMessage(model, [{ type: 'text', text: 'OK' }], 'stop'));
+      }, undefined, { protocol: 'oauth-chatgpt', baseUrl: 'https://api.openai.com/v1', modelId,
+        availableModels: [{ id: modelId, contextWindow: 272000, maxContextWindow: 872000 }] });
+    expect((await runner.getContextUsage(modelId)).window).toBe(272000);
+    await runner.sendMessage('test window');
+    await waitForDone(events);
+    expect(windows).toEqual([272000]);
+    expect((await runner.getContextUsage(modelId)).window).toBe(272000);
+  });
 
   it('clarifies that committing authorizes staging without authorizing unrelated actions', () => {
     expect(REVIEW_PROMPT).toContain('ordinary local staging (git add)');

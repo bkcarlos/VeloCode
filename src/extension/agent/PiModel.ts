@@ -43,10 +43,26 @@ function getHostname(rawUrl: string): string {
   }
 }
 
+type ModelCatalog = Pick<typeof import('@mariozechner/pi-ai'), 'getModels'>;
+
+// Keep the SDK lazy (ESM in a CommonJS extension). Never substitute maxContextWindow:
+// a larger advertised capacity need not be enabled for this subscription or request.
+export function resolveContextWindow(profile: ModelProfile, catalog?: ModelCatalog): number {
+  const standard = profile.availableModels?.find(m => m.id === profile.modelId)?.contextWindow;
+  if (standard && Number.isSafeInteger(standard) && standard > 0) return standard;
+
+  const provider = getHostname(profile.baseUrl) === 'openrouter.ai' ? 'openrouter'
+    : profile.protocol === 'anthropic' ? 'anthropic'
+    : profile.protocol === 'google-gemini' || profile.protocol === 'oauth-gemini' ? 'google'
+    : 'openai';
+  const known = catalog?.getModels(provider).find(m => m.id === profile.modelId);
+  return known?.contextWindow || inferModelContextWindow(profile.modelId);
+}
+
 /**
  * Maps a VeloCode ModelProfile into a Pi AI Model using the scoped SDK transport.
  */
-export function buildPiModel(profile: ModelProfile, reasoning = false): Model<Api> {
+export function buildPiModel(profile: ModelProfile, reasoning = false, catalog?: ModelCatalog): Model<Api> {
   const host = getHostname(profile.baseUrl);
   const common = {
     id: profile.modelId,
@@ -54,7 +70,7 @@ export function buildPiModel(profile: ModelProfile, reasoning = false): Model<Ap
     reasoning,
     input: (inferSupportsVision(profile.modelId) ? ['text', 'image'] : ['text']) as ('text' | 'image')[],
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-    contextWindow: inferModelContextWindow(profile.modelId),
+    contextWindow: resolveContextWindow(profile, catalog),
     maxTokens: 16_384,
     headers: profile.customHeaders ? { ...profile.customHeaders } : undefined,
   };

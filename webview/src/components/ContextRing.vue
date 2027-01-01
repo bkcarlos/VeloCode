@@ -1,12 +1,12 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
-import type { ContextUsage } from '@shared/types';
+import type { ContextUsage, ModelProfilePublic } from '@shared/types';
 import { rpc } from '../bridge/vscodeApi';
 import { useI18n } from '../i18n';
 
 const props = defineProps<{
   sessionId: string;
-  modelId: string;
+  profile?: ModelProfilePublic;
   running: boolean;
   compacting: boolean;
 }>();
@@ -19,9 +19,10 @@ const label = computed(() => `${Number(percent.value.toFixed(1))}%`);
 const categories = ['system', 'summary', 'user', 'assistant', 'tools'] as const;
 const format = new Intl.NumberFormat().format;
 
-watch(() => [props.sessionId, props.modelId, props.running, props.compacting] as const,
-  ([id, model, running], previous, cleanup) => {
-    if (id !== previous?.[0] || model !== previous?.[1]) usage.value = undefined;
+watch(() => [props.sessionId, props.profile?.modelId ?? '', props.running, props.compacting,
+  props.profile?.id, props.profile?.modelsFetchedAt] as const,
+  ([id, model, running, , profileId], previous, cleanup) => {
+    if (id !== previous?.[0] || model !== previous?.[1] || profileId !== previous?.[4]) usage.value = undefined;
     if (!id) return;
     let cancelled = false;
     let timer: number | undefined;

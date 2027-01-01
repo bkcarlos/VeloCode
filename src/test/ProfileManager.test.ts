@@ -34,6 +34,26 @@ function createMockContext() {
 }
 
 describe('parseModelsResponse & normalizeModelsListUrl', () => {
+  it('accepts standard token limits across providers without using output or extended limits', () => {
+    const models = parseModelsResponse({ data: [
+      { id: 'anthropic', max_input_tokens: 200000, max_tokens: 16000 },
+      { id: 'gateway', context_length: 128000 },
+      { id: 'invalid', context_window: 0, context_length: 1.5, max_input_tokens: '8000', max_context_window: 872000 },
+    ] });
+    expect(models.map(m => m.contextWindow)).toEqual([200000, 128000, undefined]);
+    const [gemini] = parseModelsResponse({ models: [{ name: 'models/gemini-test', inputTokenLimit: 1048576 }] });
+    expect(gemini.contextWindow).toBe(1048576);
+  });
+
+  it('uses a matching Pi SDK model before family inference, never before upstream metadata', async () => {
+    const ai = await import('@mariozechner/pi-ai');
+    const profile = { id: 'one', name: 'API', protocol: 'openai-chat' as const,
+      baseUrl: 'https://api.openai.com/v1', modelId: 'gpt-4.1' };
+    const sdkWindow = ai.getModels('openai').find(m => m.id === profile.modelId)!.contextWindow;
+    expect(buildPiModel(profile, false, ai).contextWindow).toBe(sdkWindow);
+    expect(buildPiModel({ ...profile, availableModels: [{ id: 'gpt-4.1', contextWindow: 64000 }] }, false, ai).contextWindow).toBe(64000);
+  });
+
   it('normalizes /v1/models endpoint from various base URLs', () => {
     expect(normalizeModelsListUrl('https://api.anthropic.com')).toBe(
       'https://api.anthropic.com/v1/models',

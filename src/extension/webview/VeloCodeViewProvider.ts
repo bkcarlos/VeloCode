@@ -30,7 +30,7 @@ import {
 } from '../agent/AgentRunner.js';
 import type { PolicyEngine } from '../agent/PolicyEngine.js';
 import type { SnapshotManager } from '../agent/SnapshotManager.js';
-import type { ProfileManager } from '../auth/ProfileManager.js';
+import { needsModelCatalog, type ProfileManager } from '../auth/ProfileManager.js';
 import type { IdeContextService } from '../ide/IdeContextService.js';
 import { WorkspaceLinkService } from '../ide/WorkspaceLinkService.js';
 import type { MemoryManager } from '../memory/MemoryManager.js';
@@ -268,9 +268,9 @@ export class VeloCodeViewProvider implements vscode.WebviewViewProvider, vscode.
         const { sessions, activeSession } = await this.sessionManager.loadOrCreateActiveSession();
         const profiles = await this.restoreSessionModel(activeSession);
 
-        // Background auto-fetch for any authenticated profile that doesn't have cached models yet
+        // Refresh missing catalogs and migrate legacy ChatGPT catalogs without window metadata.
         const profilesNeedingModels = profiles.filter(
-          (p) => canUseProfile(p) && (!p.availableModels || p.availableModels.length === 0),
+          (p) => canUseProfile(p) && needsModelCatalog(p),
         );
         if (profilesNeedingModels.length > 0) {
           void Promise.allSettled(
@@ -367,7 +367,7 @@ export class VeloCodeViewProvider implements vscode.WebviewViewProvider, vscode.
 
       case 'chat:contextUsage': {
         const { modelId } = params as RpcMethodMap['chat:contextUsage']['params'];
-        return this.agentRunner.getContextUsage(modelId) as RpcMethodMap[M]['result'];
+        return await this.agentRunner.getContextUsage(modelId) as RpcMethodMap[M]['result'];
       }
 
       case 'chat:compact': {

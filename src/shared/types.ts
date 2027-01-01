@@ -14,6 +14,12 @@ export interface ModelOption {
   id: string;
   label?: string;
   ownedBy?: string;
+  /** Standard window for this model on this profile, in tokens. */
+  contextWindow?: number;
+  /** Advertised extended capacity only; not a request to enable it. */
+  maxContextWindow?: number;
+  autoCompactTokenLimit?: number;
+  supportsExperimentalContext?: boolean;
 }
 
 export interface ModelProfile {
@@ -27,6 +33,8 @@ export interface ModelProfile {
   timeoutMs?: number;
   availableModels?: ModelOption[];
   modelsFetchedAt?: number;
+  /** Distinguish legacy ID-only catalogs from a response with no window metadata. */
+  modelCatalogVersion?: number;
 }
 
 export interface ModelProfilePublic extends ModelProfile {

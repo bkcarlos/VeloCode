@@ -27,6 +27,13 @@ export interface ProfileLogger {
   error(msg: string, err?: unknown): void;
 }
 
+const MODEL_CATALOG_VERSION = 2;
+
+export function needsModelCatalog(profile: ModelProfile): boolean {
+  return !profile.availableModels?.length || (profile.protocol === 'oauth-chatgpt' &&
+    (profile.modelCatalogVersion ?? 1) < MODEL_CATALOG_VERSION);
+}
+
 const PROFILES_KEY = 'velocode.profiles.v1';
 const ACTIVE_PROFILE_KEY = 'velocode.activeProfileId.v1';
 const SECRET_PREFIX = 'velocode.secret.apikey.';
@@ -40,6 +47,24 @@ function maskSecret(secret: string | undefined): string | undefined {
     return '••••••••';
   }
   return `${secret.slice(0, 5)}••••${secret.slice(-4)}`;
+}
+
+function isTokenCount(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
+}
+
+function contextMetadata(item: Record<string, unknown>): Partial<ModelOption> {
+  const metadata: Partial<ModelOption> = {};
+  // A maximum by itself is not evidence that an extended window is enabled.
+  const standard = [item.context_window, item.context_length, item.inputTokenLimit,
+    item.max_input_tokens, item.max_context_length].find(isTokenCount);
+  if (standard !== undefined) metadata.contextWindow = standard;
+  if (isTokenCount(item.max_context_window)) metadata.maxContextWindow = item.max_context_window;
+  if (isTokenCount(item.auto_compact_token_limit)) metadata.autoCompactTokenLimit = item.auto_compact_token_limit;
+  if (typeof item.supports_experimental_context === 'boolean') {
+    metadata.supportsExperimentalContext = item.supports_experimental_context;
+  }
+  return metadata;
 }
 
 /**
@@ -98,6 +123,7 @@ export function parseModelsResponse(payload: unknown): ModelOption[] {
         id,
         label: label && label !== id ? label : undefined,
         ownedBy,
+        ...contextMetadata(rec),
       });
     }
   }
@@ -113,12 +139,33 @@ const CHATGPT_LIMIT_FIELDS = [
 
 type ChatGPTModel = Record<string, unknown> & { visibility: string; slug: string; display_name?: string };
 
+// Only expose known enum values, never arbitrary upstream descriptions or nested payloads.
+function diagnosticCapabilities(item: ChatGPTModel) {
+  const effort = (value: unknown) => typeof value === 'string' &&
+    ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'].includes(value) ? value : undefined;
+  const compactLimit = item.auto_compact_token_limit;
+  const policy = item.truncation_policy;
+  const truncation = policy && typeof policy === 'object' ? policy as Record<string, unknown> : undefined;
+  return {
+    supports_experimental_context: typeof item.supports_experimental_context === 'boolean'
+      ? item.supports_experimental_context : undefined,
+    auto_compact_token_limit: compactLimit == null || isTokenCount(compactLimit) ? compactLimit : typeof compactLimit,
+    truncation_policy: truncation && {
+      mode: truncation.mode === 'tokens' || truncation.mode === 'bytes' ? truncation.mode : undefined,
+      limit: isTokenCount(truncation.limit) ? truncation.limit : undefined,
+    },
+    default_reasoning_level: item.default_reasoning_level === null ? null : effort(item.default_reasoning_level),
+    supported_reasoning_levels: Array.isArray(item.supported_reasoning_levels)
+      ? item.supported_reasoning_levels.map(level => effort(level?.effort ?? level)).filter(Boolean) : undefined,
+  };
+}
+
 function parseChatGPTModels(payload: { models?: ChatGPTModel[] }, logger?: ProfileLogger): ModelOption[] {
   if (!Array.isArray(payload?.models)) return [];
   const result = new Map<string, ModelOption>();
   for (const item of payload.models) {
     if (item?.visibility !== 'list' || typeof item.slug !== 'string' || !item.slug) continue;
-    if (logger?.debug) {
+    if (logger?.debug && logger.isDebugEnabled?.() !== false) {
       // Discover new field names without logging arbitrary response values or nested objects.
       const fields = Object.keys(item).filter(key => /^[a-zA-Z_][a-zA-Z0-9_]{0,63}$/.test(key));
       const limits: Record<string, number> = {};
@@ -127,9 +174,10 @@ function parseChatGPTModels(payload: { models?: ChatGPTModel[] }, logger?: Profi
         if (typeof value === 'number' && Number.isFinite(value)) limits[key] = value;
       }
       const model = /^[a-zA-Z0-9._:-]{1,128}$/.test(item.slug) ? item.slug : '[redacted]';
-      logger.debug(`[ChatGPT Model Metadata] ${JSON.stringify({ model, fields, limits })}`);
+      const capabilities = diagnosticCapabilities(item);
+      logger.debug(`[ChatGPT Model Metadata] ${JSON.stringify({ model, fields, limits, capabilities })}`);
     }
-    result.set(item.slug, { id: item.slug, label: item.display_name || item.slug });
+    result.set(item.slug, { id: item.slug, label: item.display_name || item.slug, ...contextMetadata(item) });
   }
   return [...result.values()];
 }
@@ -201,13 +249,15 @@ export class ProfileManager {
     await this.context.globalState.update(PROFILES_KEY, profiles);
   }
 
-  getActiveProfileId(): string | null {
+  /** Reading context usage must not trigger credential access or an OAuth refresh. */
+  getActiveProfile(): ModelProfile | undefined {
     const activeId = this.context.globalState.get<string | null>(ACTIVE_PROFILE_KEY, null);
     const profiles = this.getStoredProfiles();
-    if (activeId && profiles.some((p) => p.id === activeId)) {
-      return activeId;
-    }
-    return profiles[0]?.id ?? null;
+    return profiles.find(p => p.id === activeId) ?? profiles[0];
+  }
+
+  getActiveProfileId(): string | null {
+    return this.getActiveProfile()?.id ?? null;
   }
 
   async setActiveProfileId(id: string | null): Promise<string | null> {
@@ -288,6 +338,7 @@ export class ProfileManager {
       timeoutMs: input.timeoutMs,
       availableModels: keepCatalog ? existing.availableModels : undefined,
       modelsFetchedAt: keepCatalog ? existing.modelsFetchedAt : undefined,
+      modelCatalogVersion: keepCatalog ? existing.modelCatalogVersion : undefined,
     };
 
     if (protocol === 'oauth-chatgpt' && credentials) {
@@ -474,6 +525,7 @@ export class ProfileManager {
       if (target?.protocol === protocol && target.baseUrl === resolved.profile.baseUrl) {
         target.availableModels = models;
         target.modelsFetchedAt = Date.now();
+        target.modelCatalogVersion = MODEL_CATALOG_VERSION;
         if (protocol === 'oauth-chatgpt') {
           if (!models.some(m => m.id === target.modelId)) target.modelId = models[0].id;
         } else if (opts?.autoSelectFirstIfEmpty && !target.modelId && models.length > 0) {
@@ -579,9 +631,9 @@ export class ProfileManager {
     if (protocol !== 'google-gemini') {
       const started = Date.now();
       const { profile, apiKey } = resolved;
-      const { completeSimple } = await import('@mariozechner/pi-ai');
+      const ai = await import('@mariozechner/pi-ai');
       const result = await runWithModelFetch(modelFetchScope(profile, apiKey), () =>
-        completeSimple(buildPiModel(profile), {
+        ai.completeSimple(buildPiModel(profile, false, ai), {
           messages: [{ role: 'user', content: 'Reply with OK.', timestamp: started }],
         }, { apiKey, maxTokens: 64, ...modelStreamOptions(profile), signal: AbortSignal.timeout(profile.timeoutMs ?? 25_000) }),
       );

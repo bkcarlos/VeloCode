@@ -674,7 +674,7 @@ function onKeydown(e: KeyboardEvent): void {
           :processes="processes" :summary="taskSummary"
           @send-logs="menu = null; emit('sendLogs', $event)" @error="emit('error', $event)" />
         <div class="ml-auto flex items-center gap-1 shrink-0 pl-1">
-          <ContextRing :session-id="sessionId" :model-id="profiles.find(p => p.id === activeProfileId)?.modelId ?? ''"
+          <ContextRing :session-id="sessionId" :profile="profiles.find(p => p.id === activeProfileId)"
             :running="isRunning" :compacting="isCompacting" @compact="menu = null; emit('slashCommand', 'compact')" />
           <button type="button" class="control mode-trigger vc-hover" :class="{ elevated: canonicalMode === 'bypassPermissions' }" :aria-expanded="menu === 'mode'"
             :title="`${activeModeMeta.label}: ${activeModeMeta.desc}`" @click="toggleMenu('mode')">
