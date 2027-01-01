@@ -2,7 +2,7 @@
   "name": "velocode",
   "displayName": "VeloCode",
   "description": "AI coding assistant for VS Code. Switch models mid-chat, plan changes, run tests in the background, and review edits hunk by hunk.",
-  "version": "0.11.0",
+  "version": "0.12.0",
   "publisher": "velocode",
   "repository": {
     "type": "git",
