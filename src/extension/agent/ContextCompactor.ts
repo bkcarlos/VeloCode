@@ -800,7 +800,7 @@ export class ContextCompactor {
     const limit = options.autoCompactTokenLimit;
     const overhead = options.fixedOverheadTokens ?? 2_200;
     // An upstream limit can refer to an extended window. Never let it consume
-    // the output reserve or apply a threshold outside the active standard window.
+    // the output reserve or apply a threshold outside the selected window.
     const reserve = Math.min(options.outputReserveTokens ?? 16_384, Math.floor(cw * 0.20));
     const safeLimit = cw - reserve - Math.ceil(cw * 0.02);
     this.l2ThresholdTokens = limit !== undefined && Number.isSafeInteger(limit) && limit > overhead && limit <= cw

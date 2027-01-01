@@ -1,6 +1,7 @@
 import { planPayload } from './ChatGPTResponses.js';
 import type { Api, Model, SimpleStreamOptions } from '@mariozechner/pi-ai';
 import { inferSupportsVision } from '../../shared/images.js';
+import { contextWindowOptions } from '../../shared/contextWindow.js';
 import { isOAuth, oauthDefaults } from '../../shared/oauth.js';
 import type { ModelProfile } from '../../shared/types.js';
 import type { ModelFetchScope } from '../utils/httpClient.js';
@@ -45,10 +46,12 @@ function getHostname(rawUrl: string): string {
 
 type ModelCatalog = Pick<typeof import('@mariozechner/pi-ai'), 'getModels'>;
 
-// Keep the SDK lazy (ESM in a CommonJS extension). Never substitute maxContextWindow:
-// a larger advertised capacity need not be enabled for this subscription or request.
+// Keep the SDK lazy (ESM in a CommonJS extension). Only a local opt-in can raise the budget.
 export function resolveContextWindow(profile: ModelProfile, catalog?: ModelCatalog): number {
-  const standard = profile.availableModels?.find(m => m.id === profile.modelId)?.contextWindow;
+  const model = profile.availableModels?.find(m => m.id === profile.modelId);
+  const windows = contextWindowOptions(model);
+  if (windows) return windows[windows.mode];
+  const standard = model?.contextWindow;
   if (standard && Number.isSafeInteger(standard) && standard > 0) return standard;
 
   const provider = getHostname(profile.baseUrl) === 'openrouter.ai' ? 'openrouter'

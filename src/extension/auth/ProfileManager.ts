@@ -1,7 +1,9 @@
 import * as crypto from 'node:crypto';
 import * as vscode from 'vscode';
 import { sameOrigin } from '../../shared/sameOrigin.js';
+import { contextWindowOptions } from '../../shared/contextWindow.js';
 import type {
+  ContextWindowMode,
   ModelOption,
   ModelProfile,
   ModelProfilePublic,
@@ -377,6 +379,22 @@ export class ProfileManager {
     };
   }
 
+  async setContextWindowMode(profileId: string, modelId: string, mode: ContextWindowMode) {
+    const profiles = this.getStoredProfiles();
+    const profile = profiles.find(p => p.id === profileId);
+    const model = profile?.availableModels?.find(m => m.id === modelId);
+    if (!profile || profile.modelId !== modelId || this.getActiveProfileId() !== profileId || !model) {
+      throw new Error('The active model changed. Select the model again.');
+    }
+    if (mode !== 'standard' && (mode !== 'maximum' || !contextWindowOptions(model))) {
+      throw new Error('This model has no larger context window. Refresh the model list.');
+    }
+    if (mode === 'maximum') model.contextWindowMode = mode;
+    else delete model.contextWindowMode;
+    await this.setStoredProfiles(profiles);
+    return { profiles: await this.listPublicProfiles(), activeProfileId: this.getActiveProfileId() };
+  }
+
   async selectModel(
     profileId: string,
     modelId: string,
@@ -523,6 +541,11 @@ export class ProfileManager {
       const profiles = this.getStoredProfiles();
       const target = profiles.find((p) => p.id === id);
       if (target?.protocol === protocol && target.baseUrl === resolved.profile.baseUrl) {
+        // Transfer opt-ins by ID only within this profile; always take fresh limits from upstream.
+        const optedIn = new Set(target.availableModels?.filter(m => m.contextWindowMode === 'maximum').map(m => m.id));
+        for (const model of models) {
+          if (optedIn.has(model.id) && contextWindowOptions(model)) model.contextWindowMode = 'maximum';
+        }
         target.availableModels = models;
         target.modelsFetchedAt = Date.now();
         target.modelCatalogVersion = MODEL_CATALOG_VERSION;

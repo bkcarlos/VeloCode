@@ -302,6 +302,43 @@ describe('OAuth profiles', () => {
     expect(buildPiModel(reloaded.getActiveProfile()!).contextWindow).toBe(200000);
   });
 
+  it('persists an explicit maximum budget per profile and model, and drops it if capacity disappears', async () => {
+    const { context, manager } = setup();
+    mockChatGPT();
+    const [profile] = (await manager.saveProfile(input)).profiles;
+    const astra = 'gpt-6.3-astra';
+    const sol = 'gpt-6.2-sol';
+    let maximum = 872000;
+    vi.stubGlobal('fetch', async () => Response.json({ models: [
+      { visibility: 'list', slug: astra, context_window: 272000, max_context_window: maximum,
+        supports_experimental_context: false, contextWindowMode: 'maximum' },
+      { visibility: 'list', slug: sol, context_window: 500000, max_context_window: 872000 },
+    ] }));
+    await manager.fetchModels(profile.id);
+    const window = (mgr: ProfileManager) => buildPiModel(mgr.getActiveProfile()!).contextWindow;
+    expect(window(manager)).toBe(272000);
+    await expect(manager.setContextWindowMode(profile.id, sol, 'maximum')).rejects.toThrow('active model');
+    await manager.setContextWindowMode(profile.id, astra, 'maximum');
+    const reloaded = new ProfileManager(context);
+    expect(window(reloaded)).toBe(872000);
+    await reloaded.selectModel(profile.id, sol);
+    expect(window(reloaded)).toBe(500000);
+    maximum = 800000;
+    await reloaded.fetchModels(profile.id);
+    await reloaded.selectModel(profile.id, astra);
+    expect(window(reloaded)).toBe(800000);
+    await reloaded.setContextWindowMode(profile.id, astra, 'standard');
+    expect(window(reloaded)).toBe(272000);
+    await reloaded.setContextWindowMode(profile.id, astra, 'maximum');
+    maximum = 272000;
+    await reloaded.fetchModels(profile.id);
+    expect(window(reloaded)).toBe(272000);
+    await expect(reloaded.setContextWindowMode(profile.id, astra, 'maximum')).rejects.toThrow('no larger');
+    maximum = 872000;
+    await reloaded.fetchModels(profile.id);
+    expect(window(reloaded)).toBe(272000);
+  });
+
   it('logs only visible ChatGPT model IDs, field names and allowlisted numeric limits', async () => {
     const { context } = setup();
     const logger = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() };

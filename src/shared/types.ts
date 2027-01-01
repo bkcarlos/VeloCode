@@ -10,6 +10,8 @@ export type ProtocolType =
   | 'oauth-gemini'
   | 'oauth-chatgpt';
 
+export type ContextWindowMode = 'standard' | 'maximum';
+
 export interface ModelOption {
   id: string;
   label?: string;
@@ -18,6 +20,8 @@ export interface ModelOption {
   contextWindow?: number;
   /** Advertised extended capacity only; not a request to enable it. */
   maxContextWindow?: number;
+  /** Local preference only. Never read from provider responses. */
+  contextWindowMode?: ContextWindowMode;
   autoCompactTokenLimit?: number;
   supportsExperimentalContext?: boolean;
 }

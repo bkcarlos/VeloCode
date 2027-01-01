@@ -6,6 +6,7 @@ import type {
   ChatMessage,
   CompactionNotice,
   ContextUsage,
+  ContextWindowMode,
   DiffReviewAction,
   ExecutionBudgetConfig,
   FileChangeRecord,
@@ -129,6 +130,10 @@ export interface RpcMethodMap {
   'profile:setActive': {
     params: { id: string };
     result: { activeProfileId: string | null };
+  };
+  'profile:setContextWindowMode': {
+    params: { profileId: string; modelId: string; mode: ContextWindowMode };
+    result: { profiles: ModelProfilePublic[]; activeProfileId: string | null };
   };
   'profile:selectModel': {
     params: { profileId: string; modelId: string };

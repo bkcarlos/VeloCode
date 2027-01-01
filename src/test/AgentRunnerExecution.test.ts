@@ -177,7 +177,9 @@ describe('REQ-01 AgentRunner end-to-end execution guarantees', () => {
     return dir;
   }
 
-  it('uses the same catalog window for idle usage, live requests and completed sessions', async () => {
+  it.each([
+    [undefined, 272000], ['maximum', 872000],
+  ] as const)('uses the selected %s window for idle usage, live requests and completed sessions', async (mode, expected) => {
     const modelId = 'gpt-6.3-astra';
     const windows: number[] = [];
     const { runner, events } = createHarness(await makeWorkspace(),
@@ -186,12 +188,12 @@ describe('REQ-01 AgentRunner end-to-end execution guarantees', () => {
         windows.push(model.contextWindow);
         return makeStreamResult(makeAssistantMessage(model, [{ type: 'text', text: 'OK' }], 'stop'));
       }, undefined, { protocol: 'oauth-chatgpt', baseUrl: 'https://api.openai.com/v1', modelId,
-        availableModels: [{ id: modelId, contextWindow: 272000, maxContextWindow: 872000 }] });
-    expect((await runner.getContextUsage(modelId)).window).toBe(272000);
+        availableModels: [{ id: modelId, contextWindow: 272000, maxContextWindow: 872000, contextWindowMode: mode }] });
+    expect((await runner.getContextUsage(modelId)).window).toBe(expected);
     await runner.sendMessage('test window');
     await waitForDone(events);
-    expect(windows).toEqual([272000]);
-    expect((await runner.getContextUsage(modelId)).window).toBe(272000);
+    expect(windows).toEqual([expected]);
+    expect((await runner.getContextUsage(modelId)).window).toBe(expected);
   });
 
   it('clarifies that committing authorizes staging without authorizing unrelated actions', () => {

@@ -651,7 +651,7 @@ function onKeydown(e: KeyboardEvent): void {
           :active-profile-id="activeProfileId"
           :reasoning-effort="reasoningEffort"
           @change-reasoning-effort="emit('changeReasoningEffort', $event)"
-          :disabled="isRunning"
+          :disabled="isRunning || isCompacting"
           @update:open="menu = $event ? 'model' : null"
           @profiles-updated="(p, active) => emit('profilesUpdated', p, active)"
           @open-settings="menu = null; emit('openSettings')"

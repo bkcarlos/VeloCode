@@ -9,7 +9,8 @@ import {
   Search,
   Settings2,
 } from 'lucide-vue-next';
-import type { ModelOption, ModelProfilePublic, ReasoningEffort } from '@shared/types';
+import type { ContextWindowMode, ModelOption, ModelProfilePublic, ReasoningEffort } from '@shared/types';
+import { contextWindowOptions } from '@shared/contextWindow';
 import { rpc } from '../bridge/vscodeApi';
 import { useI18n } from '../i18n';
 
@@ -50,6 +51,34 @@ const fetchStatusMsg = ref<{ profileId: string; ok: boolean; text: string } | nu
 const activeProfile = computed(
   () => props.profiles.find((p) => p.id === props.activeProfileId) ?? props.profiles[0] ?? null,
 );
+
+const contextModes: ContextWindowMode[] = ['standard', 'maximum'];
+const contextWindows = computed(() => {
+  const profile = activeProfile.value;
+  return contextWindowOptions(profile?.availableModels?.find(m => m.id === profile.modelId));
+});
+const savingContext = ref(false);
+const contextError = ref(false);
+watch(() => [activeProfile.value?.id, activeProfile.value?.modelId, open.value], () => { contextError.value = false; });
+
+function formatWindow(tokens: number): string {
+  return tokens % 1000 === 0 ? `${tokens / 1000}K` : tokens.toLocaleString();
+}
+
+async function setContextMode(mode: ContextWindowMode) {
+  const profile = activeProfile.value;
+  if (!profile || !contextWindows.value || props.disabled || savingContext.value || mode === contextWindows.value.mode) return;
+  savingContext.value = true;
+  contextError.value = false;
+  try {
+    const res = await rpc('profile:setContextWindowMode', { profileId: profile.id, modelId: profile.modelId, mode });
+    emit('profilesUpdated', res.profiles, res.activeProfileId);
+  } catch {
+    contextError.value = true;
+  } finally {
+    savingContext.value = false;
+  }
+}
 
 function getModelsForProfile(profile: ModelProfilePublic): ModelOption[] {
   const list = [...(profile.availableModels ?? [])];
@@ -245,6 +274,18 @@ function toggleOpen(): void {
         class="shrink-0 border-t p-2 space-y-1.5"
         :style="{ borderColor: 'var(--vc-border-subtle)', backgroundColor: 'var(--vc-bg-subtle)' }"
       >
+        <fieldset v-if="contextWindows" class="px-1 space-y-1" :disabled="disabled || savingContext || !!refreshingProfileId">
+          <legend class="text-[11px] font-medium">{{ t('context.window') }}</legend>
+          <div class="window-modes">
+            <button v-for="mode in contextModes" :key="mode" type="button"
+              :aria-pressed="contextWindows.mode === mode" @click="setContextMode(mode)">
+              <Check v-if="contextWindows.mode === mode" class="size-3 shrink-0" />
+              {{ t(`context.${mode}`) }} · {{ formatWindow(contextWindows[mode]) }}
+            </button>
+          </div>
+          <p class="text-[10.5px] leading-snug" :style="{ color: 'var(--vc-fg-muted)' }">{{ t('context.windowHint') }}</p>
+          <p v-if="contextError" role="alert" class="text-[11px]" :style="{ color: 'var(--vc-danger)' }">{{ t('context.windowError') }}</p>
+        </fieldset>
         <fieldset class="px-1 pt-1 space-y-1" :disabled="disabled">
           <div class="flex items-center gap-1.5 text-[11px] font-medium">
             <Brain class="size-3.5" />
@@ -299,6 +340,17 @@ function toggleOpen(): void {
   </div>
 </template>
 <style scoped>
+.window-modes {
+  display: grid; grid-template-columns: 1fr 1fr; gap: 3px; padding: 2px;
+  background: var(--vc-bg-input); border: 1px solid var(--vc-border); border-radius: 7px;
+}
+.window-modes button {
+  display: flex; justify-content: center; align-items: center; gap: 4px; padding: 4px;
+  font-size: 11px; border-radius: 5px; cursor: pointer; font-variant-numeric: tabular-nums;
+}
+.window-modes button:hover { background: var(--vc-bg-hover); }
+.window-modes button[aria-pressed=true] { background: var(--vc-bg-selected); color: var(--vc-brand); }
+.window-modes button:disabled { cursor: default; opacity: 0.6; }
 .effort-slider {
   position: relative;
   height: 28px;
