@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { canUseProfile } from '@shared/oauth';
-import { hasFileMention, splitFileMentions } from '@shared/fileMentions';
 import { computed, nextTick, onMounted, onUnmounted, provide, reactive, ref, watch } from 'vue';
 import {
   AlertTriangle,
@@ -64,7 +63,8 @@ import PromptNavDots from './components/PromptNavDots.vue';
 import ImageLightbox from './components/ImageLightbox.vue';
 import { useI18n } from './i18n';
 import Composer from './components/Composer.vue';
-import CodeRefChip from './components/CodeRefChip.vue';
+import UserMessage from './components/UserMessage.vue';
+import { usePromptPreviews, yieldToPromptPaint } from './utils/promptPreviews';
 import DiffReviewCard from './components/DiffReviewCard.vue';
 import MarkdownView from './components/MarkdownView.vue';
 import MemoryIndicator from './components/MemoryIndicator.vue';
@@ -99,6 +99,10 @@ const activeSession = ref<SessionDetail>({
   messages: [],
 });
 const isRunning = ref(false);
+const startingTurn = ref(false);
+const previews = usePromptPreviews();
+const { prompt: pendingPrompt, followUps: pendingFollowUps } = previews;
+watch(() => activeSession.value.id, previews.clear);
 const messageQueue = ref<MessageQueueState>({ items: [], pendingSteers: [], paused: false });
 const memoryState = ref<MemoryState>({ items: [], sessionExcluded: [] });
 const mcpState = ref<McpState>({ servers: [], globalConfigPath: '' });
@@ -646,7 +650,7 @@ function openSettingsTab(tab: 'profiles' | 'execution' | 'security' | 'memory' |
 }
 
 async function copyMessageContent(msg: ChatMessage): Promise<void> {
-  const text = msg.content?.trim();
+  const text = msg.role === 'user' ? msg.content : msg.content?.trim();
   if (!text) return;
   try {
     await navigator.clipboard.writeText(text);
@@ -673,6 +677,7 @@ onMounted(async () => {
         isRunning.value = evt.payload.isRunning;
         break;
       case 'event:userMessage':
+        previews.acknowledge(evt.payload.content);
         activeSession.value.messages.push(evt.payload);
         scrollToBottomIfNear(true);
         break;
@@ -872,6 +877,7 @@ onMounted(async () => {
         break;
       }
       case 'event:queueUpdated':
+        previews.queueUpdated(messageQueue.value.items, evt.payload.items);
         messageQueue.value = evt.payload;
         break;
       case 'event:steerInjected': {
@@ -981,12 +987,30 @@ async function handleSend(
   text: string,
   context: AttachedContext,
   images?: ImageAttachment[],
+  fromComposer = false,
 ): Promise<void> {
+  const idle = !isRunning.value;
+  if (idle && startingTurn.value) return;
+  const sessionId = activeSession.value.id;
   errorBanner.value = null;
+  const preview = previews.begin(!idle, text, context, images);
+  if (idle) {
+    startingTurn.value = true;
+    scrollToBottomIfNear(true);
+  }
   try {
+    await yieldToPromptPaint();
+    if (sessionId !== activeSession.value.id) return;
     await rpc('chat:send', { text, context, images });
   } catch (err) {
+    // An error after acknowledgement must not put a confirmed prompt back in the editor.
+    if (fromComposer && sessionId === activeSession.value.id && previews.isPending(preview)) {
+      composerRef.value?.restoreDraft(text, context, images);
+    }
     showError(err instanceof Error ? err.message : String(err));
+  } finally {
+    previews.finish(preview);
+    if (idle) startingTurn.value = false;
   }
 }
 
@@ -1070,21 +1094,6 @@ async function handleOpenDiff(changeId: string): Promise<void> {
 
 function handleAskAboutDiff(prompt: string): void {
   composerRef.value?.setDraft(prompt);
-}
-
-function userMessageParts(msg: ChatMessage) {
-  const files = (msg.attachedContextLabel ?? []).filter(label => label.startsWith('@')).map(label => label.slice(1));
-  return splitFileMentions(msg.content, files);
-}
-
-/** Context labels not already represented by a semantic code-reference chip (REQ-08). */
-function visibleContextLabels(msg: ChatMessage): string[] {
-  const labels = (msg.attachedContextLabel ?? []).filter(
-    label => !label.startsWith('@') || !hasFileMention(msg.content, label.slice(1)),
-  );
-  if (!msg.attachedSnippets?.length) return labels;
-  const covered = new Set(msg.attachedSnippets.map((s) => `${s.relativePath}:${s.startLine}-${s.endLine}`));
-  return labels.filter((l) => !covered.has(l));
 }
 
 async function handleSendBackgroundLogs(info: BackgroundProcessInfo): Promise<void> {
@@ -1359,7 +1368,7 @@ async function handleSlashCommand(cmd: string, arg?: string): Promise<void> {
       >
       <!-- Claude Code Minimal Welcome Canvas -->
       <div
-        v-if="activeSession.messages.length === 0"
+        v-if="activeSession.messages.length === 0 && !pendingPrompt"
         class="h-full flex flex-col items-center justify-center text-center px-3"
       >
         <div class="w-full max-w-[300px] space-y-5">
@@ -1430,74 +1439,14 @@ async function handleSlashCommand(cmd: string, arg?: string): Promise<void> {
       <!-- Messages Feed -->
       <template v-for="msg in activeSession.messages" :key="msg.id">
         <!-- User Turn -->
-        <div v-if="msg.role === 'user'" class="group" :class="{ 'vc-cv': longConversation }" :data-user-msg="msg.id">
-          <div
-            class="rounded-xl px-3.5 py-2.5 text-[13px] border relative"
-            :style="{
-              backgroundColor: 'var(--vc-bg-user)',
-              borderColor: 'var(--vc-border-subtle)',
-            }"
-          >
-            <div v-if="msg.attachedImages?.length" class="flex flex-wrap gap-1.5 mb-1.5" data-testid="user-images">
-              <button
-                v-for="(img, imgIdx) in msg.attachedImages"
-                :key="img.id"
-                type="button"
-                class="w-16 h-16 rounded-md border overflow-hidden cursor-zoom-in"
-                :style="{ borderColor: 'var(--vc-border)' }"
-                :title="`${img.name ?? ''} ${img.width ?? ''}×${img.height ?? ''}`"
-                @click="openAttachmentLightbox(msg, imgIdx)"
-              >
-                <img :src="attachmentSrc(img)" :alt="img.name" class="w-full h-full object-cover" />
-              </button>
-            </div>
-            <div
-              v-if="msg.imageNotice"
-              class="flex items-center gap-1 mb-1.5 text-[11px]"
-              :style="{ color: 'var(--vc-warn)' }"
-            >
-              <AlertTriangle class="w-3 h-3 shrink-0" />
-              <span>{{
-                msg.imageNotice.startsWith('unsupported')
-                  ? t('image.notSentUnsupported', { model: msg.imageNotice.split(':').slice(1).join(':') })
-                  : t('image.notSentTooLarge')
-              }}</span>
-            </div>
-            <div v-if="msg.attachedSnippets?.length" class="flex flex-col items-start gap-1 mb-1.5">
-              <CodeRefChip v-for="snip in msg.attachedSnippets" :key="snip.id" :snippet="snip" />
-            </div>
-            <div v-if="visibleContextLabels(msg).length" class="flex flex-wrap gap-1 mb-1.5">
-              <span
-                v-for="label in visibleContextLabels(msg)"
-                :key="label"
-                class="px-1.5 py-0.5 rounded text-[10.5px] font-mono"
-                :style="{
-                  backgroundColor: 'var(--vc-code-bg)',
-                  color: 'var(--vc-fg-muted)',
-                }"
-              >
-                {{ label }}
-              </span>
-            </div>
-            <div class="whitespace-pre-wrap break-words leading-relaxed">
-              <template v-for="(part, i) in userMessageParts(msg)" :key="i">
-                <span v-if="part.file" class="vc-file-mention" :title="part.file" data-no-path-links>{{ part.text }}</span>
-                <template v-else>{{ part.text }}</template>
-              </template>
-            </div>
-
-            <!-- Hover Copy Prompt Button -->
-            <button
-              type="button"
-              class="absolute right-2 top-2 p-1 rounded opacity-0 group-hover:opacity-75 hover:!opacity-100 vc-hover cursor-pointer"
-              :title="t('chat.copyPrompt')"
-              @click="copyMessageContent(msg)"
-            >
-              <Check v-if="copiedMsgId === msg.id" class="w-3 h-3" :style="{ color: 'var(--vc-success)' }" />
-              <Copy v-else class="w-3 h-3" />
-            </button>
-          </div>
-        </div>
+        <UserMessage
+          v-if="msg.role === 'user'"
+          :class="{ 'vc-cv': longConversation }"
+          :message="msg"
+          :copied="copiedMsgId === msg.id"
+          @copy="copyMessageContent(msg)"
+          @open-image="openAttachmentLightbox(msg, $event)"
+        />
 
         <!-- System Compaction Notice -->
         <div
@@ -1808,6 +1757,9 @@ async function handleSlashCommand(cmd: string, arg?: string): Promise<void> {
           </div>
         </HistoryTurn>
       </template>
+      <!-- Keep the first frame out of the virtualized history and prompt navigator. -->
+      <UserMessage v-if="pendingPrompt" :message="pendingPrompt" pending
+        @open-image="openAttachmentLightbox(pendingPrompt, $event)" />
       </main>
 
       <!-- Prompt Navigation Dots (REQ-11) -->
@@ -1843,6 +1795,7 @@ async function handleSlashCommand(cmd: string, arg?: string): Promise<void> {
 
     <MessageQueuePanel
       :queue="messageQueue"
+      :sending="pendingFollowUps"
       :is-running="isRunning"
       @steer="handleQueueSteer"
       @update="handleQueueUpdate"
@@ -1870,7 +1823,8 @@ async function handleSlashCommand(cmd: string, arg?: string): Promise<void> {
       :active-model-supports-vision="activeModelSupportsVision"
       :is-running="isRunning"
       :has-active-profile="hasActiveProfile"
-      @send="handleSend"
+      :starting-turn="startingTurn && !isRunning"
+      @send="(text, context, images) => handleSend(text, context, images, true)"
       @steer="handleSteer"
       @abort="handleAbort"
       @toggle-approval-mode="handleToggleApprovalMode"

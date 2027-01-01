@@ -4,19 +4,21 @@ import {
   GripVertical,
   ImageIcon,
   ListOrdered,
+  Loader2,
   Navigation,
   Pause,
   Pencil,
   Play,
   Trash2,
 } from 'lucide-vue-next';
-import type { MessageQueueState, QueuedMessage } from '@shared/types';
+import type { ChatMessage, MessageQueueState, QueuedMessage } from '@shared/types';
 import { useI18n } from '../i18n';
 
 const { t } = useI18n();
 
 const props = defineProps<{
   queue: MessageQueueState;
+  sending: ChatMessage[];
   isRunning: boolean;
 }>();
 
@@ -37,7 +39,7 @@ const dragId = ref<string | null>(null);
 const dragOverId = ref<string | null>(null);
 
 const hasContent = computed(
-  () => props.queue.items.length > 0 || props.queue.pendingSteers.length > 0,
+  () => props.sending.length > 0 || props.queue.items.length > 0 || props.queue.pendingSteers.length > 0,
 );
 
 const pauseLabel = computed(() => {
@@ -161,7 +163,7 @@ function onItemKeydown(e: KeyboardEvent, id: string): void {
       <div class="flex items-center gap-1.5 min-w-0">
         <ListOrdered class="w-3 h-3 shrink-0" :style="{ color: 'var(--vc-brand)' }" />
         <span class="font-medium truncate" :style="{ color: 'var(--vc-fg)' }">
-          {{ t('queue.title', { count: queue.items.length }) }}
+          {{ t('queue.title', { count: queue.items.length + sending.length }) }}
         </span>
         <span v-if="!queue.paused && queue.items.length > 0 && isRunning" class="truncate">
           · {{ t('queue.autoRunHint') }}
@@ -241,6 +243,15 @@ function onItemKeydown(e: KeyboardEvent, id: string): void {
           {{ steer.text }}
         </div>
       </div>
+    </div>
+
+    <!-- Do not expose edit/reorder actions until the host has assigned a queue id. -->
+    <div v-for="item in sending" :key="item.id" class="flex items-start gap-1.5 px-2.5 py-1.5" role="status" aria-busy="true">
+      <Loader2 class="size-3 shrink-0 mt-0.5 animate-spin" :aria-label="t('chat.sending')" />
+      <span class="min-w-0 whitespace-pre-wrap [overflow-wrap:anywhere] line-clamp-3">{{ item.content }}</span>
+      <span v-if="item.attachedImages?.length" class="inline-flex items-center gap-1">
+        <ImageIcon class="size-3" />{{ item.attachedImages.length }}
+      </span>
     </div>
 
     <!-- Queued follow-up items -->

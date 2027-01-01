@@ -69,6 +69,7 @@ export const zhCN: Record<MessageKey, string> = {
 
   // Chat messages & timeline
   'chat.copyPrompt': '复制提问',
+  'chat.sending': '发送中…',
   'chat.copyResponse': '复制回答',
   'chat.forkFromHere': '从此轮分支',
   'chat.forkFromHereTitle': '保留截至本轮的完整对话与上下文并分叉出新会话（不改动原会话）',

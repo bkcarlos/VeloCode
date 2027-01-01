@@ -57,6 +57,7 @@ const props = defineProps<{
   reasoningEffort: ReasoningEffort;
   activeModelSupportsVision?: boolean;
   isRunning: boolean;
+  startingTurn: boolean;
   hasActiveProfile: boolean;
 }>();
 
@@ -245,11 +246,17 @@ function focusAndAttachSelection(): void {
 }
 
 /** Back-fills the input (e.g. when a queued message is removed) without clobbering an existing draft. */
-function setDraft(text: string): void {
+function setDraft(text: string, files: string[] = []): void {
   const el = editorRef.value;
-  if (!el) return;
-  draft.value = draft.value.trim() ? `${text}\n${draft.value}` : text;
-  writeEditor(el, draft.value, editorFiles(el));
+  if (!el || !text) return;
+  draft.value = draft.value ? `${text}\n${draft.value}` : text;
+  writeEditor(el, draft.value, [...files, ...editorFiles(el)]);
+}
+
+function restoreDraft(text: string, context: AttachedContext, attachments: ImageAttachment[] = []): void {
+  setDraft(text, context.extraFiles);
+  images.value = [...attachments, ...images.value];
+  includeDiagnostics.value ||= Boolean(context.includeDiagnostics);
 }
 
 function clearDraft(): void {
@@ -257,7 +264,7 @@ function clearDraft(): void {
   draft.value = '';
 }
 
-defineExpose({ focusAndAttachSelection, focusInput, setDraft });
+defineExpose({ focusAndAttachSelection, focusInput, setDraft, restoreDraft });
 
 function splitFilePath(relPath: string): { name: string; dir: string } {
   const clean = relPath.replace(/\\/g, '/');
@@ -335,13 +342,14 @@ function selectFileCandidate(file: string): void {
 }
 
 function submit(mode: 'send' | 'steer' = 'send'): void {
-  const text = draft.value.trim();
-  if (mode === 'steer' && !text) return;
-  if (!text && images.value.length === 0) return;
+  if (props.startingTurn) return;
+  const trimmed = draft.value.trim();
+  if (!trimmed && (mode === 'steer' || images.value.length === 0)) return;
+  const text = trimmed ? draft.value : '';
 
   // A draft explicitly added to the queue should not execute a command immediately.
-  if (!props.isRunning && text.startsWith('/')) {
-    const match = text.match(/^\/([a-zA-Z]+)(?:\s+([\s\S]+))?$/);
+  if (!props.isRunning && trimmed.startsWith('/')) {
+    const match = trimmed.match(/^\/([a-zA-Z]+)(?:\s+([\s\S]+))?$/);
     if (match) {
       const cmdName = match[1].toLowerCase();
       const cmdArg = match[2]?.trim() || undefined;
@@ -710,7 +718,7 @@ function onKeydown(e: KeyboardEvent): void {
             v-else
             type="button"
             class="send-button size-7 rounded-lg flex items-center justify-center shrink-0"
-            :disabled="(!draft.trim() && images.length === 0) || (!draft.trim().startsWith('/') && !hasActiveProfile)"
+            :disabled="startingTurn || (!draft.trim() && images.length === 0) || (!draft.trim().startsWith('/') && !hasActiveProfile)"
             :title="t('composer.sendTitle')"
             @click="submit()"
           >

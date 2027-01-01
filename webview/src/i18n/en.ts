@@ -67,6 +67,7 @@ export const en = {
 
   // Chat messages & timeline
   'chat.copyPrompt': 'Copy prompt',
+  'chat.sending': 'Sending…',
   'chat.copyResponse': 'Copy response',
   'chat.forkFromHere': 'Fork from here',
   'chat.forkFromHereTitle': 'Fork a new conversation up to this turn without changing this one',
