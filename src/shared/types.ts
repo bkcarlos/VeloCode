@@ -18,6 +18,8 @@ export interface ModelOption {
   ownedBy?: string;
   /** Standard window for this model on this profile, in tokens. */
   contextWindow?: number;
+  /** Local token budget override; never read from a provider response. */
+  contextWindowOverride?: number;
   /** Advertised extended capacity only; not a request to enable it. */
   maxContextWindow?: number;
   /** Local preference only. Never read from provider responses. */

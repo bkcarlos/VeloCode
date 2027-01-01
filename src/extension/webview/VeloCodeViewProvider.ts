@@ -468,6 +468,14 @@ export class VeloCodeViewProvider implements vscode.WebviewViewProvider, vscode.
         return { activeProfileId } as RpcMethodMap[M]['result'];
       }
 
+      case 'profile:setContextWindowOverride': {
+        if (this.agentRunner.isRunning()) throw new Error('Wait for the current turn to finish.');
+        const { profileId, modelId, contextWindow } = params as RpcMethodMap['profile:setContextWindowOverride']['params'];
+        const res = await this.profileManager.setContextWindowOverride(profileId, modelId, contextWindow);
+        this.postEvent({ kind: 'event:profilesUpdated', payload: res });
+        return res as RpcMethodMap[M]['result'];
+      }
+
       case 'profile:setContextWindowMode': {
         if (this.agentRunner.isRunning()) throw new Error('Wait for the current turn to finish.');
         const { profileId, modelId, mode } = params as RpcMethodMap['profile:setContextWindowMode']['params'];

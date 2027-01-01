@@ -379,6 +379,28 @@ export class ProfileManager {
     };
   }
 
+  async setContextWindowOverride(profileId: string, modelId: string, contextWindow: number | null) {
+    const profiles = this.getStoredProfiles();
+    const profile = profiles.find(p => p.id === profileId);
+    if (!profile || isOAuth(profile.protocol)) throw new Error('Custom windows are available only for API-key profiles.');
+    if (profile.modelId !== modelId || this.getActiveProfileId() !== profileId) {
+      throw new Error('The active model changed. Select the model again.');
+    }
+    if (contextWindow !== null && (!Number.isSafeInteger(contextWindow) || contextWindow < 1000 || contextWindow > 10_000_000)) {
+      throw new Error('Context window must be between 1,000 and 10,000,000 tokens.');
+    }
+    profile.availableModels ??= [];
+    let model = profile.availableModels.find(m => m.id === modelId);
+    if (!model) {
+      model = { id: modelId };
+      profile.availableModels.push(model);
+    }
+    if (contextWindow === null) delete model.contextWindowOverride;
+    else model.contextWindowOverride = contextWindow;
+    await this.setStoredProfiles(profiles);
+    return { profiles: await this.listPublicProfiles(), activeProfileId: this.getActiveProfileId() };
+  }
+
   async setContextWindowMode(profileId: string, modelId: string, mode: ContextWindowMode) {
     const profiles = this.getStoredProfiles();
     const profile = profiles.find(p => p.id === profileId);
@@ -542,9 +564,18 @@ export class ProfileManager {
       const target = profiles.find((p) => p.id === id);
       if (target?.protocol === protocol && target.baseUrl === resolved.profile.baseUrl) {
         // Transfer opt-ins by ID only within this profile; always take fresh limits from upstream.
-        const optedIn = new Set(target.availableModels?.filter(m => m.contextWindowMode === 'maximum').map(m => m.id));
+        const oldModels = new Map(target.availableModels?.map(m => [m.id, m]) ?? []);
         for (const model of models) {
-          if (optedIn.has(model.id) && contextWindowOptions(model)) model.contextWindowMode = 'maximum';
+          const old = oldModels.get(model.id);
+          if (!old) continue;
+          if (old.contextWindowMode === 'maximum' && contextWindowOptions(model)) model.contextWindowMode = 'maximum';
+          if (isTokenCount(old.contextWindowOverride)) model.contextWindowOverride = old.contextWindowOverride;
+        }
+        // A manually selected API model may not appear in the provider's catalog.
+        for (const old of oldModels.values()) {
+          if (!models.some(model => model.id === old.id) && isTokenCount(old.contextWindowOverride)) {
+            models.push({ id: old.id, contextWindowOverride: old.contextWindowOverride });
+          }
         }
         target.availableModels = models;
         target.modelsFetchedAt = Date.now();

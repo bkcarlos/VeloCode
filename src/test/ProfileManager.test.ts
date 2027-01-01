@@ -229,6 +229,24 @@ describe('Standard API profiles via Pi SDK', () => {
     expect((await mgr.resolveActiveProfile())?.profile.baseUrl).toBe(input.baseUrl);
   });
 
+  it('stores API-key context overrides per model, preserves them on catalog refresh, and validates bounds', async () => {
+    const mgr = manager();
+    const { input } = await gateway(() => {});
+    const { profiles: [profile] } = await mgr.saveProfile({ ...input, protocol: 'openai-responses', modelId: 'custom/model' });
+    await mgr.setContextWindowOverride(profile.id, profile.modelId, 384000);
+    expect(buildPiModel(mgr.getActiveProfile()!).contextWindow).toBe(384000);
+    const refreshed = await mgr.fetchModels(profile.id);
+    expect(refreshed.ok).toBe(true);
+    expect(buildPiModel(mgr.getActiveProfile()!).contextWindow).toBe(384000);
+    expect(refreshed.models.find(m => m.id === profile.modelId)?.contextWindowOverride).toBe(384000);
+    await expect(mgr.setContextWindowOverride(profile.id, profile.modelId, 999)).rejects.toThrow('between 1,000');
+    await expect(mgr.setContextWindowOverride(profile.id, profile.modelId, 10_000_001)).rejects.toThrow('between 1,000');
+    await expect(mgr.setContextWindowOverride(profile.id, profile.modelId, 1000.5)).rejects.toThrow('between 1,000');
+    await expect(mgr.setContextWindowOverride('other', profile.modelId, 128000)).rejects.toThrow('API-key');
+    await mgr.setContextWindowOverride(profile.id, profile.modelId, null);
+    expect(buildPiModel(mgr.getActiveProfile()!).contextWindow).not.toBe(384000);
+  });
+
   it('leaves manual model IDs and custom headers available on ordinary API profiles', async () => {
     const mgr = manager();
     const { profiles: [saved] } = await mgr.saveProfile({

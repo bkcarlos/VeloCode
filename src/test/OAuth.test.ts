@@ -302,6 +302,14 @@ describe('OAuth profiles', () => {
     expect(buildPiModel(reloaded.getActiveProfile()!).contextWindow).toBe(200000);
   });
 
+  it('does not allow custom context overrides on OAuth profiles', async () => {
+    const { manager } = setup();
+    mockChatGPT();
+    const [profile] = (await manager.saveProfile(input)).profiles;
+    await manager.fetchModels(profile.id);
+    await expect(manager.setContextWindowOverride(profile.id, 'gpt-6.3-astra', 500000)).rejects.toThrow('API-key');
+  });
+
   it('persists an explicit maximum budget per profile and model, and drops it if capacity disappears', async () => {
     const { context, manager } = setup();
     mockChatGPT();

@@ -15,6 +15,7 @@ const emit = defineEmits<{ compact: [] }>();
 const { t } = useI18n();
 const usage = ref<ContextUsage>();
 const busy = computed(() => props.running || props.compacting);
+const customWindow = computed(() => props.profile?.availableModels?.find(m => m.id === props.profile?.modelId)?.contextWindowOverride);
 const windowMode = computed(() => {
   const profile = props.profile;
   return contextWindowOptions(profile?.availableModels?.find(m => m.id === profile.modelId))?.mode;
@@ -25,7 +26,7 @@ const categories = ['system', 'summary', 'user', 'assistant', 'tools'] as const;
 const format = new Intl.NumberFormat().format;
 
 watch(() => [props.sessionId, props.profile?.modelId ?? '', props.running, props.compacting,
-  props.profile?.id, props.profile?.modelsFetchedAt, windowMode.value] as const,
+  props.profile?.id, props.profile?.modelsFetchedAt, windowMode.value, customWindow.value] as const,
   ([id, model, running, , profileId], previous, cleanup) => {
     if (id !== previous?.[0] || model !== previous?.[1] || profileId !== previous?.[4]) usage.value = undefined;
     if (!id) return;
@@ -61,7 +62,8 @@ function compact() {
   <div v-if="usage" id="context-detail" role="tooltip" class="context-detail">
     <strong>{{ t('context.usage') }} <span>{{ label }}</span></strong>
     <div class="muted">{{ format(usage.total) }} / {{ format(usage.window) }} tokens</div>
-    <div v-if="windowMode">{{ t('context.window') }} <span>{{ t(`context.${windowMode}`) }}</span></div>
+    <div v-if="customWindow">{{ t('context.window') }} <span>{{ t('context.custom') }}</span></div>
+    <div v-else-if="windowMode">{{ t('context.window') }} <span>{{ t(`context.${windowMode}`) }}</span></div>
     <div v-for="key in categories" :key="key">{{ t(`context.${key}`) }} <span>{{ format(usage.parts[key]) }}</span></div>
     <div>{{ t('context.remaining') }} <span>{{ format(Math.max(0, usage.window - usage.total)) }}</span></div>
     <div class="muted hint">{{ t(busy ? 'context.busy' : 'context.compact') }}</div>

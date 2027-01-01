@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { canUseProfile } from '@shared/oauth';
+import { canUseProfile, isOAuth } from '@shared/oauth';
 import { computed, ref, watch } from 'vue';
 import {
   Brain,
@@ -59,10 +59,36 @@ const contextWindows = computed(() => {
 });
 const savingContext = ref(false);
 const contextError = ref(false);
-watch(() => [activeProfile.value?.id, activeProfile.value?.modelId, open.value], () => { contextError.value = false; });
+const contextOverrideInput = ref('');
+watch(() => [activeProfile.value?.id, activeProfile.value?.modelId, open.value], () => {
+  contextError.value = false;
+  contextOverrideInput.value = String(activeProfile.value?.availableModels?.find(m => m.id === activeProfile.value?.modelId)?.contextWindowOverride ?? '');
+});
+const hasContextOverride = computed(() => activeProfile.value?.availableModels?.find(m => m.id === activeProfile.value?.modelId)?.contextWindowOverride !== undefined);
 
 function formatWindow(tokens: number): string {
   return tokens % 1000 === 0 ? `${tokens / 1000}K` : tokens.toLocaleString();
+}
+
+async function saveContextOverride() {
+  const profile = activeProfile.value;
+  if (!profile || isOAuth(profile.protocol) || props.disabled || savingContext.value || !!refreshingProfileId.value) return;
+  const raw = contextOverrideInput.value.trim();
+  const contextWindow = raw === '' ? null : Number(raw);
+  if (contextWindow !== null && (!Number.isSafeInteger(contextWindow) || contextWindow < 1000 || contextWindow > 10_000_000)) {
+    contextError.value = true;
+    return;
+  }
+  savingContext.value = true;
+  contextError.value = false;
+  try {
+    const res = await rpc('profile:setContextWindowOverride', { profileId: profile.id, modelId: profile.modelId, contextWindow });
+    emit('profilesUpdated', res.profiles, res.activeProfileId);
+  } catch {
+    contextError.value = true;
+  } finally {
+    savingContext.value = false;
+  }
 }
 
 async function setContextMode(mode: ContextWindowMode) {
@@ -274,7 +300,21 @@ function toggleOpen(): void {
         class="shrink-0 border-t p-2 space-y-1.5"
         :style="{ borderColor: 'var(--vc-border-subtle)', backgroundColor: 'var(--vc-bg-subtle)' }"
       >
-        <fieldset v-if="contextWindows" class="px-1 space-y-1" :disabled="disabled || savingContext || !!refreshingProfileId">
+        <fieldset v-if="activeProfile && !isOAuth(activeProfile.protocol)" class="px-1 space-y-1">
+          <legend class="text-[11px] font-medium">{{ t('context.manualWindow') }}</legend>
+          <div class="flex items-center gap-1.5">
+            <input v-model="contextOverrideInput" type="number" min="1000" max="10000000" step="1000"
+              class="min-w-0 flex-1 rounded border px-2 py-1 text-[11px] font-mono"
+              :style="{ backgroundColor: 'var(--vc-bg-input)', borderColor: 'var(--vc-border)', color: 'var(--vc-fg)' }"
+              :placeholder="t('context.manualPlaceholder')" :disabled="disabled || savingContext || !!refreshingProfileId"
+              :aria-label="t('context.manualWindow')" @keydown.enter.prevent="saveContextOverride" />
+            <button type="button" class="rounded px-2 py-1 text-[11px] vc-hover"
+              :disabled="disabled || savingContext || !!refreshingProfileId || (contextOverrideInput.trim() === '' && !hasContextOverride)"
+              @click="saveContextOverride">{{ contextOverrideInput.trim() === '' && hasContextOverride ? t('context.reset') : t('context.saveOverride') }}</button>
+          </div>
+          <p class="text-[10.5px] leading-snug" :style="{ color: 'var(--vc-fg-muted)' }">{{ t('context.manualHint') }}</p>
+        </fieldset>
+        <fieldset v-if="contextWindows && !hasContextOverride" class="px-1 space-y-1" :disabled="disabled || savingContext || !!refreshingProfileId">
           <legend class="text-[11px] font-medium">{{ t('context.window') }}</legend>
           <div class="window-modes">
             <button v-for="mode in contextModes" :key="mode" type="button"
@@ -286,7 +326,7 @@ function toggleOpen(): void {
           <p class="text-[10.5px] leading-snug" :style="{ color: 'var(--vc-fg-muted)' }">{{ t('context.windowHint') }}</p>
           <p v-if="contextError" role="alert" class="text-[11px]" :style="{ color: 'var(--vc-danger)' }">{{ t('context.windowError') }}</p>
         </fieldset>
-        <fieldset class="px-1 pt-1 space-y-1" :disabled="disabled">
+        <fieldset class="px-1 pt-1 space-y-1" :disabled="disabled || savingContext || !!refreshingProfileId">
           <div class="flex items-center gap-1.5 text-[11px] font-medium">
             <Brain class="size-3.5" />
             <label for="reasoning-effort">{{ t('reasoning.menuTitle') }}</label>

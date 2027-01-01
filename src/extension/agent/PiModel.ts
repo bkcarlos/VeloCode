@@ -49,6 +49,10 @@ type ModelCatalog = Pick<typeof import('@mariozechner/pi-ai'), 'getModels'>;
 // Keep the SDK lazy (ESM in a CommonJS extension). Only a local opt-in can raise the budget.
 export function resolveContextWindow(profile: ModelProfile, catalog?: ModelCatalog): number {
   const model = profile.availableModels?.find(m => m.id === profile.modelId);
+  if (model?.contextWindowOverride && Number.isSafeInteger(model.contextWindowOverride) &&
+      model.contextWindowOverride >= 1000 && model.contextWindowOverride <= 10_000_000) {
+    return model.contextWindowOverride;
+  }
   const windows = contextWindowOptions(model);
   if (windows) return windows[windows.mode];
   const standard = model?.contextWindow;
