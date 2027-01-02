@@ -2,6 +2,7 @@ import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import {
+  completeSimple,
   createAssistantMessageEventStream,
   Type,
   type Api,
@@ -33,7 +34,7 @@ import type {
   ThinkingPreferences,
   ToolCallState,
 } from '../shared/types.js';
-import { buildPiModel } from '../extension/agent/PiModel.js';
+import { buildPiModel, modelStreamOptions } from '../extension/agent/PiModel.js';
 import { AgentRunner } from '../extension/agent/AgentRunner.js';
 import { PolicyEngine } from '../extension/agent/PolicyEngine.js';
 import { createCodingTools } from '../extension/agent/tools.js';
@@ -46,6 +47,27 @@ describe('REQ-02 ThinkingIntent helpers', () => {
     };
     expect(buildPiModel(profile, true).reasoning).toBe(true);
     expect(buildPiModel(profile, false).reasoning).toBe(false);
+  });
+
+  it.each(['oauth-chatgpt', 'openai-responses'] as const)('omits implicit reasoning effort on %s reviews but preserves explicit effort', async protocol => {
+    const profile: ModelProfile = {
+      id: 'test', name: 'Test', protocol, baseUrl: 'https://api.openai.com/v1', modelId: 'gpt-5-codex',
+    };
+    const model = buildPiModel(profile, true);
+    const options = modelStreamOptions(profile);
+    const payloads: unknown[] = [];
+    for (const reasoning of [undefined, 'high'] as const) {
+      await completeSimple(model, { messages: [{ role: 'user', content: 'review', timestamp: 1 }] }, {
+        ...options, apiKey: 'test', reasoning,
+        onPayload: async (body, target) => {
+          payloads.push(await options.onPayload?.(body, target) ?? body);
+          throw new Error('Captured before sending');
+        },
+      });
+    }
+    expect(payloads).toHaveLength(2);
+    expect(JSON.parse(JSON.stringify(payloads[0]))).not.toHaveProperty('reasoning');
+    expect(payloads[1]).toMatchObject({ reasoning: { effort: 'high' } });
   });
 
   it('produces localized single-line thinking summary hints and pre-tool intent fallback statements', () => {

@@ -86,6 +86,8 @@ export function buildPiModel(profile: ModelProfile, reasoning = false, catalog?:
     case 'oauth-chatgpt':
       return {
         ...common, api: 'openai-responses', provider: 'openai',
+        // Match Pi's Responses catalog: omit effort rather than forcing unsupported "none" on reviews.
+        thinkingLevelMap: { off: null },
         baseUrl: oauthDefaults[profile.protocol].baseUrl, headers: undefined,
         compat: { sendSessionIdHeader: false, supportsLongCacheRetention: false },
       };
@@ -121,6 +123,7 @@ export function buildPiModel(profile: ModelProfile, reasoning = false, catalog?:
         ...common,
         api: 'openai-responses',
         provider: 'openai',
+        thinkingLevelMap: { off: null },
         baseUrl: normalizeOpenAiBaseUrl(profile.baseUrl),
         compat: isOfficialOpenAi
           ? undefined

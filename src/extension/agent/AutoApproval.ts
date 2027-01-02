@@ -35,6 +35,18 @@ function parseReview(text: string): ReviewResult {
   }
 }
 
+// Provider errors can echo the command or credentials. Only surface known categories and status codes.
+function reviewFailure(error: unknown): string {
+  const message = error instanceof Error ? error.message : '';
+  const status = /^(?:HTTP\s+)?([45]\d{2})\b/i.exec(message)?.[1];
+  const reason = 'AI review request failed';
+  if (status) return `${reason} (HTTP ${status})`;
+  if (message === 'Completion stopped: length') return `${reason} (output truncated)`;
+  if (message === 'Completion stopped: toolUse') return `${reason} (unexpected tool call)`;
+  if (/^(?:connection error|fetch failed|network error)\b/i.test(message)) return `${reason} (connection error)`;
+  return reason;
+}
+
 export async function reviewAction(
   complete: (signal: AbortSignal) => Promise<string>,
   parent?: AbortSignal,
@@ -54,9 +66,9 @@ export async function reviewAction(
     const response = await Promise.race([complete(signal), interrupted]);
     signal.throwIfAborted();
     return parseReview(response);
-  } catch {
+  } catch (error) {
     if (parent?.aborted) return cancelled;
-    return { decision: 'ask', reason: timeout.aborted ? 'AI review timed out' : 'AI review request failed' };
+    return { decision: 'ask', reason: timeout.aborted ? 'AI review timed out' : reviewFailure(error) };
   } finally {
     signal.removeEventListener('abort', onAbort!);
   }

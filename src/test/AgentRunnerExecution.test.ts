@@ -237,13 +237,14 @@ describe('REQ-01 AgentRunner end-to-end execution guarantees', () => {
     ['{"decision":"ASK","reason":"unclear target"}', 'stop', true, 'unclear target'],
     ['ALLOW maybe', 'stop', false, 'Invalid AI review response'],
     ['{"decision":"ALLOW"}', 'stop', false, 'Invalid AI review response'],
-    ['ALLOW', 'length', false, 'AI review request failed'],
-    ['ALLOW', 'error', true, 'AI review request failed'],
+    ['ALLOW', 'length', false, 'AI review request failed (output truncated)'],
+    ['ALLOW', 'error', true, 'AI review request failed (HTTP 400)'],
   ] as const)('auto approval: %s (%s)', async (text, stopReason, allowed, promptReason) => {
     const cwd = await makeWorkspace();
     const file = path.join(cwd, 'approved.txt');
     const review = vi.fn(async (model: Model<Api>, _context: Context) =>
-      makeAssistantMessage(model, [{ type: 'text', text }], stopReason));
+      makeAssistantMessage(model, [{ type: 'text', text }], stopReason, undefined,
+        stopReason === 'error' ? `400 Unsupported parameter: hello ${file}` : undefined));
     let first = true;
     const { runner, events, session, logger } = createHarness(
       cwd,
@@ -270,6 +271,7 @@ describe('REQ-01 AgentRunner end-to-end execution guarantees', () => {
         return event.payload.approval;
       });
       expect(approval.reason).toContain(promptReason);
+      expect(approval.reason).not.toContain('Unsupported parameter');
       await expect(fs.access(file)).rejects.toMatchObject({ code: 'ENOENT' });
       expect(runner.respondApproval(approval.requestId, allowed ? 'allow' : 'deny').accepted).toBe(true);
     }
